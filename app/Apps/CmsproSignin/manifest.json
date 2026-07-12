@@ -1,0 +1,54 @@
+{
+    "id": "cmspro.signin",
+    "name": "签到",
+    "description": "每日签到插件，支持连续签到阶梯奖励和拓展玩法（随机宝箱、幸运老虎机等），可触发积分增加",
+    "version": "1.0.1",
+    "icon": "fa fa-calendar-check-o",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "menus": [
+        {
+            "title": "签到管理",
+            "icon": "fa fa-calendar-check-o",
+            "path": "/admin/cmspro/signin",
+            "order": 82,
+            "children": [
+                { "title": "签到记录", "icon": "fa fa-list-alt", "path": "/admin/cmspro/signin/records", "order": 1 },
+                { "title": "签到设置", "icon": "fa fa-cog", "path": "/admin/cmspro/signin/rewards", "order": 2 },
+                { "title": "拓展管理", "icon": "fa fa-puzzle-piece", "path": "/admin/cmspro/signin/extensions", "order": 3 },
+                { "title": "老虎机配置", "icon": "fa fa-diamond", "path": "/admin/cmspro/signin/slots", "order": 4 }
+            ]
+        }
+    ],
+    "user_menus": [
+        {
+            "title": "每日签到",
+            "icon": "fa fa-calendar-check-o",
+            "path": "/user/cmspro/signin",
+            "order": 52
+        }
+    ],
+    "config_groups": [
+        {
+            "name": "signin_settings",
+            "title": "签到设置",
+            "items": [
+                { "name": "points_enabled", "title": "积分功能", "type": "switch", "value": "1", "tips": "开启后签到将发放积分，需安装积分应用" },
+                { "name": "default_points", "title": "默认签到积分", "type": "number", "value": "5", "tips": "未配置阶梯奖励时使用的默认积分" },
+                { "name": "treasure_enabled", "title": "随机宝箱", "type": "switch", "value": "1", "tips": "开启后签到有概率触发随机宝箱" },
+                { "name": "slot_machine_enabled", "title": "幸运老虎机", "type": "switch", "value": "1", "tips": "开启后签到有概率触发幸运老虎机" }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.signin.manage", "name": "签到管理" },
+        { "code": "cmspro.signin.record.view", "name": "查看签到记录" },
+        { "code": "cmspro.signin.reward.manage", "name": "奖励配置管理" },
+        { "code": "cmspro.signin.extension.manage", "name": "拓展管理" }
+    ]
+}

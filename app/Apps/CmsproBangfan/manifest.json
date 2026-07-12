@@ -1,0 +1,38 @@
+{
+    "id": "cmspro.bangfan",
+    "name": "邦.藩",
+    "description": "邦.藩项目集合主页，展示旗下子项目列表，支持项目CRUD管理、精选推荐、状态标记",
+    "version": "1.0.0",
+    "icon": "fa fa-globe",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "home_routes": {
+        "/": "邦.藩首页",
+        "/about": "关于邦藩"
+    },
+    "home_menus": [
+        { "title": "邦.藩", "path": "/", "order": 50 }
+    ],
+    "menus": [
+        {
+            "title": "邦.藩管理",
+            "icon": "fa fa-globe",
+            "path": "/admin/cmspro/bangfan",
+            "order": 90,
+            "children": [
+                { "title": "项目管理", "icon": "fa fa-cube", "path": "/admin/cmspro/bangfan", "order": 1 }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.bangfan.manage", "name": "邦.藩管理" },
+        { "code": "cmspro.bangfan.project.create", "name": "创建项目" },
+        { "code": "cmspro.bangfan.project.edit", "name": "编辑项目" },
+        { "code": "cmspro.bangfan.project.delete", "name": "删除项目" }
+    ]
+}

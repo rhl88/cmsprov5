@@ -1,0 +1,87 @@
+{
+    "id": "cmspro.pointshop",
+    "name": "积分商城",
+    "description": "积分兑换商城，支持实物和虚拟商品（卡密/文本/链接/纯虚拟），支持纯积分、积分+现金、纯现金三种兑换模式",
+    "version": "1.0.1",
+    "icon": "fa fa-shopping-cart",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "dependencies": {
+        "app_ids": ["points"],
+        "versions": {}
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "menus": [
+        {
+            "title": "积分商城",
+            "icon": "fa fa-shopping-cart",
+            "path": "/admin/cmspro/pointshop",
+            "order": 82,
+            "children": [
+                { "title": "商品分类", "icon": "fa fa-folder", "path": "/admin/cmspro/pointshop/categories", "order": 1 },
+                { "title": "商品管理", "icon": "fa fa-cube", "path": "/admin/cmspro/pointshop/goods", "order": 2 },
+                { "title": "虚拟内容", "icon": "fa fa-key", "path": "/admin/cmspro/pointshop/virtual-items", "order": 3 },
+                { "title": "订单管理", "icon": "fa fa-list-alt", "path": "/admin/cmspro/pointshop/orders", "order": 4 }
+            ]
+        }
+    ],
+    "user_menus": [
+        {
+            "title": "积分商城",
+            "icon": "fa fa-shopping-cart",
+            "path": "/user/cmspro/pointshop",
+            "order": 52,
+            "children": [
+                { "title": "商品列表", "icon": "fa fa-cube", "path": "/user/cmspro/pointshop", "order": 1 },
+                { "title": "我的订单", "icon": "fa fa-list-alt", "path": "/user/cmspro/pointshop/orders", "order": 2 }
+            ]
+        }
+    ],
+    "config_groups": [
+        {
+            "name": "pointshop_settings",
+            "title": "积分商城设置",
+            "items": [
+                {
+                    "name": "points_type_id",
+                    "title": "积分类型",
+                    "type": "text",
+                    "value": "1",
+                    "tips": "用于兑换的积分类型ID，对应积分管理中的类型ID"
+                },
+                {
+                    "name": "order_prefix",
+                    "title": "订单号前缀",
+                    "type": "text",
+                    "value": "PS",
+                    "tips": "订单号前缀，如 PS202606201234567890"
+                },
+                {
+                    "name": "points_enabled",
+                    "title": "积分功能",
+                    "type": "switch",
+                    "value": "1",
+                    "tips": "关闭后商品将不扣减积分"
+                },
+                {
+                    "name": "currency_type_id",
+                    "title": "资金类型",
+                    "type": "text",
+                    "value": "1",
+                    "tips": "用于现金支付的资金类型ID，对应财务管理中的资金类型ID"
+                }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.pointshop.manage", "name": "积分商城管理" },
+        { "code": "cmspro.pointshop.goods.manage", "name": "商品管理" },
+        { "code": "cmspro.pointshop.category.manage", "name": "分类管理" },
+        { "code": "cmspro.pointshop.order.manage", "name": "订单管理" },
+        { "code": "cmspro.pointshop.order.verify", "name": "订单核验" }
+    ]
+}

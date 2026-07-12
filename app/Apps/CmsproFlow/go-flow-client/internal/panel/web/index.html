@@ -1,0 +1,40 @@
+<!-- web/index.html -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>CmsproFlow 桌面客户端 - 运行监控</title>
+  <style>
+    body { font-family: -apple-system, "Microsoft YaHei", sans-serif; margin: 24px; background: #f5f6f8; }
+    h1 { font-size: 18px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { border: 1px solid #e6e6e6; padding: 8px 10px; font-size: 13px; text-align: left; }
+    th { background: #fafafa; }
+    .ok { color: #16a34a; } .fail { color: #dc2626; }
+    pre { margin: 0; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>运行监控</h1>
+  <table>
+    <thead><tr><th>时间</th><th>流程</th><th>状态</th><th>耗时(ms)</th><th>输出/错误</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <script>
+    async function load() {
+      const res = await fetch('/api/records');
+      const list = await res.json();
+      document.getElementById('rows').innerHTML = (list || []).map(r =>
+        `<tr>
+          <td>${r.at || ''}</td>
+          <td>${r.flow_id}</td>
+          <td class="${r.success ? 'ok' : 'fail'}">${r.success ? '成功' : '失败'}</td>
+          <td>${r.duration || 0}</td>
+          <td><pre>${(r.error || r.output || '').replace(/</g,'&lt;')}</pre></td>
+        </tr>`).join('');
+    }
+    load();
+    setInterval(load, 3000);
+  </script>
+</body>
+</html>

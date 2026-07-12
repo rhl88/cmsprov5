@@ -1,0 +1,75 @@
+{
+    "id": "cmspro.aiproxy",
+    "name": "AI聚合代理",
+    "description": "AI模型聚合代理，对接多供应商，支持分类路由、优先级降级、调用统计",
+    "version": "3.0.0",
+    "icon": "fa fa-robot",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "menus": [
+        {
+            "title": "AI聚合代理",
+            "icon": "fa fa-share-alt",
+            "path": "/admin/cmspro/aiproxy",
+            "order": 90,
+            "children": [
+                { "title": "分类管理", "icon": "fa fa-folder", "path": "/admin/cmspro/aiproxy/categories", "order": 1 },
+                { "title": "渠道管理", "icon": "fa fa-plug", "path": "/admin/cmspro/aiproxy/channels", "order": 2 },
+                { "title": "模型映射", "icon": "fa fa-exchange", "path": "/admin/cmspro/aiproxy/mappings", "order": 3 },
+                { "title": "密钥管理", "icon": "fa fa-key", "path": "/admin/cmspro/aiproxy/apikeys", "order": 4 },
+                { "title": "分组管理", "icon": "fa fa-navicon", "path": "/admin/cmspro/aiproxy/groups", "order": 5 },
+                { "title": "调用日志", "icon": "fa fa-file-text", "path": "/admin/cmspro/aiproxy/logs", "order": 6 },
+                { "title": "数据统计", "icon": "fa fa-bar-chart", "path": "/admin/cmspro/aiproxy/stats", "order": 7 },
+                { "title": "额度管理", "icon": "fa fa-database", "path": "/admin/cmspro/aiproxy/quotas", "order": 8 },
+                { "title": "代理设置", "icon": "fa fa-cog", "path": "/admin/cmspro/aiproxy/settings", "order": 9 },
+                { "title": "用户密钥", "icon": "fa fa-users", "path": "/admin/cmspro/aiproxy/user-keys", "order": 10 }
+            ]
+        }
+    ],
+    "user_menus": [
+        {
+            "title": "AI聚合代理",
+            "icon": "fa fa-robot",
+            "path": "/user/cmspro/aiproxy",
+            "order": 90,
+            "children": [
+                { "title": "密钥管理", "icon": "fa fa-key", "path": "/user/cmspro/aiproxy/keys", "order": 1 }
+            ]
+        }
+    ],
+    "config_groups": [
+        {
+            "name": "proxy_settings",
+            "title": "代理设置",
+            "items": [
+                { "name": "api_key", "title": "代理API密钥", "type": "password", "value": "", "tips": "客户端调用代理API时使用的密钥，留空则不验证" },
+                { "name": "global_timeout", "title": "全局超时时间", "type": "number", "value": "60", "tips": "单位：秒，范围1-300" },
+                { "name": "max_fallback_channels", "title": "最大降级渠道数", "type": "number", "value": "3", "tips": "请求失败时最多尝试的渠道数量" },
+                { "name": "log_retention_days", "title": "日志保留天数", "type": "number", "value": "30", "tips": "超过此天数的日志将自动清理" },
+                { "name": "enable_stats", "title": "启用统计记录", "type": "switch", "value": "1", "tips": "关闭后不记录调用日志和统计数据" },
+                { "name": "verify_ssl", "title": "SSL证书校验", "type": "select", "value": "1", "tips": "生产环境必须开启；本地开发遇到证书问题可临时关闭", "options": [ { "value": "1", "label": "开启（推荐）" }, { "value": "0", "label": "关闭（仅开发环境）" } ] }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.aiproxy.manage", "name": "AI聚合管理" },
+        { "code": "cmspro.aiproxy.category.create", "name": "创建分类" },
+        { "code": "cmspro.aiproxy.category.edit", "name": "编辑分类" },
+        { "code": "cmspro.aiproxy.category.delete", "name": "删除分类" },
+        { "code": "cmspro.aiproxy.channel.create", "name": "创建渠道" },
+        { "code": "cmspro.aiproxy.channel.edit", "name": "编辑渠道" },
+        { "code": "cmspro.aiproxy.channel.delete", "name": "删除渠道" },
+        { "code": "cmspro.aiproxy.mapping.manage", "name": "管理模型映射" },
+        { "code": "cmspro.aiproxy.apikey.manage", "name": "管理密钥" },
+        { "code": "cmspro.aiproxy.group.manage", "name": "管理分组" },
+        { "code": "cmspro.aiproxy.log.view", "name": "查看调用日志" },
+        { "code": "cmspro.aiproxy.stats.view", "name": "查看数据统计" },
+        { "code": "cmspro.aiproxy.quota.manage", "name": "管理额度" },
+        { "code": "cmspro.aiproxy.settings.manage", "name": "管理代理设置" }
+    ]
+}

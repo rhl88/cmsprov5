@@ -1,0 +1,68 @@
+{
+    "id": "payment",
+    "name": "聚合支付服务端",
+    "description": "聚合支付应用，支持多渠道支付、风控管理、对账、通知、报表统计",
+    "version": "1.0.2",
+    "icon": "fa fa-credit-card",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "hooks": "Hooks",
+    "install": "Install",
+    "menus": [
+        {
+            "title": "聚合支付",
+            "icon": "fa fa-credit-card",
+            "path": "/admin/payment",
+            "order": 90,
+            "children": [
+                { "title": "仪表盘", "icon": "fa fa-dashboard", "path": "/admin/payment", "order": 1 },
+                { "title": "项目管理", "icon": "fa fa-cube", "path": "/admin/payment/projects", "order": 2 },
+                { "title": "渠道管理", "icon": "fa fa-plug", "path": "/admin/payment/channels", "order": 3 },
+                { "title": "订单管理", "icon": "fa fa-list-alt", "path": "/admin/payment/orders", "order": 4 },
+                { "title": "退款管理", "icon": "fa fa-undo", "path": "/admin/payment/refunds", "order": 5 },
+                { "title": "路由规则", "icon": "fa fa-random", "path": "/admin/payment/routing", "order": 6 },
+                { "title": "风控管理", "icon": "fa fa-shield", "path": "/admin/payment/risk/rules", "order": 7 },
+                { "title": "对账管理", "icon": "fa fa-balance-scale", "path": "/admin/payment/reconciliation", "order": 8 },
+                { "title": "报表统计", "icon": "fa fa-bar-chart", "path": "/admin/payment/reports/daily", "order": 9 },
+                { "title": "通知管理", "icon": "fa fa-bell", "path": "/admin/payment/notify/records", "order": 10 },
+                { "title": "结算管理", "icon": "fa fa-calculator", "path": "/admin/payment/settlement", "order": 11 },
+                { "title": "开发者中心", "icon": "fa fa-code", "path": "/admin/payment/devcenter", "order": 12 }
+            ]
+        }
+    ],
+    "config_groups": [
+        {
+            "name": "payment_settings",
+            "title": "支付设置",
+            "items": [
+                { "name": "order_prefix", "title": "订单号前缀", "type": "text", "value": "PAY" },
+                { "name": "order_timeout", "title": "订单超时(分钟)", "type": "number", "value": "30" },
+                { "name": "notify_max_retry", "title": "通知最大重试次数", "type": "number", "value": "5" },
+                { "name": "enable_risk_check", "title": "启用风控检查", "type": "switch", "value": "1" }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "payment.manage", "name": "支付管理" },
+        { "code": "payment.project.create", "name": "创建项目" },
+        { "code": "payment.project.edit", "name": "编辑项目" },
+        { "code": "payment.project.delete", "name": "删除项目" },
+        { "code": "payment.channel.create", "name": "创建渠道" },
+        { "code": "payment.channel.edit", "name": "编辑渠道" },
+        { "code": "payment.channel.delete", "name": "删除渠道" },
+        { "code": "payment.order.view", "name": "查看订单" },
+        { "code": "payment.order.close", "name": "关闭订单" },
+        { "code": "payment.refund.view", "name": "查看退款" },
+        { "code": "payment.refund.create", "name": "创建退款" },
+        { "code": "payment.routing.manage", "name": "路由管理" },
+        { "code": "payment.risk.manage", "name": "风控管理" },
+        { "code": "payment.reconciliation.manage", "name": "对账管理" },
+        { "code": "payment.report.view", "name": "查看报表" },
+        { "code": "payment.notify.manage", "name": "通知管理" },
+        { "code": "payment.devcenter.view", "name": "开发者中心" }
+    ]
+}

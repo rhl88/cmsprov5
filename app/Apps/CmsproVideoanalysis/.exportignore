@@ -1,0 +1,4 @@
+# 应用导出时排除以下路径（相对应用根目录，行首为 / 视为应用根目录）
+PythonAsr/venv/
+PythonAsr/__pycache__/
+PythonAsr/.env

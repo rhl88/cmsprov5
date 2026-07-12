@@ -1,0 +1,47 @@
+{
+    "id": "cmspro.website",
+    "name": "企业官网",
+    "description": "企业官方网站前端应用，包含首页、关于我们、产品服务、新闻动态、联系我们及友情链接展示",
+    "version": "1.0.0",
+    "author": "CmsPro",
+    "icon": "fa fa-globe",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "menus": [
+        {
+            "title": "官网管理",
+            "icon": "fa fa-globe",
+            "path": "/admin/cmspro/website",
+            "order": 90,
+            "children": [
+                { "title": "留言管理", "icon": "fa fa-envelope-o", "path": "/admin/cmspro/website/messages", "order": 1 },
+                { "title": "网站设置", "icon": "fa fa-cog", "path": "/admin/cmspro/website/settings", "order": 2 }
+            ]
+        }
+    ],
+    "home_routes": {
+        "/": "首页",
+        "/about": "关于我们",
+        "/products": "产品服务",
+        "/products/{id}": "产品详情",
+        "/news": "新闻动态",
+        "/news/{id}": "新闻详情",
+        "/contact": "联系我们"
+    },
+    "home_menus": [
+        { "title": "首页", "path": "/", "order": 1 },
+        { "title": "关于我们", "path": "/about", "order": 2 },
+        { "title": "产品服务", "path": "/products", "order": 3 },
+        { "title": "新闻动态", "path": "/news", "order": 4 },
+        { "title": "联系我们", "path": "/contact", "order": 5 }
+    ],
+    "permissions": [
+        { "code": "cmspro.website.manage", "name": "官网管理" },
+        { "code": "cmspro.website.message.manage", "name": "留言管理" },
+        { "code": "cmspro.website.settings.manage", "name": "网站设置" }
+    ]
+}

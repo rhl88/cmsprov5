@@ -1,0 +1,31 @@
+{
+    "id": "cmspro.opencode",
+    "name": "OpenCode 转发代理",
+    "description": "OpenCode 转发代理，将 opencode.ai 提供的免费 Zen API 包装为 OpenAI 兼容接口，供 Trae、Cursor 等外部工具调用。",
+    "version": "1.1.0",
+    "icon": "fa fa-random",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "hooks": "Hooks",
+    "install": "Install",
+    "menus": [
+        {
+            "title": "OpenCode 转发",
+            "icon": "fa fa-random",
+            "path": "/admin/cmspro/opencode",
+            "order": 92,
+            "children": [
+                { "title": "控制面板", "icon": "fa fa-dashboard", "path": "/admin/cmspro/opencode", "order": 1 },
+                { "title": "配置管理", "icon": "fa fa-cog", "path": "/admin/cmspro/opencode/setting", "order": 2 }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.opencode.manage", "name": "OpenCode 转发管理" },
+        { "code": "cmspro.opencode.setting", "name": "OpenCode 转发配置" }
+    ]
+}

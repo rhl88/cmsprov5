@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="24px" height="24px" viewBox="0 0 24 24" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <!-- Generator: Sketch 53.2 (72643) - https://sketchapp.com -->
+    <title>24-蓝</title>
+    <desc>Created with Sketch.</desc>
+    <g id="24-蓝" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="分组" transform="translate(0.000000, 1.000000)">
+            <rect id="矩形" stroke="#0052d9" stroke-width="2" x="1" y="1" width="22" height="16"></rect>
+            <path d="M8.58225604,7.74121766 L8.43112117,8.42590974 L7.73591102,8.51716668 C6.74837831,8.64679543 6,9.49348176 6,10.5 C6,11.6045695 6.8954305,12.5 8,12.5 L16,12.5 C17.1045695,12.5 18,11.6045695 18,10.5 C18,9.49348176 17.2516217,8.64679543 16.264089,8.51716668 L15.5688788,8.42590974 L15.417744,7.74121766 C15.0668799,6.15168473 13.6502714,5 12,5 C10.3497286,5 8.93312012,6.15168473 8.58225604,7.74121766 Z" id="合并形状" stroke="#0052d9" stroke-width="2"></path>
+            <rect id="矩形" fill="#0052d9" x="7" y="20" width="10" height="2"></rect>
+        </g>
+    </g>
+</svg>

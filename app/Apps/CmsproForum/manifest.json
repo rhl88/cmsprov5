@@ -1,0 +1,195 @@
+{
+    "id": "cmspro.forum",
+    "name": "论坛",
+    "description": "全功能论坛应用，支持版块分类、帖子发布、回复评论、点赞收藏、关注标签、勋章系统、举报审核、积分悬赏、版主制度、SEO优化、数据统计",
+    "version": "1.2.0",
+    "author": "CmsPro",
+    "icon": "fa fa-comments",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "dependencies": {
+        "app_ids": ["cmspro.iplocation"],
+        "versions": {}
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "menus": [
+        {
+            "title": "论坛管理",
+            "icon": "fa fa-comments",
+            "path": "/admin/cmspro/forum",
+            "order": 100,
+            "children": [
+                { "title": "版块管理", "icon": "fa fa-folder-open", "path": "/admin/cmspro/forum/categories", "order": 1 },
+                { "title": "帖子管理", "icon": "fa fa-file-text", "path": "/admin/cmspro/forum/topics", "order": 2 },
+                { "title": "回复管理", "icon": "fa fa-comment", "path": "/admin/cmspro/forum/replies", "order": 3 },
+                { "title": "举报管理", "icon": "fa fa-flag", "path": "/admin/cmspro/forum/reports", "order": 4 },
+                { "title": "标签管理", "icon": "fa fa-tags", "path": "/admin/cmspro/forum/tags", "order": 5 },
+                { "title": "勋章管理", "icon": "fa fa-trophy", "path": "/admin/cmspro/forum/badges", "order": 6 },
+                { "title": "论坛设置", "icon": "fa fa-cog", "path": "/admin/cmspro/forum/settings", "order": 6 },
+                { "title": "统计面板", "icon": "fa fa-bar-chart", "path": "/admin/cmspro/forum/stats", "order": 7 }
+            ]
+        }
+    ],
+    "user_menus": [
+        {
+            "title": "我的论坛",
+            "icon": "fa fa-comments",
+            "path": "/user/cmspro/forum",
+            "order": 50,
+            "children": [
+                { "title": "我的帖子", "icon": "fa fa-file-text", "path": "/user/cmspro/forum/topics", "order": 1 },
+                { "title": "我的回复", "icon": "fa fa-comment", "path": "/user/cmspro/forum/replies", "order": 2 },
+                { "title": "我的收藏", "icon": "fa fa-star", "path": "/user/cmspro/forum/favorites", "order": 3 },
+                { "title": "我的关注", "icon": "fa fa-eye", "path": "/user/cmspro/forum/follows", "order": 4 },
+                { "title": "我的勋章", "icon": "fa fa-trophy", "path": "/user/cmspro/forum/badges", "order": 5 }
+            ]
+        }
+    ],
+    "home_menus": [
+        { "title": "论坛", "path": "/forum", "order": 10 }
+    ],
+    "config_groups": [
+        {
+            "name": "access_settings",
+            "title": "访问设置",
+            "items": [
+                {
+                    "name": "access_mode",
+                    "title": "访问模式",
+                    "type": "select",
+                    "value": "path",
+                    "options": [
+                        { "label": "路径前缀", "value": "path" },
+                        { "label": "子域名绑定", "value": "domain" }
+                    ],
+                    "tips": "路径前缀模式：通过 /forum/ 访问；子域名模式：通过 forum.example.com 访问"
+                },
+                {
+                    "name": "access_domain",
+                    "title": "绑定域名",
+                    "type": "text",
+                    "value": "",
+                    "tips": "子域名模式下生效，如 forum.example.com。需在 DNS 中添加解析并在 .env 中设置 SESSION_DOMAIN=.example.com"
+                },
+                {
+                    "name": "access_path",
+                    "title": "路径前缀",
+                    "type": "text",
+                    "value": "forum",
+                    "tips": "路径前缀模式下生效，如设置为 forum 则通过 /forum/ 访问"
+                }
+            ]
+        },
+        {
+            "name": "post_settings",
+            "title": "发帖设置",
+            "items": [
+                {
+                    "name": "topic_review",
+                    "title": "发帖审核",
+                    "type": "switch",
+                    "value": "0",
+                    "tips": "开启后新帖需管理员审核后才能显示"
+                },
+                {
+                    "name": "reply_review",
+                    "title": "回复审核",
+                    "type": "switch",
+                    "value": "0",
+                    "tips": "开启后回复需管理员审核后才能显示"
+                },
+                {
+                    "name": "topics_per_page",
+                    "title": "每页帖子数",
+                    "type": "number",
+                    "value": "20",
+                    "tips": "帖子列表每页显示数量"
+                },
+                {
+                    "name": "replies_per_page",
+                    "title": "每页回复数",
+                    "type": "number",
+                    "value": "15",
+                    "tips": "帖子详情页每页回复数量"
+                },
+                {
+                    "name": "allow_reward",
+                    "title": "允许悬赏",
+                    "type": "switch",
+                    "value": "1",
+                    "tips": "开启后用户发帖时可设置积分悬赏"
+                },
+                {
+                    "name": "banned_words",
+                    "title": "敏感词",
+                    "type": "textarea",
+                    "value": "",
+                    "tips": "每行一个敏感词，帖子/回复中包含敏感词将被替换为 ***"
+                }
+            ]
+        },
+        {
+            "name": "admin_settings",
+            "title": "管理员设置",
+            "items": [
+                {
+                    "name": "admin_usernames",
+                    "title": "前台管理员",
+                    "type": "textarea",
+                    "value": "",
+                    "tips": "每行一个用户名，这些用户可以在前台进行帖子管理和用户管理操作"
+                }
+            ]
+        },
+        {
+            "name": "seo_settings",
+            "title": "SEO设置",
+            "items": [
+                {
+                    "name": "forum_title",
+                    "title": "论坛标题",
+                    "type": "text",
+                    "value": "社区论坛",
+                    "tips": "显示在浏览器标题栏和SEO meta中"
+                },
+                {
+                    "name": "forum_description",
+                    "title": "论坛描述",
+                    "type": "textarea",
+                    "value": "",
+                    "tips": "用于SEO meta description"
+                },
+                {
+                    "name": "forum_keywords",
+                    "title": "论坛关键词",
+                    "type": "text",
+                    "value": "",
+                    "tips": "用于SEO meta keywords，多个关键词用逗号分隔"
+                }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.forum.manage", "name": "论坛管理" },
+        { "code": "cmspro.forum.category.create", "name": "创建版块" },
+        { "code": "cmspro.forum.category.edit", "name": "编辑版块" },
+        { "code": "cmspro.forum.category.delete", "name": "删除版块" },
+        { "code": "cmspro.forum.topic.audit", "name": "审核帖子" },
+        { "code": "cmspro.forum.topic.top", "name": "帖子置顶" },
+        { "code": "cmspro.forum.topic.essence", "name": "帖子加精" },
+        { "code": "cmspro.forum.topic.close", "name": "关闭帖子" },
+        { "code": "cmspro.forum.topic.delete", "name": "删除帖子" },
+        { "code": "cmspro.forum.reply.audit", "name": "审核回复" },
+        { "code": "cmspro.forum.reply.delete", "name": "删除回复" },
+        { "code": "cmspro.forum.report.handle", "name": "处理举报" },
+        { "code": "cmspro.forum.tag.manage", "name": "标签管理" },
+        { "code": "cmspro.forum.badge.manage", "name": "勋章管理" },
+        { "code": "cmspro.forum.badge.grant", "name": "颁发勋章" },
+        { "code": "cmspro.forum.setting", "name": "论坛设置" },
+        { "code": "cmspro.forum.admin.front", "name": "前台管理员" },
+        { "code": "cmspro.forum.user.ban", "name": "用户禁言" }
+    ]
+}

@@ -1,0 +1,28 @@
+{
+    "id": "cmspro.aidev",
+    "name": "AI开发助手",
+    "description": "通过AI对话为开发者生成符合CmsPro规范的应用.",
+    "version": "2.0.0",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.1",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "menus": [
+        {
+            "title": "AI开发助手",
+            "icon": "fa fa-magic",
+            "path": "/admin/cmspro/aidev",
+            "order": 95,
+            "children": [
+                { "title": "对话开发", "icon": "fa fa-comments", "path": "/admin/cmspro/aidev", "order": 1 },
+                { "title": "模型管理", "icon": "fa fa-server", "path": "/admin/cmspro/aidev/models", "order": 2 }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.aidev.manage", "name": "AI开发助手管理" }
+    ]
+}

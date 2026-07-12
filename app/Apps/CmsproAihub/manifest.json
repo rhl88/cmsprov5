@@ -1,0 +1,13 @@
+{
+    "id": "cmspro.aihub",
+    "name": "AI中转",
+    "description": "支持 OpenAI Compatible / Gemini / Anthropic 协议的流式 1:1 转发服务，无认证、无管理界面、无日志",
+    "version": "1.1.0",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install"
+}

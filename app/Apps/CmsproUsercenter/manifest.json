@@ -1,0 +1,121 @@
+{
+    "id": "cmspro.usercenter",
+    "name": "用户中心",
+    "description": "统一认证中心，支持多站点SSO登录和积分/财务数据同步",
+    "version": "1.0.0",
+    "author": "CmsPro",
+    "icon": "fa fa-users",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "hooks": "Hooks",
+    "install": "Install",
+    "menus": [
+        {
+            "title": "用户中心",
+            "icon": "fa fa-users",
+            "path": "/admin/cmspro/usercenter",
+            "order": 90,
+            "children": [
+                { "title": "站点配置", "icon": "fa fa-cog", "path": "/admin/cmspro/usercenter/setting", "order": 1 },
+                { "title": "从站管理", "icon": "fa fa-server", "path": "/admin/cmspro/usercenter/apps", "order": 2 },
+                { "title": "同步日志", "icon": "fa fa-history", "path": "/admin/cmspro/usercenter/sync-logs", "order": 3 }
+            ]
+        }
+    ],
+    "config_groups": [
+        {
+            "name": "access_settings",
+            "title": "访问设置",
+            "items": [
+                {
+                    "name": "site_role",
+                    "title": "站点角色",
+                    "type": "select",
+                    "value": "master",
+                    "options": [
+                        { "label": "主站", "value": "master" },
+                        { "label": "从站", "value": "slave" }
+                    ],
+                    "tips": "主站作为认证中心提供SSO登录，从站跳转主站进行认证"
+                },
+                {
+                    "name": "master_url",
+                    "title": "主站地址",
+                    "type": "text",
+                    "value": "",
+                    "tips": "从站模式下填写，如 https://a.example.com"
+                },
+                {
+                    "name": "master_app_id",
+                    "title": "应用ID",
+                    "type": "text",
+                    "value": "",
+                    "tips": "主站分配的应用ID"
+                },
+                {
+                    "name": "master_app_secret",
+                    "title": "应用密钥",
+                    "type": "password",
+                    "value": "",
+                    "tips": "主站分配的应用密钥"
+                },
+                {
+                    "name": "sync_enabled",
+                    "title": "启用数据同步",
+                    "type": "switch",
+                    "value": "1",
+                    "tips": "开启后将同步积分和财务数据"
+                },
+                {
+                    "name": "sync_types",
+                    "title": "同步数据类型",
+                    "type": "select",
+                    "value": "all",
+                    "options": [
+                        { "label": "全部", "value": "all" },
+                        { "label": "仅积分", "value": "points_only" },
+                        { "label": "仅财务", "value": "finance_only" }
+                    ],
+                    "tips": "选择需要同步的数据类型"
+                }
+            ]
+        },
+        {
+            "name": "master_settings",
+            "title": "主站设置",
+            "items": [
+                {
+                    "name": "auto_approve",
+                    "title": "自动批准从站授权",
+                    "type": "switch",
+                    "value": "0",
+                    "tips": "开启后从站授权请求自动通过，无需手动审批"
+                },
+                {
+                    "name": "sync_on_login",
+                    "title": "登录时触发全量同步",
+                    "type": "switch",
+                    "value": "1",
+                    "tips": "用户首次在从站登录时触发全量数据同步"
+                },
+                {
+                    "name": "webhook_retry",
+                    "title": "Webhook重试次数",
+                    "type": "number",
+                    "value": "3",
+                    "tips": "推送失败后最大重试次数，范围1-10"
+                }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.usercenter.manage", "name": "用户中心管理" },
+        { "code": "cmspro.usercenter.setting", "name": "站点配置" },
+        { "code": "cmspro.usercenter.app.manage", "name": "从站管理" },
+        { "code": "cmspro.usercenter.sync.view", "name": "查看同步日志" },
+        { "code": "cmspro.usercenter.sync.retry", "name": "重试同步" }
+    ]
+}

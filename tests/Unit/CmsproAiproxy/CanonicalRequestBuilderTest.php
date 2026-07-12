@@ -1,0 +1,59 @@
+<?php
+
+namespace Tests\Unit\CmsproAiproxy;
+
+use App\Apps\CmsproAiproxy\Support\Canonical\CanonicalRequestBuilder;
+use App\Apps\CmsproAiproxy\Models\Channel;
+use App\Apps\CmsproAiproxy\Services\ProtocolResolverService;
+use PHPUnit\Framework\TestCase;
+
+class CanonicalRequestBuilderTest extends TestCase
+{
+    public function test_build_from_openai_payload_normalizes_messages_and_stream_flag(): void
+    {
+        $builder = new CanonicalRequestBuilder();
+
+        $result = $builder->fromOpenAI([
+            'model' => 'gpt-4o-mini',
+            'messages' => [
+                ['role' => 'system', 'content' => '你是助手'],
+                ['role' => 'user', 'content' => '你好'],
+            ],
+            'temperature' => 0.7,
+            'stream' => true,
+        ]);
+
+        $this->assertSame('chat', $result['operation']);
+        $this->assertSame('openai.chat_completions', $result['client_protocol']);
+        $this->assertSame('gpt-4o-mini', $result['model']);
+        $this->assertSame('你是助手', $result['system']);
+        $this->assertTrue($result['stream']);
+        $this->assertCount(1, $result['messages']);
+        $this->assertSame('user', $result['messages'][0]['role']);
+        $this->assertSame('你好', $result['messages'][0]['content_parts'][0]['text']);
+        $this->assertSame(0.7, $result['temperature']);
+    }
+
+    public function test_resolve_upstream_protocol_prefers_channel_upstream_protocol_field(): void
+    {
+        $service = new ProtocolResolverService();
+
+        $channel = new Channel([
+            'provider' => 'gemini',
+            'upstream_protocol' => 'anthropic',
+        ]);
+
+        $this->assertSame('anthropic', $service->resolveUpstreamProtocolCode($channel));
+    }
+
+    public function test_resolve_upstream_protocol_falls_back_to_provider_mapping(): void
+    {
+        $service = new ProtocolResolverService();
+
+        $geminiChannel = new Channel(['provider' => 'gemini']);
+        $defaultChannel = new Channel(['provider' => 'dashscope']);
+
+        $this->assertSame('gemini', $service->resolveUpstreamProtocolCode($geminiChannel));
+        $this->assertSame('openai_compatible', $service->resolveUpstreamProtocolCode($defaultChannel));
+    }
+}

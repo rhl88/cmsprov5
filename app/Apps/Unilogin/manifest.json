@@ -1,0 +1,54 @@
+{
+    "id": "unilogin",
+    "name": "聚合登录",
+    "description": "统一身份认证平台，支持社交登录、2FA、验证码、会话管理、开放平台、风控等",
+    "version": "1.0.1",
+    "icon": "fa fa-sign-in",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "menus": [
+        {
+            "title": "聚合登录",
+            "icon": "fa fa-sign-in",
+            "path": "/admin/unilogin",
+            "order": 200,
+            "children": [
+                { "title": "渠道管理", "icon": "fa fa-plug", "path": "/admin/unilogin/channels", "order": 1 },
+                { "title": "应用管理", "icon": "fa fa-cube", "path": "/admin/unilogin/apps", "order": 2 },
+                { "title": "登录日志", "icon": "fa fa-file-text", "path": "/admin/unilogin/logs", "order": 3 },
+                { "title": "会话管理", "icon": "fa fa-desktop", "path": "/admin/unilogin/sessions", "order": 4 },
+                { "title": "IP黑名单", "icon": "fa fa-ban", "path": "/admin/unilogin/ip-blacklist", "order": 5 },
+                { "title": "IP白名单", "icon": "fa fa-check-circle", "path": "/admin/unilogin/ip-whitelist", "order": 6 },
+                { "title": "风控规则", "icon": "fa fa-shield", "path": "/admin/unilogin/risk-rules", "order": 7 },
+                { "title": "消息模板", "icon": "fa fa-envelope", "path": "/admin/unilogin/message-templates", "order": 8 },
+                { "title": "通知配置", "icon": "fa fa-bell", "path": "/admin/unilogin/notification-config", "order": 9 },
+                { "title": "系统设置", "icon": "fa fa-cog", "path": "/admin/unilogin/settings", "order": 10 }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "unilogin.manage", "name": "登录管理" },
+        { "code": "unilogin.channel.list", "name": "查看渠道" },
+        { "code": "unilogin.channel.create", "name": "创建渠道" },
+        { "code": "unilogin.channel.edit", "name": "编辑渠道" },
+        { "code": "unilogin.channel.delete", "name": "删除渠道" },
+        { "code": "unilogin.app.list", "name": "查看应用" },
+        { "code": "unilogin.app.create", "name": "创建应用" },
+        { "code": "unilogin.app.edit", "name": "编辑应用" },
+        { "code": "unilogin.app.delete", "name": "删除应用" },
+        { "code": "unilogin.app.audit", "name": "审核应用" },
+        { "code": "unilogin.log.list", "name": "查看日志" },
+        { "code": "unilogin.session.list", "name": "查看会话" },
+        { "code": "unilogin.session.delete", "name": "删除会话" },
+        { "code": "unilogin.ip.manage", "name": "IP管理" },
+        { "code": "unilogin.risk.manage", "name": "风控管理" },
+        { "code": "unilogin.template.manage", "name": "模板管理" },
+        { "code": "unilogin.notification.manage", "name": "通知管理" },
+        { "code": "unilogin.settings.manage", "name": "系统设置" }
+    ]
+}

@@ -1,0 +1,43 @@
+{
+    "id": "cmspro.videoanalysis",
+    "name": "视频分析",
+    "description": "抖音等平台视频内容AI分析，支持博主管理、视频采集、语音转文字、多维度AI分析",
+    "version": "1.0.0",
+    "author": "CmsPro",
+    "require": { "php": ">=8.3", "cmspro": ">=5.0.0" },
+    "dependencies": {
+        "app_ids": ["cmspro.localservice"],
+        "versions": {}
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "menus": [
+        {
+            "title": "视频分析",
+            "icon": "fa fa-video-camera",
+            "path": "/admin/cmspro/videoanalysis",
+            "order": 120,
+            "children": [
+                { "title": "博主管理", "icon": "fa fa-user", "path": "/admin/cmspro/videoanalysis/bloggers", "order": 1 },
+                { "title": "视频列表", "icon": "fa fa-film", "path": "/admin/cmspro/videoanalysis/videos", "order": 2 },
+                { "title": "ASR配置", "icon": "fa fa-cog", "path": "/admin/cmspro/videoanalysis/asr", "order": 3 }
+            ]
+        }
+    ],
+    "config_groups": [
+        {
+            "name": "analysis_settings",
+            "title": "分析设置",
+            "items": [
+                { "name": "max_videos_per_crawl", "title": "单次采集视频数", "type": "number", "value": "10", "tips": "每次采集最多获取的视频数量，范围1-50" },
+                { "name": "auto_analyze", "title": "采集后自动分析", "type": "switch", "value": "1", "tips": "采集完成后自动触发AI分析" }
+            ]
+        }
+    ],
+    "permissions": [
+        { "code": "cmspro.videoanalysis.manage", "name": "视频分析管理" },
+        { "code": "cmspro.videoanalysis.blogger.create", "name": "添加博主" },
+        { "code": "cmspro.videoanalysis.crawl", "name": "触发采集" },
+        { "code": "cmspro.videoanalysis.analyze", "name": "触发分析" }
+    ]
+}
