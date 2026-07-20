@@ -13,6 +13,7 @@ use App\Models\AppOperationLog;
 use App\Models\ConfigGroup;
 use App\Models\ConfigItem;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class AppManagerService
@@ -46,6 +47,11 @@ class AppManagerService
                     }
                 }
                 $appArray['icon_url'] = url('/api/app/' . $app->app_id . '/icon');
+
+                // 读取更新检查缓存（不发起 HTTP，仅判断是否有缓存的更新信息）
+                $updateCacheKey = "market_app_update_{$app->app_id}_{$app->version}";
+                $cachedUpdate = Cache::get($updateCacheKey);
+                $appArray['has_update'] = !empty($cachedUpdate);
 
                 return $appArray;
             })
@@ -323,8 +329,19 @@ class AppManagerService
         return ApiResponse::success(null, '配置保存成功');
     }
 
-    public function checkUpdates(): array
+    public function checkUpdates(bool $lazy = false): array
     {
+        $checkKey = 'app_update_last_check';
+        $resultKey = 'app_update_last_result';
+
+        // 懒加载模式：24h 内直接返回缓存结果，避免频繁请求市场
+        if ($lazy && Cache::has($checkKey)) {
+            $cached = Cache::get($resultKey);
+            if ($cached !== null) {
+                return $cached;
+            }
+        }
+
         $apps = AppModel::installed()->get();
         $marketService = app(AppMarketService::class);
         $updates = [];
@@ -337,12 +354,22 @@ class AppManagerService
                     'name' => $app->name,
                     'current_version' => $app->version,
                     'latest_version' => $updateInfo['version'],
+                    'next_version' => $updateInfo['next_version'] ?? $updateInfo['version'],
                     'changelog' => $updateInfo['changelog'] ?? null,
+                    'available_versions' => $updateInfo['available_versions'] ?? [
+                        ['version' => $updateInfo['version'], 'changelog' => $updateInfo['changelog'] ?? null],
+                    ],
                 ];
             }
         }
 
-        return ApiResponse::success($updates);
+        $result = ApiResponse::success($updates);
+
+        // 刷新懒加载节流缓存（24h）和结果缓存
+        Cache::put($checkKey, now(), 86400);
+        Cache::put($resultKey, $result, 86400);
+
+        return $result;
     }
 
     public function getOperationLogs(array $params = []): array

@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Responses\ApiResponse;
 use App\Services\AppBackupService;
 use App\Services\AppInstallerService;
 use App\Services\AppManagerService;
 use App\Services\AppMarketService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 
 class AppController extends Controller
 {
@@ -154,9 +156,10 @@ class AppController extends Controller
         return response()->json($result);
     }
 
-    public function upgrade(string $appId)
+    public function upgrade(string $appId, Request $request)
     {
-        $result = $this->installerService->upgrade($appId);
+        $targetVersion = (string) $request->query('version', '');
+        $result = $this->installerService->upgrade($appId, $targetVersion);
 
         return response()->json($result);
     }
@@ -179,9 +182,10 @@ class AppController extends Controller
         ])->deleteFileAfterSend(true);
     }
 
-    public function checkUpdates()
+    public function checkUpdates(Request $request)
     {
-        $result = $this->managerService->checkUpdates();
+        $lazy = (bool) $request->query('lazy', false);
+        $result = $this->managerService->checkUpdates($lazy);
 
         return response()->json($result);
     }
@@ -221,13 +225,200 @@ class AppController extends Controller
         return response()->json($result);
     }
 
+    /**
+     * 创建购买订单（系统级 API，远程调用 v5.cmspro.cn）
+     *
+     * 客户站点后台应用市场购买应用时调用，通过 AppMarketService 远程请求
+     * v5.cmspro.cn 的 /api/market/purchase/create 接口创建支付订单。
+     */
+    public function marketPurchaseCreate(Request $request)
+    {
+        // 记录完整的请求参数
+        $requestData = $request->all();
+        Log::info('购买订单创建请求开始', [
+            'request_data' => $requestData,
+            'remote_addr' => $request->getClientIp(),
+            'user_agent' => $request->userAgent(),
+            'headers' => $request->headers->all()
+        ]);
+
+        try {
+            $request->validate([
+                'app_id' => 'required|string|max:64',
+                'channel' => 'nullable|string|in:wechat,alipay,qqpay,unionpay',
+                'pay_method' => 'nullable|string|in:native,h5,jsapi',
+                'subject' => 'nullable|string|max:200',
+                'amount' => 'nullable|numeric|min:0.01',
+            ], [
+                'app_id.required' => 'app_id参数不能为空',
+                'app_id.max' => 'app_id参数长度不能超过64个字符',
+                'channel.in' => 'channel参数值不合法，只允许：wechat,alipay,qqpay,unionpay',
+                'pay_method.in' => 'pay_method参数值不合法，只允许：native,h5,jsapi',
+                'amount.min' => 'amount参数值必须大于等于0.01',
+            ]);
+            
+            Log::info('购买订单请求参数验证通过', ['validated_data' => $requestData]);
+
+        } catch (\ValidationException $e) {
+            Log::warning('购买订单请求参数验证失败', [
+                'errors' => $e->validator->errors()->toArray(),
+                'request_data' => $requestData,
+                'validation_rules' => [
+                    'app_id' => 'required|string|max:64',
+                    'channel' => 'nullable|string|in:wechat,alipay,qqpay,unionpay',
+                    'pay_method' => 'nullable|string|in:native,h5,jsapi',
+                    'subject' => 'nullable|string|max:200',
+                    'amount' => 'nullable|numeric|min:0.01'
+                ]
+            ]);
+            
+            return response()->json([
+                'code' => 40201,
+                'message' => '请求参数不合法：' . $e->validator->errors()->first(),
+                'data' => null
+            ], 200);
+        }
+
+        $adminId = auth('admin')->id();
+        $appId = $request->input('app_id');
+        
+        Log::info('验证用户信息', [
+            'admin_id' => $adminId,
+            'app_id' => $appId
+        ]);
+
+        // 生成商户订单号（符合微信支付规范：<=32 字符，字母数字下划线）
+        $outTradeNo = 'MKT' . dechex($adminId) . '_' . time() . '_' . mt_rand(1000, 9999);
+        Log::info('生成商户订单号', [
+            'admin_id' => $adminId,
+            'out_trade_no' => $outTradeNo
+        ]);
+
+        $data = [
+            'out_trade_no' => $outTradeNo,
+            'app_id' => $appId,
+            'channel' => $request->input('channel', 'wechat'),
+            'pay_method' => $request->input('pay_method', 'native'),
+            'subject' => $request->input('subject', '购买应用：' . $appId),
+        ];
+
+        if ($request->filled('amount')) {
+            $data['amount'] = $request->input('amount');
+            Log::info('应用金额参数', ['amount' => $data['amount']]);
+        }
+        
+        Log::info('最终请求数据', [
+            'data' => $data,
+            'adminId' => $adminId,
+            'outTradeNo' => $outTradeNo
+        ]);
+
+        $result = $this->marketService->createPurchase($data);
+        
+        Log::info('购买订单创建最终结果', [
+            'result' => $result,
+            'out_trade_no' => $outTradeNo,
+            'adminId' => $adminId,
+            'app_id' => $appId
+        ]);
+
+        // 补充 out_trade_no 给前端（用于轮询查询）
+        if (isset($result['data']) && is_array($result['data'])) {
+            $result['data']['out_trade_no'] = $outTradeNo;
+            Log::info('补充订单号', ['out_trade_no' => $outTradeNo]);
+        }
+
+        return response()->json($result);
+    }
+
+    /**
+     * 查询购买订单状态
+     */
+    public function marketPurchaseStatus(Request $request)
+    {
+        $request->validate([
+            'out_trade_no' => 'required|string|max:64',
+        ]);
+
+        $result = $this->marketService->queryPurchase($request->input('out_trade_no'));
+
+        return response()->json($result);
+    }
+
+    /**
+     * 已购买应用列表
+     */
+    public function marketPurchaseList()
+    {
+        $result = $this->marketService->getPurchasedApps();
+
+        return response()->json($result);
+    }
+
+    /**
+     * 站点注册状态
+     */
+    public function marketSiteStatus()
+    {
+        $result = $this->marketService->getSiteStatus();
+
+        return response()->json($result);
+    }
+
+    /**
+     * 注册站点到 v5.cmspro.cn
+     */
+    public function marketSiteRegister()
+    {
+        $force = (bool) request()->input('force', false);
+        $result = $this->marketService->registerSite($force);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 站点身份验证（供 v5.cmspro.cn 反向调用）
+     *
+     * v5.cmspro.cn 注册/校验站点时，会通过 HTTP 请求客户站点的此接口，
+     * 客户站点返回本地 CMSPRO_SITE_KEY，服务端据此验证域名所有权。
+     */
+    public function marketSiteVerifyIdentity()
+    {
+        $siteKey = (string) config('apps.site_key', '');
+
+        return response()->json([
+            'site_key' => $siteKey,
+            'domain' => request()->getHost(),
+        ]);
+    }
+
+    /**
+     * 同步站点身份到服务端（域名变更后使用）
+     */
+    public function marketSiteSync()
+    {
+        $result = $this->marketService->syncSiteIdentity();
+
+        return response()->json($result);
+    }
+
     public function marketInstall(string $appId)
     {
+        // 检查付费应用是否已购买（远程校验）
+        $appResult = $this->marketService->getAppDetail($appId);
+        if (isset($appResult['data']) && (float) ($appResult['data']['price'] ?? 0) > 0) {
+            $purchasedResult = $this->marketService->getPurchasedApps();
+            $purchasedAppIds = collect($purchasedResult['data'] ?? [])->pluck('app_id')->map(fn ($v) => strtolower($v))->toArray();
+            if (!in_array(strtolower($appId), $purchasedAppIds, true)) {
+                return response()->json(ApiResponse::error(50010, '该应用为付费应用，请先购买'));
+            }
+        }
+
         try {
             $zipPath = $this->marketService->downloadPackage($appId, 'latest');
             $result = $this->installerService->installFromZip($zipPath);
         } catch (\Throwable $e) {
-            $result = \App\Http\Responses\ApiResponse::error(50013, $e->getMessage());
+            $result = ApiResponse::error(50013, $e->getMessage());
         }
 
         return response()->json($result);

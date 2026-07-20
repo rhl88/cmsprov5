@@ -333,7 +333,7 @@ class AppInstallerService
         return $this->executeUninstall($app);
     }
 
-    public function upgrade(string $appId): array
+    public function upgrade(string $appId, string $targetVersion = ''): array
     {
         $app = AppModel::where('app_id', $appId)->first();
         if (! $app) {
@@ -351,7 +351,23 @@ class AppInstallerService
             return ApiResponse::error(50010, '没有可用的更新');
         }
 
-        $zipPath = $marketService->downloadPackage($appId, $updateInfo['version']);
+        // 确定目标版本：未指定则取最新；指定则校验合法性
+        if (empty($targetVersion)) {
+            $targetVersion = $updateInfo['version'];
+        } else {
+            $availableVersions = $updateInfo['available_versions'] ?? [
+                ['version' => $updateInfo['version']],
+            ];
+            $validVersions = array_column($availableVersions, 'version');
+            if (!in_array($targetVersion, $validVersions, true)) {
+                return ApiResponse::error(50010, '目标版本不可用：' . $targetVersion);
+            }
+            if (version_compare($targetVersion, $app->version, '<=')) {
+                return ApiResponse::error(50010, '目标版本必须高于当前版本');
+            }
+        }
+
+        $zipPath = $marketService->downloadPackage($appId, $targetVersion);
 
         try {
             $validation = $this->validatePackage($zipPath);
@@ -595,6 +611,11 @@ class AppInstallerService
 
             $this->registerPermissions($manifest);
 
+            // 权限和菜单注册完成后，执行安装后脚本（角色权限/菜单分配等）
+            if (File::exists($appPath . '/Install.php')) {
+                $this->runInstallScript($appPath, $manifest, 'postInstall');
+            }
+
             AppModel::create([
                 'app_id' => $appId,
                 'name' => $manifest['name'],
@@ -706,6 +727,11 @@ class AppInstallerService
             $this->registerConfigGroups($manifest);
 
             $this->registerPermissions($manifest);
+
+            // 权限和菜单注册完成后，执行安装后脚本（角色权限/菜单分配等）
+            if (File::exists($appPath . '/Install.php')) {
+                $this->runInstallScript($appPath, $manifest, 'postInstall');
+            }
 
             AppModel::create([
                 'app_id' => $appId,
@@ -1344,12 +1370,11 @@ class AppInstallerService
             foreach ($items as $index => $itemData) {
                 $itemCode = "app_".str_replace('.', '_', $appId)."_".$itemData['name'];
 
-                $existing = ConfigItem::where('code', $itemCode)
-                    ->where('group_id', $group->id)
-                    ->first();
+                $existing = ConfigItem::where('code', $itemCode)->first();
 
                 if ($existing) {
                     $existing->update([
+                        'group_id' => $group->id,
                         'name' => $itemData['title'],
                         'type' => $itemData['type'] ?? 'text',
                         'options' => $itemData['options'] ?? null,

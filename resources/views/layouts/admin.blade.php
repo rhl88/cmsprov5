@@ -259,6 +259,24 @@
                 }
             });
         }
+
+        // 全局静默检查应用更新（24h 一次，使用 localStorage 节流）
+        // 触发场景：用户使用应用时（进入任意后台页面）
+        (function() {
+            var lastCheck = localStorage.getItem('cmspro_app_update_check_global');
+            var now = Date.now();
+            if (lastCheck && (now - parseInt(lastCheck)) < 24 * 3600 * 1000) {
+                return;
+            }
+            localStorage.setItem('cmspro_app_update_check_global', now.toString());
+
+            // 静默调用，不弹窗、不显示 loading
+            $.ajax({
+                url: '/api/admin/apps/check-updates?lazy=1',
+                type: 'POST',
+                dataType: 'json'
+            });
+        })();
     });
     </script>
     @yield('script')

@@ -231,29 +231,47 @@ layui.use(['jquery', 'layer', 'form'], function(){
                             }
                         }
                     }
-                    var loadIdx = layer.load(2);
+                    var loadIdx = layer.load(2, {content:'正在处理，请耐心等待...', time:0});
                     $.ajax({
                         url: submitUrl,
                         type: 'POST',
                         data: formData,
                         processData: false,
                         contentType: false,
+                        timeout: 600000,
+                        dataType: 'json',
                         success: function(res) {
                             layer.close(loadIdx);
                             if (res.code === 0) {
-                                layer.msg(onSuccess ? onSuccess(res) : '操作成功', {icon:1}, function() {
+                                layer.msg(onSuccess ? onSuccess(res) : '操作成功', {icon:1, time:1500}, function() {
                                     layer.closeAll();
                                     loadApps();
-                                    // 无刷新更新侧边菜单
                                     if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
                                 });
                             } else {
-                                layer.msg(res.message, {icon:2});
+                                layer.msg(res.message, {icon:2, time:3000});
                             }
                         },
-                        error: function() {
+                        error: function(xhr) {
                             layer.close(loadIdx);
-                            layer.msg('操作失败', {icon:2});
+                            if (xhr.status === 401) return;
+                            // 尝试解析响应体，后端可能已成功但连接异常断开
+                            try {
+                                var res = JSON.parse(xhr.responseText);
+                                if (res && res.code === 0) {
+                                    layer.msg(onSuccess ? onSuccess(res) : '操作成功', {icon:1, time:1500}, function() {
+                                        layer.closeAll();
+                                        loadApps();
+                                        if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                                    });
+                                    return;
+                                }
+                                if (res && res.message) {
+                                    layer.msg(res.message, {icon:2, time:3000});
+                                    return;
+                                }
+                            } catch(e) {}
+                            layer.msg('操作失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')', {icon:2, time:3000});
                         }
                     });
                 });
@@ -290,11 +308,40 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
             allAvailableApps = availableData;
 
+            // 保存当前版本映射，供升级对话框显示
+            window.currentAppVersions = {};
+            apps.forEach(function(app) {
+                window.currentAppVersions[app.app_id] = app.version;
+            });
+
             if (currentTab === 'installed') {
                 renderInstalledApps(apps);
             } else {
                 renderUninstalledApps(allAvailableApps.uninstalled_apps || []);
             }
+
+            // 页面加载完成后静默触发懒检查（24h 一次）
+            triggerLazyUpdateCheck();
+        });
+    }
+
+    // 静默触发懒检查（前端 localStorage 24h 节流，后端 Cache 24h 节流）
+    function triggerLazyUpdateCheck() {
+        var lastCheck = localStorage.getItem('cmspro_app_update_check_apps_page');
+        var now = Date.now();
+        if (lastCheck && (now - parseInt(lastCheck)) < 24 * 3600 * 1000) {
+            return;
+        }
+        localStorage.setItem('cmspro_app_update_check_apps_page', now.toString());
+
+        $.post('/api/admin/apps/check-updates?lazy=1', function(res) {
+            if (res.code === 0 && res.data && res.data.length > 0) {
+                // 有更新，重新加载应用列表以显示徽标
+                loadApps();
+                layer.msg('检测到 ' + res.data.length + ' 个应用有可用更新', {icon: 0, time: 3000});
+            }
+        }).fail(function() {
+            // 静默失败，不打扰用户
         });
     }
 
@@ -327,7 +374,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     actions += '<button class="layui-btn layui-btn-sm" onclick="toggleApp(\''+app.app_id+'\',\'enable\')">启用</button>';
                 }
                 if (app.has_update) {
-                    actions += '<button class="layui-btn layui-btn-sm layui-btn-normal" onclick="upgradeApp(\''+app.app_id+'\')"><i class="fa fa-cloud-download"></i> 在线升级</button>';
+                    actions += '<button class="layui-btn layui-btn-sm layui-btn-normal" onclick="upgradeApp(\''+app.app_id+'\',\''+app.name.replace(/'/g, "\\'")+'\')"><i class="fa fa-cloud-download"></i> 在线升级</button>';
                 }
                 actions += '<button class="layui-btn layui-btn-sm" onclick="manualUpgrade(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-upload"></i> 手动升级</button>';
                 actions += '<button class="layui-btn layui-btn-sm layui-btn-primary" onclick="exportApp(\''+app.app_id+'\',\''+app.name+'\')">导出</button>';
@@ -405,21 +452,43 @@ layui.use(['jquery', 'layer', 'form'], function(){
     window.installFromMarket = function(appId, appName) {
         layer.confirm('确定要安装「' + appName + '」应用吗？', {icon:3}, function(idx) {
             layer.close(idx);
-            var loadIdx = layer.load(2, {content:'正在安装...', time:0});
-            $.post('/api/admin/apps/' + appId + '/local-install', function(res) {
-                layer.close(loadIdx);
-                if (res.code === 0) {
-                    layer.msg('安装成功', {icon:1}, function() {
-                        loadApps();
-                        // 无刷新更新侧边菜单
-                        if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                    });
-                } else {
-                    layer.msg(res.message, {icon:2});
+            var loadIdx = layer.load(2, {content:'正在安装「'+appName+'」，请耐心等待...', time:0});
+            $.ajax({
+                url: '/api/admin/apps/' + appId + '/local-install',
+                type: 'POST',
+                timeout: 600000,
+                dataType: 'json',
+                success: function(res) {
+                    layer.close(loadIdx);
+                    if (res.code === 0) {
+                        layer.msg('安装成功', {icon:1, time:1500}, function() {
+                            loadApps();
+                            if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                        });
+                    } else {
+                        layer.msg(res.message, {icon:2, time:3000});
+                    }
+                },
+                error: function(xhr) {
+                    layer.close(loadIdx);
+                    if (xhr.status === 401) return;
+                    // 尝试解析响应体，后端可能已成功但连接异常断开
+                    try {
+                        var res = JSON.parse(xhr.responseText);
+                        if (res && res.code === 0) {
+                            layer.msg('安装成功', {icon:1, time:1500}, function() {
+                                loadApps();
+                                if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                            });
+                            return;
+                        }
+                        if (res && res.message) {
+                            layer.msg(res.message, {icon:2, time:3000});
+                            return;
+                        }
+                    } catch(e) {}
+                    layer.msg('安装失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')', {icon:2, time:3000});
                 }
-            }).fail(function() {
-                layer.close(loadIdx);
-                layer.msg('安装失败，请稍后重试', {icon:2});
             });
         });
     };
@@ -513,12 +582,14 @@ layui.use(['jquery', 'layer', 'form'], function(){
             } else {
                 var html = '<div style="padding:15px;">';
                 updates.forEach(function(u) {
+                    var safeName = u.name.replace(/'/g, "\\'");
+                    var versionsJson = JSON.stringify(u.available_versions || []);
                     html += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
                         + '<strong>'+u.name+'</strong> '
                         + '<span style="color:#999;">v'+u.current_version+'</span> → '
                         + '<span style="color:#4caf50;">v'+u.latest_version+'</span> '
-                        + '<button class="layui-btn layui-btn-xs" onclick="upgradeApp(\''+u.app_id+'\')">在线升级</button> '
-                        + '<button class="layui-btn layui-btn-xs layui-btn-primary" onclick="manualUpgrade(\''+u.app_id+'\',\''+u.name+'\')">手动升级</button>'
+                        + '<button class="layui-btn layui-btn-xs" onclick="upgradeApp(\''+u.app_id+'\',\''+safeName+'\','+versionsJson+')">在线升级</button> '
+                        + '<button class="layui-btn layui-btn-xs layui-btn-primary" onclick="manualUpgrade(\''+u.app_id+'\',\''+safeName+'\')">手动升级</button>'
                         + '</div>';
                 });
                 html += '</div>';
@@ -629,17 +700,44 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 layero.find('#dlgBtnCancelUninstall').on('click', function() { layer.closeAll(); });
                 btnUninstall.on('click', function() {
                     if (confirmInput.val() !== appName) return;
-                    var loadIdx = layer.load(2);
-                    $.post('/api/admin/apps/'+appId+'/uninstall', function(res) {
-                        layer.close(loadIdx);
-                        if (res.code === 0) {
-                            layer.msg('卸载成功', {icon:1});
-                            layer.closeAll();
-                            loadApps();
-                            // 无刷新更新侧边菜单
-                            if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                        } else {
-                            layer.msg(res.message, {icon:2});
+                    var loadIdx = layer.load(2, {content:'正在卸载「'+appName+'」，请耐心等待...', time:0});
+                    $.ajax({
+                        url: '/api/admin/apps/'+appId+'/uninstall',
+                        type: 'POST',
+                        timeout: 600000,
+                        dataType: 'json',
+                        success: function(res) {
+                            layer.close(loadIdx);
+                            if (res.code === 0) {
+                                layer.msg('卸载成功', {icon:1, time:1500}, function() {
+                                    layer.closeAll();
+                                    loadApps();
+                                    if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                                });
+                            } else {
+                                layer.msg(res.message || '卸载失败', {icon:2, time:3000});
+                            }
+                        },
+                        error: function(xhr) {
+                            layer.close(loadIdx);
+                            if (xhr.status === 401) return;
+                            // 尝试解析响应体，后端可能已成功但连接异常断开
+                            try {
+                                var res = JSON.parse(xhr.responseText);
+                                if (res && res.code === 0) {
+                                    layer.msg('卸载成功', {icon:1, time:1500}, function() {
+                                        layer.closeAll();
+                                        loadApps();
+                                        if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                                    });
+                                    return;
+                                }
+                                if (res && res.message) {
+                                    layer.msg(res.message, {icon:2, time:3000});
+                                    return;
+                                }
+                            } catch(e) {}
+                            layer.msg('卸载请求失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')', {icon:2, time:3000});
                         }
                     });
                 });
@@ -647,25 +745,97 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     };
 
-    window.upgradeApp = function(appId) {
-        layer.confirm('确定要从市场在线升级此应用吗？', {icon:3}, function(idx) {
-            layer.close(idx);
-            var loadIdx = layer.load(2, {content:'正在下载升级包...', time:0});
-            $.post('/api/admin/apps/'+appId+'/upgrade', function(res) {
-                layer.close(loadIdx);
-                if (res.code === 0) {
-                    layer.msg('升级成功', {icon:1}, function() {
-                        loadApps();
-                    });
-                } else {
-                    layer.msg(res.message, {icon:2});
+    window.upgradeApp = function(appId, appName, availableVersions) {
+        // 若未传入版本列表，先调用 checkUpdates 获取
+        if (!availableVersions || !availableVersions.length) {
+            var loadIdx0 = layer.load(2);
+            $.post('/api/admin/apps/check-updates', function(res) {
+                layer.close(loadIdx0);
+                if (res.code !== 0) { layer.msg(res.message, {icon:2}); return; }
+                var updateInfo = (res.data || []).find(function(u) { return u.app_id === appId; });
+                if (!updateInfo) {
+                    layer.msg('没有可用的更新', {icon:1});
+                    return;
                 }
+                window.upgradeApp(appId, appName, updateInfo.available_versions || []);
             }).fail(function() {
-                layer.close(loadIdx);
-                layer.msg('升级失败，请检查网络连接', {icon:2});
+                layer.close(loadIdx0);
+                layer.msg('获取更新信息失败', {icon:2});
             });
+            return;
+        }
+
+        var currentVersion = (window.currentAppVersions && window.currentAppVersions[appId]) || '?';
+
+        // 构建版本选择 HTML
+        var radioHtml = '<div style="padding:15px;">'
+            + '<div style="margin-bottom:10px;color:#666;">当前版本：<strong style="color:#333;">v' + currentVersion + '</strong></div>'
+            + '<div style="margin-bottom:12px;padding:8px 12px;background:#fff8e1;border-left:3px solid #ff9800;color:#e65100;font-size:13px;">'
+            + '<i class="fa fa-exclamation-triangle"></i> 升级前请先使用「备份」功能备份应用，以防升级失败可恢复'
+            + '</div>'
+            + '<form class="layui-form" id="upgradeVersionForm">';
+
+        availableVersions.forEach(function(v, idx) {
+            var checked = (idx === 0) ? 'checked' : '';
+            var label;
+            if (idx === 0) {
+                label = '（单步升级，推荐）';
+            } else if (idx === availableVersions.length - 1) {
+                label = '（直接最新）';
+            } else {
+                label = '（跳跃升级）';
+            }
+            radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
+                + '<input type="radio" name="upgrade_version" value="' + v.version + '" title="v' + v.version + ' ' + label + '" ' + checked + '>'
+                + '<div style="padding-left:24px;color:#999;font-size:12px;margin-top:4px;">' + (v.changelog || '无更新日志') + '</div>'
+                + '</div>';
+        });
+
+        radioHtml += '</form></div>';
+
+        layer.open({
+            type: 1,
+            title: '升级「' + appName + '」',
+            area: ['500px', '450px'],
+            content: radioHtml,
+            btn: ['我已备份，确认升级', '先去备份', '取消'],
+            success: function() {
+                layui.form.render('radio');
+            },
+            btn2: function() {
+                // 打开备份对话框，不关闭当前对话框
+                openBackupDialog(appId, appName);
+                return false;
+            },
+            btn1: function(idx) {
+                var targetVersion = $('input[name="upgrade_version"]:checked').val();
+                if (!targetVersion) {
+                    layer.msg('请选择升级版本', {icon:2});
+                    return;
+                }
+                layer.close(idx);
+                doUpgrade(appId, targetVersion);
+            }
         });
     };
+
+    // 执行升级（下载升级包并安装）
+    function doUpgrade(appId, targetVersion) {
+        var loadIdx = layer.load(2, {content:'正在下载升级包 v' + targetVersion + '...', time:0});
+        $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
+            layer.close(loadIdx);
+            if (res.code === 0) {
+                layer.msg('升级成功，当前版本：v' + targetVersion, {icon:1}, function() {
+                    loadApps();
+                });
+            } else {
+                layer.msg(res.message, {icon:2});
+            }
+        }).fail(function() {
+            layer.close(loadIdx);
+            layer.msg('升级失败，请检查网络连接', {icon:2});
+        });
+    }
 
     window.manualUpgrade = function(appId, appName) {
         openUploadDialog('手动升级「' + appName + '」', '/api/admin/apps/upload', function(res) { return res.message || '操作成功'; }, { app_id: appId });
