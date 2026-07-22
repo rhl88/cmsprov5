@@ -112,24 +112,26 @@
             });
 
             function allBackup() {
-                var loadIdx = layer.load();
-                $.ajax({
-                    url: API + '/backup',
-                    type: 'POST',
-                    data: { _token: '{{ csrf_token() }}' },
-                    dataType: 'json',
-                    success: function(res) {
-                        layer.close(loadIdx);
-                        if (res.code === 0) {
-                            layer.msg(res.message, { icon: 1 });
-                        } else {
-                            layer.msg(res.message, { icon: 2 });
+                showBackupDialog('全量备份', function(volumeSize) {
+                    var loadIdx = layer.load();
+                    $.ajax({
+                        url: API + '/backup',
+                        type: 'POST',
+                        data: { volume_size: volumeSize },
+                        dataType: 'json',
+                        success: function(res) {
+                            layer.close(loadIdx);
+                            if (res.code === 0) {
+                                layer.msg(res.message, { icon: 1 });
+                            } else {
+                                layer.msg(res.message, { icon: 2 });
+                            }
+                        },
+                        error: function() {
+                            layer.close(loadIdx);
+                            layer.msg('备份失败', { icon: 2 });
                         }
-                    },
-                    error: function() {
-                        layer.close(loadIdx);
-                        layer.msg('备份失败', { icon: 2 });
-                    }
+                    });
                 });
             }
 
@@ -156,23 +158,55 @@
             }
 
             function backupTable(tableName) {
-                var loadIdx = layer.load();
-                $.ajax({
-                    url: API + '/backup',
-                    type: 'POST',
-                    data: { table: tableName, _token: '{{ csrf_token() }}' },
-                    dataType: 'json',
-                    success: function(res) {
-                        layer.close(loadIdx);
-                        if (res.code === 0) {
-                            layer.msg(res.message, { icon: 1 });
-                        } else {
-                            layer.msg(res.message, { icon: 2 });
+                showBackupDialog('备份「' + tableName + '」', function(volumeSize) {
+                    var loadIdx = layer.load();
+                    $.ajax({
+                        url: API + '/backup',
+                        type: 'POST',
+                        data: { table: tableName, volume_size: volumeSize },
+                        dataType: 'json',
+                        success: function(res) {
+                            layer.close(loadIdx);
+                            if (res.code === 0) {
+                                layer.msg(res.message, { icon: 1 });
+                            } else {
+                                layer.msg(res.message, { icon: 2 });
+                            }
+                        },
+                        error: function() {
+                            layer.close(loadIdx);
+                            layer.msg('备份失败', { icon: 2 });
                         }
-                    },
-                    error: function() {
-                        layer.close(loadIdx);
-                        layer.msg('备份失败', { icon: 2 });
+                    });
+                });
+            }
+
+            function showBackupDialog(title, callback) {
+                layer.open({
+                    type: 1,
+                    title: title,
+                    area: ['460px', 'auto'],
+                    content: '<div style="padding:20px;">'
+                        + '<div style="margin-bottom:16px;font-size:13px;color:#666;">请设置分卷大小后开始备份</div>'
+                        + '<div class="layui-form-item" style="margin-bottom:16px;">'
+                        + '<label style="font-size:13px;color:#333;display:block;margin-bottom:6px;">分卷大小（MB）</label>'
+                        + '<input type="number" id="dlgVolumeSize" class="layui-input" value="2" min="1" max="100" style="width:120px;">'
+                        + '<div style="font-size:12px;color:#999;margin-top:6px;line-height:1.6;">'
+                        + '分卷越小单次操作越稳定；分卷越大效率越高。建议值：虚拟主机 1-5MB，云服务器 10-50MB。'
+                        + '</div></div>'
+                        + '<div style="text-align:right;padding-top:10px;border-top:1px solid #f0f0f0;">'
+                        + '<button type="button" class="layui-btn layui-btn-primary" id="dlgBtnCancel">取消</button> '
+                        + '<button type="button" class="layui-btn" id="dlgBtnConfirm"><i class="fa fa-database"></i> 开始备份</button>'
+                        + '</div></div>',
+                    success: function(layero) {
+                        layero.find('#dlgBtnCancel').on('click', function() { layer.closeAll(); });
+                        layero.find('#dlgBtnConfirm').on('click', function() {
+                            var vs = parseInt(layero.find('#dlgVolumeSize').val()) || 2;
+                            if (vs < 1) vs = 1;
+                            if (vs > 100) vs = 100;
+                            layer.closeAll();
+                            if (callback) callback(vs);
+                        });
                     }
                 });
             }
