@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use ZipArchive;
+use App\Helpers\DatabaseBackupHelper;
 
 class AppBackupService
 {
@@ -36,8 +37,10 @@ class AppBackupService
     /**
      * 创建应用备份（数据表 + 程序包）
      */
-    public function createBackup(string $appId): array
+    public function createBackup(string $appId, int $volumeSizeMB = 2): array
     {
+        set_time_limit(0);
+
         $app = AppModel::where('app_id', $appId)->first();
         if (! $app) {
             return ApiResponse::error(50006, '应用未安装');
@@ -63,7 +66,7 @@ class AppBackupService
 
         try {
             // 备份数据库
-            $dbResult = $this->backupDatabase($backupDir, $dbTables);
+            $dbResult = $this->backupDatabase($backupDir, $dbTables, $volumeSizeMB);
             if (! $dbResult) {
                 throw new \RuntimeException('数据库备份失败');
             }
@@ -144,6 +147,8 @@ class AppBackupService
      */
     public function restoreBackup(int $backupId): array
     {
+        set_time_limit(0);
+
         $backup = AppBackup::find($backupId);
         if (! $backup) {
             return ApiResponse::error(50021, '备份记录不存在');
@@ -268,49 +273,30 @@ class AppBackupService
     }
 
     /**
-     * 备份应用关联的数据表
+     * 备份应用关联的数据表（使用流式分卷写入）
      */
-    protected function backupDatabase(string $backupDir, array $tables): bool
+    protected function backupDatabase(string $backupDir, array $tables, int $volumeSizeMB = 2): bool
     {
         try {
-            $sqlLines = [];
+            $sqlFiles = [];
 
             foreach ($tables as $tableName) {
                 if (! Schema::hasTable($tableName)) {
                     continue;
                 }
 
-                // 获取建表语句
-                $createTable = DB::selectOne("SHOW CREATE TABLE `{$tableName}`");
-                $createKey = "Create Table";
-                if (isset($createTable->$createKey)) {
-                    $sqlLines[] = "DROP TABLE IF EXISTS `{$tableName}`;";
-                    $sqlLines[] = $createTable->$createKey . ";";
-                }
-
-                // 获取数据
-                $rows = DB::table($tableName)->get();
-                if ($rows->isNotEmpty()) {
-                    $columns = array_keys((array) $rows->first());
-                    $columnList = '`' . implode('`, `', $columns) . '`';
-
-                    foreach ($rows as $row) {
-                        $values = array_map(function ($val) {
-                            return is_null($val) ? 'NULL' : "'" . addslashes($val) . "'";
-                        }, (array) $row);
-                        $sqlLines[] = "INSERT INTO `{$tableName}` ({$columnList}) VALUES (" . implode(', ', $values) . ");";
-                    }
-                }
-
-                $sqlLines[] = '';
+                // 使用 helper 流式写入该表数据
+                $tableFiles = DatabaseBackupHelper::streamTableData($tableName, $backupDir, $volumeSizeMB);
+                $sqlFiles = array_merge($sqlFiles, $tableFiles);
             }
 
-            File::put($backupDir . '/db_backup.sql', implode("\n", $sqlLines));
+            // 去重并写入分卷清单
+            $sqlFiles = array_values(array_unique($sqlFiles));
+            DatabaseBackupHelper::writeVolumeManifest($backupDir, $volumeSizeMB, $tables, $sqlFiles);
 
             return true;
         } catch (\Throwable $e) {
             Log::error('数据库备份失败', ['tables' => $tables, 'error' => $e->getMessage()]);
-
             return false;
         }
     }
@@ -395,12 +381,14 @@ class AppBackupService
     }
 
     /**
-     * 恢复数据库
+     * 恢复数据库（使用流式分卷恢复）
      */
     protected function restoreDatabase(string $sqlFile, array $expectedTables): bool
     {
         try {
-            // 先删除现有表（按依赖反序）
+            $dirPath = dirname($sqlFile);
+
+            // 先 DROP 旧表
             if (! empty($expectedTables)) {
                 DB::statement('SET FOREIGN_KEY_CHECKS = 0');
                 foreach ($expectedTables as $tableName) {
@@ -411,16 +399,15 @@ class AppBackupService
                 DB::statement('SET FOREIGN_KEY_CHECKS = 1');
             }
 
-            // 执行SQL恢复
-            $sql = File::get($sqlFile);
-            if (! empty($sql)) {
-                DB::unprepared($sql);
-            }
+            // 获取分卷文件列表（自动兼容旧版单文件）
+            $sqlFiles = DatabaseBackupHelper::resolveSqlFiles($dirPath);
+
+            // 流式恢复
+            DatabaseBackupHelper::streamRestore($sqlFiles, []); // 表已手动 DROP
 
             return true;
         } catch (\Throwable $e) {
             Log::error('数据库恢复失败', ['error' => $e->getMessage()]);
-
             return false;
         }
     }
@@ -505,6 +492,8 @@ class AppBackupService
      */
     public function importBackup(string $appId, \Illuminate\Http\UploadedFile $file): array
     {
+        set_time_limit(0);
+
         // 验证目标应用存在
         $app = AppModel::where('app_id', $appId)->first();
         if (! $app) {
@@ -583,38 +572,11 @@ class AppBackupService
     }
 
     /**
-     * 从导入的SQL文件恢复数据库（与restoreDatabase类似但不依赖备份记录）
+     * 从导入的SQL文件恢复数据库（委托 restoreDatabase 处理）
      */
     protected function restoreDatabaseFromImport(string $sqlFile, array $expectedTables): bool
     {
-        try {
-            if (empty($expectedTables)) {
-                // 无表信息时直接执行整个SQL
-                $sql = File::get($sqlFile);
-                if (! empty($sql)) {
-                    DB::unprepared($sql);
-                }
-                return true;
-            }
-
-            DB::statement('SET FOREIGN_KEY_CHECKS = 0');
-            foreach ($expectedTables as $tableName) {
-                if (Schema::hasTable($tableName)) {
-                    Schema::drop($tableName);
-                }
-            }
-            DB::statement('SET FOREIGN_KEY_CHECKS = 1');
-
-            $sql = File::get($sqlFile);
-            if (! empty($sql)) {
-                DB::unprepared($sql);
-            }
-
-            return true;
-        } catch (\Throwable $e) {
-            Log::error('导入数据库恢复失败', ['error' => $e->getMessage()]);
-            throw $e;
-        }
+        return $this->restoreDatabase($sqlFile, $expectedTables);
     }
 
     /**
