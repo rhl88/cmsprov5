@@ -447,6 +447,53 @@ class AppController extends Controller
         return response()->json($result);
     }
 
+    /**
+     * 备份 - 第一步：准备
+     */
+    public function backupPrepare(string $appId, Request $request): \Illuminate\Http\JsonResponse
+    {
+        $volumeSize = (int) $request->input('volume_size', 2);
+        $volumeSize = max(1, min(100, $volumeSize));
+
+        $result = $this->backupService->prepareBackup($appId, $volumeSize);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 备份 - 第二步：备份单表
+     */
+    public function backupTable(string $appId, Request $request): \Illuminate\Http\JsonResponse
+    {
+        $sessionId = $request->input('session_id');
+        $table = $request->input('table');
+        $volumeSize = (int) $request->input('volume_size', 2);
+        $volumeSize = max(1, min(100, $volumeSize));
+
+        if (empty($sessionId) || empty($table)) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, 'session_id 和 table 不能为空'));
+        }
+
+        $result = $this->backupService->backupTable($appId, $sessionId, $table, $volumeSize);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 备份 - 第三步：完成
+     */
+    public function backupFinish(string $appId, Request $request): \Illuminate\Http\JsonResponse
+    {
+        $sessionId = $request->input('session_id');
+        if (empty($sessionId)) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, 'session_id 不能为空'));
+        }
+
+        $result = $this->backupService->finishBackup($appId, $sessionId);
+
+        return response()->json($result);
+    }
+
     public function backupRestore(int $backupId)
     {
         $result = $this->backupService->restoreBackup($backupId);

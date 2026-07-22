@@ -397,6 +397,9 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(f
         Route::get('{appId}/config', 'getConfig');
         Route::put('{appId}/config', 'saveConfig');
         Route::get('{appId}/backups', 'backupList');
+        Route::post('{appId}/backups/prepare', 'backupPrepare');
+        Route::post('{appId}/backups/table', 'backupTable');
+        Route::post('{appId}/backups/finish', 'backupFinish');
         Route::post('{appId}/backups', 'backupCreate');
         Route::get('backups/{backupId}/download', 'backupDownload');
         Route::post('backups/{backupId}/restore', 'backupRestore');
