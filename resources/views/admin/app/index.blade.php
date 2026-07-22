@@ -1112,29 +1112,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                                     if (vs < 1) vs = 1;
                                     if (vs > 100) vs = 100;
                                     layer.closeAll();
-                                    // 执行备份，传递 volumeSize
-                                    var loadIdx = layer.load(2, {content:'正在备份...', time:0});
-                                    $.ajax({
-                                        url: '/api/admin/apps/' + aid + '/backups',
-                                        type: 'POST',
-                                        data: { volume_size: vs },
-                                        timeout: 600000,
-                                        success: function(res) {
-                                            layer.close(loadIdx);
-                                            if (res.code === 0) {
-                                                layer.msg('备份成功', {icon:1}, function() {
-                                                    layer.closeAll();
-                                                    openBackupDialog(appId, appName);
-                                                });
-                                            } else {
-                                                layer.msg(res.message || '备份失败', {icon:2});
-                                            }
-                                        },
-                                        error: function() {
-                                            layer.close(loadIdx);
-                                            layer.msg('备份请求失败', {icon:2});
-                                        }
-                                    });
+                                    doBackupWithProgress(aid, appName, vs);
                                 });
                             }
                         });
@@ -1153,6 +1131,124 @@ layui.use(['jquery', 'layer', 'form'], function(){
             layer.close(loadIdx);
             layer.msg('获取备份列表失败', {icon:2});
         });
+    };
+
+    /**
+     * 多步备份 - 带进度展示
+     */
+    window.doBackupWithProgress = function(aid, appName, volumeSize) {
+        var layerIdx = layer.open({
+            type: 1,
+            title: '正在备份「' + appName + '」',
+            area: ['480px', '280px'],
+            shadeClose: false,
+            content: '<div style="padding:24px;">'
+                + '<div style="margin-bottom:12px;"><span id="bkStatus">正在准备...</span></div>'
+                + '<div class="layui-progress layui-progress-big" lay-showpercent="true">'
+                + '<div class="layui-progress-bar" id="bkProgressBar" lay-percent="0%"></div></div>'
+                + '<div style="margin-top:12px;font-size:12px;color:#999;" id="bkDetail"></div>'
+                + '</div>'
+        });
+
+        var totalTables = 0;
+        var sessionId = '';
+
+        // 步骤1：准备
+        $.ajax({
+            url: '/api/admin/apps/' + aid + '/backups/prepare',
+            type: 'POST',
+            data: { volume_size: volumeSize },
+            timeout: 30000,
+            success: function(res) {
+                if (res.code !== 0) {
+                    layer.close(layerIdx);
+                    layer.msg(res.message || '准备失败', {icon:2});
+                    return;
+                }
+                totalTables = res.data.total_tables;
+                sessionId = res.data.session_id;
+                updateProgress(0, totalTables, '准备完成，共 ' + totalTables + ' 张表', '');
+                // 开始逐表备份
+                backupNextTable(0, res.data.tables);
+            },
+            error: function() {
+                layer.close(layerIdx);
+                layer.msg('备份请求失败', {icon:2});
+            }
+        });
+
+        function backupNextTable(index, tables) {
+            if (index >= tables.length) {
+                // 所有表备份完成，执行 finish
+                doFinish();
+                return;
+            }
+
+            var table = tables[index];
+            updateProgress(index, tables.length, '正在备份表 ' + (index+1) + '/' + tables.length, table);
+
+            $.ajax({
+                url: '/api/admin/apps/' + aid + '/backups/table',
+                type: 'POST',
+                data: { session_id: sessionId, table: table, volume_size: volumeSize },
+                timeout: 600000, // 10分钟
+                success: function(res) {
+                    if (res.code !== 0) {
+                        layer.close(layerIdx);
+                        layer.msg(res.message || '表备份失败', {icon:2});
+                        return;
+                    }
+                    var detail = '已生成 ' + (res.data.volume_count || 0) + ' 个分卷文件';
+                    updateProgress(index + 1, tables.length, '表 ' + table + ' 备份完成', detail);
+                    // 继续下一张表
+                    backupNextTable(index + 1, tables);
+                },
+                error: function() {
+                    layer.close(layerIdx);
+                    layer.msg('备份请求失败：表 ' + table, {icon:2});
+                }
+            });
+        }
+
+        function doFinish() {
+            updateProgress(totalTables, totalTables, '正在打包...', '');
+            $.ajax({
+                url: '/api/admin/apps/' + aid + '/backups/finish',
+                type: 'POST',
+                data: { session_id: sessionId },
+                timeout: 120000,
+                success: function(res) {
+                    layer.close(layerIdx);
+                    if (res.code === 0) {
+                        layer.msg('备份成功！文件大小：' + formatSize(res.data.file_size), {icon:1}, function() {
+                            layer.closeAll();
+                            openBackupDialog(aid, appName);
+                        });
+                    } else {
+                        layer.msg(res.message || '打包失败', {icon:2});
+                    }
+                },
+                error: function() {
+                    layer.close(layerIdx);
+                    layer.msg('打包请求失败', {icon:2});
+                }
+            });
+        }
+
+        function updateProgress(current, total, status, detail) {
+            var pct = total > 0 ? Math.round(current / total * 100) : 0;
+            if (pct > 100) pct = 100;
+            // 更新 layui 进度条
+            var bar = $('#bkProgressBar');
+            if (bar.length > 0) {
+                bar.css('width', pct + '%').attr('lay-percent', pct + '%');
+                bar.text(pct + '%');
+            }
+            $('#bkStatus').text(status);
+            if (detail) {
+                $('#bkDetail').text(detail);
+            }
+        }
     };
 
     window.restoreAppBackup = function(backupId, appName) {
