@@ -116,7 +116,7 @@ class DatabaseBackupHelper
             if (is_null($val)) {
                 return 'NULL';
             }
-            return "'" . addslashes($val) . "'";
+            return "'" . addslashes((string) $val) . "'";
         }, $row);
 
         return "INSERT INTO `{$table}` ({$columnList}) VALUES (" . implode(', ', $values) . ");\n";
