@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Helpers\DatabaseBackupHelper;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -315,33 +317,47 @@ class DatabaseService
         DB::table($table)->whereIn('id', $ids)->delete();
     }
 
-    public function backupTable(string $table): void
+    public function backupTable(string $table, int $volumeSizeMB = 2): string
     {
+        set_time_limit(0);
         $this->validateTableName($table);
 
         $backupDir = $this->getBackupPath($table);
-        $timestamp = date('YmdHis');
-        $filename = "{$table}_{$timestamp}.sql";
+        $filename = $table . '_' . date('YmdHis');
+        $tableDir = storage_path('app/' . $backupDir . '/' . $filename);
 
-        $content = $this->generateBackupContent($table);
-
-        Storage::disk('local')->put("{$backupDir}/{$filename}", $content);
-    }
-
-    public function backupAll(): void
-    {
-        $tables = $this->getTables();
-        $backupDir = $this->getBackupPath('All');
-        $timestamp = date('YmdHis');
-        $filename = "all_{$timestamp}.sql";
-
-        $content = '';
-        foreach ($tables as $table) {
-            $content .= $this->generateBackupContent($table['Name']);
-            $content .= "\n\n";
+        if (! is_dir($tableDir)) {
+            mkdir($tableDir, 0755, true);
         }
 
-        Storage::disk('local')->put("{$backupDir}/{$filename}", $content);
+        $files = $this->streamBackupTable($table, $tableDir, $volumeSizeMB);
+        DatabaseBackupHelper::writeVolumeManifest($tableDir, $volumeSizeMB, [$table], $files);
+
+        return $filename;
+    }
+
+    public function backupAll(int $volumeSizeMB = 2): string
+    {
+        set_time_limit(0);
+
+        $tables = $this->getTables();
+        $timestamp = date('YmdHis');
+        $baseDir = storage_path('app/database-backups/full_' . $timestamp);
+
+        if (! is_dir($baseDir)) {
+            mkdir($baseDir, 0755, true);
+        }
+
+        $allFiles = [];
+        foreach ($tables as $table) {
+            $files = $this->streamBackupTable($table['Name'], $baseDir, $volumeSizeMB);
+            $allFiles = array_merge($allFiles, $files);
+        }
+
+        $allFiles = array_values(array_unique($allFiles));
+        DatabaseBackupHelper::writeVolumeManifest($baseDir, $volumeSizeMB, array_column($tables, 'Name'), $allFiles);
+
+        return $timestamp;
     }
 
     public function getBackupList(string $table): array
@@ -372,28 +388,27 @@ class DatabaseService
         return $result;
     }
 
-    public function recoverBackup(string $table, string $filename): void
+    public function recoverBackup(string $table, string $filename): array
     {
+        set_time_limit(0);
         $this->validateTableName($table);
         $this->validateFilename($filename);
 
-        $backupDir = $this->getBackupPath($table);
-        $path = "{$backupDir}/{$filename}";
+        $backupDir = $this->getBackupPath($table) . '/' . $filename;
+        $tableDir = storage_path('app/' . $backupDir);
 
-        if (! Storage::disk('local')->exists($path)) {
-            throw new \Exception('备份文件不存在');
+        if (! is_dir($tableDir)) {
+            return ['code' => 50010, 'message' => '备份目录不存在'];
         }
 
-        $content = Storage::disk('local')->get($path);
-
-        set_time_limit(0);
         try {
-            DB::unprepared($content);
-        } catch (\Error $e) {
-            if (str_contains($e->getMessage(), 'mb_strcut') || str_contains($e->getMessage(), 'mb_')) {
-                throw new \Exception('PHP mbstring 扩展未加载，数据库恢复可能已执行成功，请检查数据后决定是否重新恢复');
-            }
-            throw new \Exception('数据库恢复执行出错：'.$e->getMessage());
+            $sqlFiles = DatabaseBackupHelper::resolveSqlFiles($tableDir);
+            DatabaseBackupHelper::streamRestore($sqlFiles, [$table]);
+
+            return ['code' => 0, 'message' => '恢复成功'];
+        } catch (\Throwable $e) {
+            Log::error('数据库恢复失败', ['table' => $table, 'error' => $e->getMessage()]);
+            return ['code' => 50010, 'message' => '恢复失败：' . $e->getMessage()];
         }
     }
 
@@ -538,42 +553,31 @@ class DatabaseService
         return '';
     }
 
-    protected function generateBackupContent(string $table): string
+    /**
+     * 流式生成表备份文件（支持分卷）
+     *
+     * @param string $table 表名
+     * @param string $dirPath 写入目录（绝对路径）
+     * @param int $volumeSizeMB 分卷大小（MB）
+     * @return string[] 生成的文件路径列表
+     */
+    protected function streamBackupTable(string $table, string $dirPath, int $volumeSizeMB = 2): array
     {
         $this->validateTableName($table);
 
-        $database = config('database.connections.mysql.database');
-        $content = "-- CmsPro Database Backup\n";
-        $content .= '-- Date: '.date('Y-m-d H:i:s')."\n";
-        $content .= "-- Table: {$table}\n\n";
+        $files = DatabaseBackupHelper::streamTableData($table, $dirPath, $volumeSizeMB);
 
-        $createTable = DB::selectOne("SHOW CREATE TABLE `{$table}`");
-        $createKey = 'Create Table';
-        $content .= "DROP TABLE IF EXISTS `{$table}`;\n";
-        $content .= $createTable->$createKey.";\n\n";
+        // 在 db_backup.sql 头部追加注释头
+        $headerFile = $dirPath . '/db_backup.sql';
+        if (file_exists($headerFile)) {
+            $header = "-- CmsPro Database Backup\n";
+            $header .= '-- Date: ' . date('Y-m-d H:i:s') . "\n";
+            $header .= "-- Table: {$table}\n\n";
 
-        $rows = DB::select("SELECT * FROM `{$table}`");
-
-        if (! empty($rows)) {
-            $content .= "-- Data for table `{$table}`\n";
-
-            foreach ($rows as $row) {
-                $row = (array) $row;
-                $columns = array_keys($row);
-                $values = array_map(function ($val) {
-                    if ($val === null) {
-                        return 'NULL';
-                    }
-
-                    return "'".addslashes($val)."'";
-                }, array_values($row));
-
-                $columnList = implode('`, `', $columns);
-                $valueList = implode(', ', $values);
-                $content .= "INSERT INTO `{$table}` (`{$columnList}`) VALUES ({$valueList});\n";
-            }
+            $existing = file_get_contents($headerFile);
+            file_put_contents($headerFile, $header . $existing);
         }
 
-        return $content;
+        return $files;
     }
 }
