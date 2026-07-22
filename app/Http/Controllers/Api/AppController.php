@@ -438,9 +438,11 @@ class AppController extends Controller
         return response()->json($result);
     }
 
-    public function backupCreate(string $appId)
+    public function backupCreate(string $appId, Request $request)
     {
-        $result = $this->backupService->createBackup($appId);
+        $volumeSize = (int) $request->input('volume_size', 2);
+        $volumeSize = max(1, min(100, $volumeSize));
+        $result = $this->backupService->createBackup($appId, $volumeSize);
 
         return response()->json($result);
     }

@@ -331,11 +331,13 @@ class DatabaseController extends Controller
     {
         try {
             $table = $request->input('table');
+            $volumeSize = (int) $request->input('volume_size', 2);
+            $volumeSize = max(1, min(100, $volumeSize));
 
             if ($table) {
-                $this->dbService->backupTable($table);
+                $this->dbService->backupTable($table, $volumeSize);
             } else {
-                $this->dbService->backupAll();
+                $this->dbService->backupAll($volumeSize);
             }
 
             return response()->json(ApiResponse::success(null, '备份成功'));
