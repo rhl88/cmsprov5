@@ -36,11 +36,47 @@ class AppBackupService
 
     /**
      * 创建应用备份（数据表 + 程序包）
+     * 内部拆分为 prepareBackup / backupTable / finishBackup 三步，
+     * 便于前端 AJAX 分步调用来展示进度。
      */
     public function createBackup(string $appId, int $volumeSizeMB = 2): array
     {
         set_time_limit(0);
 
+        // Step 1: 准备备份环境
+        $prepResult = $this->prepareBackup($appId, $volumeSizeMB);
+        if ($prepResult['code'] !== 0) {
+            return $prepResult;
+        }
+
+        $sessionId = $prepResult['data']['session_id'];
+        $tables = $prepResult['data']['tables'];
+
+        // Step 2: 逐个备份数据表
+        foreach ($tables as $table) {
+            $tableResult = $this->backupTable($appId, $sessionId, $table, $volumeSizeMB);
+            if ($tableResult['code'] !== 0) {
+                $backupDir = $this->backupBasePath . "/{$appId}/backup_{$sessionId}";
+                if (File::isDirectory($backupDir)) {
+                    File::deleteDirectory($backupDir);
+                }
+                Log::error('应用备份失败', ['app_id' => $appId, 'table' => $table, 'error' => $tableResult['message'] ?? '']);
+                return ApiResponse::error(50020, '备份失败：' . ($tableResult['message'] ?? ''));
+            }
+        }
+
+        // Step 3: 完成打包
+        return $this->finishBackup($appId, $sessionId);
+    }
+
+    /**
+     * 第一步：准备备份环境
+     *
+     * 验证应用是否存在、获取数据表列表、创建临时备份目录。
+     * 返回会话 ID（session_id），前端后续步骤需携带此 ID。
+     */
+    public function prepareBackup(string $appId, int $volumeSizeMB = 2): array
+    {
         $app = AppModel::where('app_id', $appId)->first();
         if (! $app) {
             return ApiResponse::error(50006, '应用未安装');
@@ -57,39 +93,138 @@ class AppBackupService
             return ApiResponse::error(50020, '未找到应用关联的数据表，无法备份');
         }
 
-        $timestamp = date('YmdHis');
-        $backupDir = $this->backupBasePath . "/{$appId}/backup_{$timestamp}";
+        $sessionId = date('YmdHis');
+        $backupDir = $this->backupBasePath . "/{$appId}/backup_{$sessionId}";
 
         if (! File::isDirectory($backupDir)) {
             File::makeDirectory($backupDir, 0755, true);
         }
 
-        try {
-            // 备份数据库
-            $dbResult = $this->backupDatabase($backupDir, $dbTables, $volumeSizeMB);
-            if (! $dbResult) {
-                throw new \RuntimeException('数据库备份失败');
-            }
+        return ApiResponse::success([
+            'session_id' => $sessionId,
+            'tables' => $dbTables,
+            'total_tables' => count($dbTables),
+        ], '备份准备完成');
+    }
 
-            // 备份程序文件
-            $codeResult = $this->backupCodeFiles($backupDir, $appPath);
-            if (! $codeResult) {
-                throw new \RuntimeException('程序文件备份失败');
+    /**
+     * 第二步：备份单个数据表（流式分卷写入）
+     *
+     * 使用 DatabaseBackupHelper::streamTableData 流式备份一张表的数据，
+     * 并将已备份的表信息记录到 .backed_up_tables.json 跟踪文件中。
+     */
+    public function backupTable(string $appId, string $sessionId, string $table, int $volumeSizeMB = 2): array
+    {
+        $backupDir = $this->backupBasePath . "/{$appId}/backup_{$sessionId}";
+
+        if (! File::isDirectory($backupDir)) {
+            return ApiResponse::error(50025, '备份会话已过期或目录不存在');
+        }
+
+        if (! Schema::hasTable($table)) {
+            return ApiResponse::error(50026, "数据表 {$table} 不存在");
+        }
+
+        try {
+            // 使用 helper 流式备份该表数据
+            $files = DatabaseBackupHelper::streamTableData($table, $backupDir, $volumeSizeMB);
+
+            // 记录已备份的表到跟踪文件
+            $trackFile = $backupDir . '/.backed_up_tables.json';
+            $backedUp = [];
+            if (File::exists($trackFile)) {
+                $backedUp = json_decode(File::get($trackFile), true) ?: [];
             }
+            $backedUp[] = [
+                'table' => $table,
+                'files' => $files,
+                'backed_at' => date('Y-m-d H:i:s'),
+            ];
+            File::put($trackFile, json_encode($backedUp, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+            return ApiResponse::success([
+                'table' => $table,
+                'files' => $files,
+                'volume_count' => count($files),
+            ], "数据表 {$table} 备份完成");
+        } catch (\Throwable $e) {
+            Log::error('数据表备份失败', ['table' => $table, 'error' => $e->getMessage()]);
+            return ApiResponse::error(50026, "数据表 {$table} 备份失败：" . $e->getMessage());
+        }
+    }
+
+    /**
+     * 第三步：完成备份打包
+     *
+     * 读取 .backed_up_tables.json 获取已备份表列表，扫描 SQL 文件，
+     * 生成分卷清单和备份清单，备份程序文件，打包 ZIP，记录备份记录到数据库。
+     */
+    public function finishBackup(string $appId, string $sessionId): array
+    {
+        $backupDir = $this->backupBasePath . "/{$appId}/backup_{$sessionId}";
+
+        if (! File::isDirectory($backupDir)) {
+            return ApiResponse::error(50025, '备份会话已过期或目录不存在');
+        }
+
+        $app = AppModel::where('app_id', $appId)->first();
+        if (! $app) {
+            return ApiResponse::error(50006, '应用未安装');
+        }
+
+        $appPath = $this->resolveAppPath($app);
+
+        // 读取已备份的表跟踪文件
+        $trackFile = $backupDir . '/.backed_up_tables.json';
+        $tables = [];
+        $allSqlFiles = [];
+        if (File::exists($trackFile)) {
+            $backedUp = json_decode(File::get($trackFile), true) ?: [];
+            foreach ($backedUp as $entry) {
+                $tables[] = $entry['table'];
+                $allSqlFiles = array_merge($allSqlFiles, $entry['files']);
+            }
+        }
+
+        // 扫描所有 .sql 文件作为兜底（兼容无跟踪文件的场景）
+        if (empty($allSqlFiles)) {
+            $sqlFiles = File::glob($backupDir . '/*.sql');
+            if (! empty($sqlFiles)) {
+                $allSqlFiles = $sqlFiles;
+            }
+        }
+
+        // 去重
+        $allSqlFiles = array_values(array_unique($allSqlFiles));
+
+        try {
+            // 写入分卷清单
+            $volumeSizeMB = 2;
+            DatabaseBackupHelper::writeVolumeManifest($backupDir, $volumeSizeMB, $tables, $allSqlFiles);
 
             // 写入备份清单
             $manifest = [
                 'app_id' => $appId,
                 'app_name' => $app->name,
                 'app_version' => $app->version,
-                'timestamp' => $timestamp,
-                'db_tables' => $dbTables,
+                'timestamp' => $sessionId,
+                'db_tables' => $tables,
                 'created_at' => date('Y-m-d H:i:s'),
             ];
             File::put($backupDir . '/backup_manifest.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
+            // 备份程序文件（应用目录不存在时仍可打包数据库备份）
+            if (File::isDirectory($appPath)) {
+                $codeResult = $this->backupCodeFiles($backupDir, $appPath);
+                if (! $codeResult) {
+                    Log::warning('程序文件备份失败，仅保留数据库备份', ['app_id' => $appId]);
+                }
+            } else {
+                Log::warning('应用目录不存在，仅打包数据库备份', ['app_id' => $appId, 'app_path' => $appPath]);
+            }
+
             // 打包为ZIP
-            $zipPath = $this->packageBackup($backupDir, $appId, $timestamp);
+            $zipPath = $this->packageBackup($backupDir, $appId, $sessionId);
             if (! $zipPath) {
                 throw new \RuntimeException('备份打包失败');
             }
@@ -107,7 +242,7 @@ class AppBackupService
                 'backup_type' => 'full',
                 'file_path' => $zipPath,
                 'file_size' => $fileSize,
-                'db_tables' => $dbTables,
+                'db_tables' => $tables,
                 'status' => 1,
                 'operator_id' => Auth::guard('admin')->id(),
             ]);
@@ -115,14 +250,17 @@ class AppBackupService
             // 清理旧备份，每个应用最多保留10份
             $this->cleanupOldBackups($appId);
 
-            return ApiResponse::success($backupRecord, '备份成功');
+            return ApiResponse::success([
+                'backup_id' => $backupRecord->id,
+                'file_size' => $fileSize,
+            ], '备份完成');
         } catch (\Throwable $e) {
             // 清理临时目录
             if (File::isDirectory($backupDir)) {
                 File::deleteDirectory($backupDir);
             }
 
-            Log::error('应用备份失败', ['app_id' => $appId, 'error' => $e->getMessage()]);
+            Log::error('应用备份完成失败', ['app_id' => $appId, 'error' => $e->getMessage()]);
 
             // 记录失败日志
             AppBackup::create([
@@ -132,13 +270,13 @@ class AppBackupService
                 'backup_type' => 'full',
                 'file_path' => '',
                 'file_size' => 0,
-                'db_tables' => $dbTables,
+                'db_tables' => $tables,
                 'status' => 0,
                 'operator_id' => Auth::guard('admin')->id(),
                 'error_message' => $e->getMessage(),
             ]);
 
-            return ApiResponse::error(50020, '备份失败：' . $e->getMessage());
+            return ApiResponse::error(50020, '备份完成失败：' . $e->getMessage());
         }
     }
 
@@ -270,35 +408,6 @@ class AppBackupService
         $tables = array_filter($tables, fn($table) => Schema::hasTable($table));
 
         return array_values(array_unique($tables));
-    }
-
-    /**
-     * 备份应用关联的数据表（使用流式分卷写入）
-     */
-    protected function backupDatabase(string $backupDir, array $tables, int $volumeSizeMB = 2): bool
-    {
-        try {
-            $sqlFiles = [];
-
-            foreach ($tables as $tableName) {
-                if (! Schema::hasTable($tableName)) {
-                    continue;
-                }
-
-                // 使用 helper 流式写入该表数据
-                $tableFiles = DatabaseBackupHelper::streamTableData($tableName, $backupDir, $volumeSizeMB);
-                $sqlFiles = array_merge($sqlFiles, $tableFiles);
-            }
-
-            // 去重并写入分卷清单
-            $sqlFiles = array_values(array_unique($sqlFiles));
-            DatabaseBackupHelper::writeVolumeManifest($backupDir, $volumeSizeMB, $tables, $sqlFiles);
-
-            return true;
-        } catch (\Throwable $e) {
-            Log::error('数据库备份失败', ['tables' => $tables, 'error' => $e->getMessage()]);
-            return false;
-        }
     }
 
     /**
