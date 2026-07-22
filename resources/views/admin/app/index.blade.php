@@ -1088,23 +1088,55 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     layero.find('#dlgBtnCreateBackup').on('click', function() {
                         var btn = $(this);
                         var aid = btn.data('app-id');
-                        layer.confirm('确定要立即备份「' + appName + '」吗？<br><span style="color:#ff5722;font-size:12px;">备份将包含应用数据表和程序文件</span>', {icon:3, title:'确认备份'}, function(idx) {
-                            layer.close(idx);
-                            var createLoadIdx = layer.load(2, {content:'正在备份...', time:0});
-                            $.post('/api/admin/apps/' + aid + '/backups', function(res) {
-                                layer.close(createLoadIdx);
-                                if (res.code === 0) {
-                                    layer.msg('备份成功', {icon:1}, function() {
-                                        layer.closeAll();
-                                        openBackupDialog(appId, appName);
+                        layer.open({
+                            type: 1,
+                            title: '确认备份「' + appName + '」',
+                            area: ['460px', 'auto'],
+                            content: '<div style="padding:20px;">'
+                                + '<div style="margin-bottom:16px;font-size:13px;color:#666;">备份将包含应用数据表和程序文件</div>'
+                                + '<div class="layui-form-item" style="margin-bottom:16px;">'
+                                + '<label style="font-size:13px;color:#333;display:block;margin-bottom:6px;">分卷大小（MB）</label>'
+                                + '<input type="number" id="dlgVolumeSize" class="layui-input" value="2" min="1" max="100" style="width:120px;">'
+                                + '<div style="font-size:12px;color:#999;margin-top:6px;line-height:1.6;">'
+                                + '分卷越小单次操作越稳定，但卷数越多；分卷越大效率越高，但服务器性能不足时容易超时。'
+                                + '<br>建议值：虚拟主机 1-5MB，云服务器 10-50MB。'
+                                + '</div></div>'
+                                + '<div style="text-align:right;padding-top:10px;border-top:1px solid #f0f0f0;">'
+                                + '<button type="button" class="layui-btn layui-btn-primary" id="dlgBtnCancelBackup">取消</button> '
+                                + '<button type="button" class="layui-btn" id="dlgBtnConfirmBackup"><i class="fa fa-database"></i> 确认备份</button>'
+                                + '</div></div>',
+                            success: function(layero) {
+                                layero.find('#dlgBtnCancelBackup').on('click', function() { layer.closeAll(); });
+                                layero.find('#dlgBtnConfirmBackup').on('click', function() {
+                                    var vs = parseInt(layero.find('#dlgVolumeSize').val()) || 2;
+                                    if (vs < 1) vs = 1;
+                                    if (vs > 100) vs = 100;
+                                    layer.closeAll();
+                                    // 执行备份，传递 volumeSize
+                                    var loadIdx = layer.load(2, {content:'正在备份...', time:0});
+                                    $.ajax({
+                                        url: '/api/admin/apps/' + aid + '/backups',
+                                        type: 'POST',
+                                        data: { volume_size: vs },
+                                        timeout: 600000,
+                                        success: function(res) {
+                                            layer.close(loadIdx);
+                                            if (res.code === 0) {
+                                                layer.msg('备份成功', {icon:1}, function() {
+                                                    layer.closeAll();
+                                                    openBackupDialog(appId, appName);
+                                                });
+                                            } else {
+                                                layer.msg(res.message || '备份失败', {icon:2});
+                                            }
+                                        },
+                                        error: function() {
+                                            layer.close(loadIdx);
+                                            layer.msg('备份请求失败', {icon:2});
+                                        }
                                     });
-                                } else {
-                                    layer.msg(res.message || '备份失败', {icon:2});
-                                }
-                            }).fail(function() {
-                                layer.close(createLoadIdx);
-                                layer.msg('备份请求失败', {icon:2});
-                            });
+                                });
+                            }
                         });
                     });
 
