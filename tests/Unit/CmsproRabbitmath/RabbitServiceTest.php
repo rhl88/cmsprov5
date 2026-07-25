@@ -355,9 +355,9 @@ class RabbitServiceTest extends RabbitmathTestCase
         $this->service->feed($user, 'carrot');
         $this->assertTrue($this->service->isDailyTargetAchieved(1), '2次应达成目标');
 
-        // 验证 daily_stats 记录
+        // 验证 daily_stats 记录（注意：stat_date 被 cast 为 date，存储为 'Y-m-d H:i:s'，故用 whereDate）
         $stat = \App\Apps\CmsproRabbitmath\Models\DailyStat::where('user_id', 1)
-            ->where('stat_date', today()->format('Y-m-d'))
+            ->whereDate('stat_date', today())
             ->first();
         $this->assertEquals(1, $stat->target_achieved);
         $this->assertNotNull($stat->target_achieved_at);
