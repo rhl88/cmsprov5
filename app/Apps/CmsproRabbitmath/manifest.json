@@ -1,0 +1,161 @@
+{
+    "id": "cmspro.rabbitmath",
+    "name": "小兔口算成长记",
+    "description": "面向8岁二年级儿童的口算专项训练游戏，口算闯关→获取食物→喂养兔子→兔子阶段性成长",
+    "version": "2.2.0",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "install": "Install",
+    "permissions": [
+        { "code": "cmspro.rabbitmath.manage", "name": "口算游戏管理" },
+        { "code": "cmspro.rabbitmath.user", "name": "用户管理" },
+        { "code": "cmspro.rabbitmath.statistics", "name": "数据统计" },
+        { "code": "cmspro.rabbitmath.logs", "name": "闯关记录" },
+        { "code": "cmspro.rabbitmath.wrong_questions", "name": "错题管理" },
+        { "code": "cmspro.rabbitmath.collection_items", "name": "收集管理" },
+        { "code": "cmspro.rabbitmath.shop", "name": "商城管理" },
+        { "code": "cmspro.rabbitmath.maintenance", "name": "数据维护" },
+        { "code": "cmspro.rabbitmath.pets", "name": "宠物管理" }
+    ],
+    "menus": [
+        {
+            "title": "小兔口算",
+            "icon": "fa fa-calculator",
+            "path": "/admin/cmspro/rabbitmath",
+            "order": 100,
+            "children": [
+                { "title": "仪表盘", "icon": "fa fa-dashboard", "path": "/admin/cmspro/rabbitmath", "order": 0 },
+                { "title": "用户管理", "icon": "fa fa-users", "path": "/admin/cmspro/rabbitmath/users", "order": 1 },
+                { "title": "闯关记录", "icon": "fa fa-list-alt", "path": "/admin/cmspro/rabbitmath/game-logs", "order": 2 },
+                { "title": "宠物管理", "icon": "fa fa-paw", "path": "/admin/cmspro/rabbitmath/pets", "order": 3 },
+                { "title": "错题管理", "icon": "fa fa-exclamation-triangle", "path": "/admin/cmspro/rabbitmath/wrong-questions", "order": 4 },
+                { "title": "商城管理", "icon": "fa fa-shopping-cart", "path": "/admin/cmspro/rabbitmath/shop", "order": 5 },
+                { "title": "收集管理", "icon": "fa fa-gift", "path": "/admin/cmspro/rabbitmath/collection-items", "order": 6 },
+                { "title": "数据统计", "icon": "fa fa-bar-chart", "path": "/admin/cmspro/rabbitmath/statistics", "order": 7 },
+                { "title": "数据维护", "icon": "fa fa-wrench", "path": "/admin/cmspro/rabbitmath/maintenance", "order": 8 },
+                { "title": "系统设置", "icon": "fa fa-cog", "path": "/admin/cmspro/rabbitmath/settings", "order": 9 }
+            ]
+        }
+    ],
+    "home_routes": {
+        "/rabbitmath": "小兔口算成长记"
+    },
+    "config_groups": [
+        {
+            "name": "game_settings",
+            "title": "游戏设置",
+            "items": [
+                { "name": "daily_feeding_target", "type": "number", "value": "10", "title": "每日喂食目标(次)", "tips": "每日目标喂食次数，系统自动计算每日标准轮次 = 喂食目标 × 碎片合成数" },
+                { "name": "target_bonus_fragment_multiplier", "type": "number", "value": "2", "title": "达成目标碎片翻倍倍数", "tips": "达成今日喂食目标后，后续答题获得的碎片数翻倍倍数（1=不翻倍，2=双倍，3=三倍）" },
+                { "name": "daily_standard_rounds", "type": "number", "value": "50", "title": "每日标准轮次(只读)", "tips": "自动计算 = 每日喂食目标 × 碎片合成数，达标此轮次触发翻倍大奖" },
+                { "name": "fragments_per_food", "type": "number", "value": "5", "title": "碎片合成食物数", "tips": "合成1份食物所需的同类碎片数量" },
+                { "name": "questions_per_round", "type": "number", "value": "6", "title": "每轮题目数", "tips": "每轮闯关包含的口算题数" },
+                { "name": "remedy_limit_per_day", "type": "number", "value": "2", "title": "每日补救上限", "tips": "每日最多使用补救关次数" },
+                { "name": "consecutive_for_upgrade", "type": "number", "value": "10", "title": "升级所需连续达标轮次", "tips": "时限缩短需要连续达标的轮次" },
+                { "name": "stuck_days_threshold", "type": "number", "value": "15", "title": "卡壳天数阈值", "tips": "连续无法升级的天数触发复习关" },
+                { "name": "initial_time_limit", "type": "number", "value": "10", "title": "初始时限(秒)", "tips": "每个题库等级的初始每题限时" },
+                { "name": "min_time_limit", "type": "number", "value": "3", "title": "最低时限(秒)", "tips": "时限压缩的最低值" },
+                { "name": "fatigue_per_round", "type": "number", "value": "25", "title": "每轮疲劳度增量", "tips": "每完成一轮闯关增加的疲劳度" }
+            ]
+        },
+        {
+            "name": "rabbit_settings",
+            "title": "兔子设置",
+            "items": [
+                { "name": "initial_weight", "type": "number", "value": "200", "title": "初始体重(g)", "tips": "兔子的初始体重" },
+                { "name": "max_weight", "type": "number", "value": "2300", "title": "体重上限(g)", "tips": "体重封顶值" }
+            ]
+        },
+        {
+            "name": "checkin_settings",
+            "title": "签到奖励设置",
+            "items": [
+                { "name": "checkin_food_drop_rate", "type": "number", "value": "5", "title": "签到掉落食物概率(%)", "tips": "每日签到时掉落完整食物的概率，其余概率掉落碎片" },
+                { "name": "ck7d_frag", "type": "number", "value": "5", "title": "连续7天碎片奖励", "tips": "连续签到7天奖励的碎片数量" },
+                { "name": "ck7d_food", "type": "number", "value": "1", "title": "连续7天食物奖励", "tips": "连续签到7天奖励的食物数量" },
+                { "name": "ck30d_frag", "type": "number", "value": "20", "title": "连续30天碎片奖励", "tips": "连续签到30天奖励的碎片数量" },
+                { "name": "ck30d_food", "type": "number", "value": "3", "title": "连续30天食物奖励", "tips": "连续签到30天奖励的食物数量" },
+                { "name": "ck60d_frag", "type": "number", "value": "50", "title": "连续60天碎片奖励", "tips": "连续签到60天奖励的碎片数量" },
+                { "name": "ck60d_food", "type": "number", "value": "5", "title": "连续60天食物奖励", "tips": "连续签到60天奖励的食物数量" },
+                { "name": "ck100d_frag", "type": "number", "value": "100", "title": "连续100天碎片奖励", "tips": "连续签到100天奖励的碎片数量" },
+                { "name": "ck100d_food", "type": "number", "value": "10", "title": "连续100天食物奖励", "tips": "连续签到100天奖励的食物数量" }
+            ]
+        },
+        {
+            "name": "pet_status_settings",
+            "title": "宠物状态设置",
+            "items": [
+                { "name": "decay_rate_hunger", "type": "number", "value": "5", "title": "饱腹度每小时衰减", "tips": "饱腹度每小时的衰减值" },
+                { "name": "decay_rate_mood", "type": "number", "value": "3", "title": "心情值每小时衰减", "tips": "心情值每小时的衰减值" },
+                { "name": "decay_rate_cleanliness", "type": "number", "value": "2", "title": "清洁度每小时衰减", "tips": "清洁度每小时的衰减值" },
+                { "name": "decay_rate_fatigue", "type": "number", "value": "10", "title": "疲劳度每小时恢复", "tips": "疲劳度每小时的恢复值（休息时）" },
+                { "name": "feed_hunger_gain", "type": "number", "value": "30", "title": "喂食恢复饱腹度", "tips": "每次喂食恢复的饱腹度" },
+                { "name": "interact_pet_mood_gain", "type": "number", "value": "15", "title": "摸头恢复心情值", "tips": "摸头互动恢复的心情值" },
+                { "name": "interact_pet_cooldown", "type": "number", "value": "5", "title": "摸头冷却(秒)", "tips": "摸头互动的冷却时间" },
+                { "name": "interact_hug_mood_gain", "type": "number", "value": "20", "title": "抱抱恢复心情值", "tips": "抱抱互动恢复的心情值" },
+                { "name": "interact_hug_fatigue_reduce", "type": "number", "value": "10", "title": "抱抱降低疲劳度", "tips": "抱抱互动降低的疲劳度" },
+                { "name": "interact_hug_cooldown", "type": "number", "value": "10", "title": "抱抱冷却(秒)", "tips": "抱抱互动的冷却时间" },
+                { "name": "interact_bath_clean_gain", "type": "number", "value": "50", "title": "洗澡恢复清洁度", "tips": "洗澡互动恢复的清洁度" },
+                { "name": "interact_bath_cooldown", "type": "number", "value": "30", "title": "洗澡冷却(秒)", "tips": "洗澡互动的冷却时间" },
+                { "name": "interact_kiss_mood_gain", "type": "number", "value": "25", "title": "亲吻恢复心情值", "tips": "亲吻互动恢复的心情值" },
+                { "name": "interact_kiss_cooldown", "type": "number", "value": "15", "title": "亲吻冷却(秒)", "tips": "亲吻互动的冷却时间" },
+                { "name": "interact_stroke_mood_gain", "type": "number", "value": "5", "title": "抚摸恢复心情值", "tips": "抚摸（长按）互动恢复的心情值" },
+                { "name": "interact_lift_mood_gain", "type": "number", "value": "30", "title": "举高高恢复心情值", "tips": "举高高（多点触控）互动恢复的心情值" },
+                { "name": "interact_lift_fatigue_reduce", "type": "number", "value": "15", "title": "举高高降低疲劳度", "tips": "举高高互动降低的疲劳度" },
+                { "name": "interact_lift_cooldown", "type": "number", "value": "60", "title": "举高高冷却(秒)", "tips": "举高高互动的冷却时间" },
+                { "name": "mood_sad_threshold", "type": "number", "value": "30", "title": "心情sad阈值", "tips": "心情值低于此阈值时切换sad动画" },
+                { "name": "cleanliness_dirty_threshold", "type": "number", "value": "30", "title": "清洁度dirty阈值", "tips": "清洁度低于此阈值时显示苍蝇，心情衰减×2" },
+                { "name": "fatigue_block_threshold", "type": "number", "value": "100", "title": "疲劳度禁止闯关阈值", "tips": "疲劳度达到此值时禁止开始新一轮闯关" },
+                { "name": "mood_low_fragment_penalty", "type": "text", "value": "0.5", "title": "心情低落碎片惩罚", "tips": "心情值低于sad阈值时碎片产出比例（0.5=减半）" }
+            ]
+        },
+        {
+            "name": "access_settings",
+            "title": "访问设置",
+            "items": [
+                {
+                    "name": "access_mode",
+                    "title": "访问模式",
+                    "type": "select",
+                    "value": "path",
+                    "options": [
+                        { "label": "路径前缀", "value": "path" },
+                        { "label": "子域名绑定", "value": "domain" }
+                    ],
+                    "tips": "路径前缀模式：通过 /rabbitmath/ 访问；子域名模式：通过 rabbitmath.你的域名.com 访问"
+                },
+                {
+                    "name": "access_domain",
+                    "title": "绑定域名",
+                    "type": "text",
+                    "value": "",
+                    "tips": "子域名模式下生效，支持多域名绑定，以英文逗号分隔，如 rabbitmath.example.com,math.example.com。需在 DNS 中添加解析并在 .env 中设置 SESSION_DOMAIN=.example.com"
+                },
+                {
+                    "name": "access_path",
+                    "title": "路径前缀",
+                    "type": "text",
+                    "value": "rabbitmath",
+                    "tips": "路径前缀模式下生效，如设置为 rabbitmath 则通过 /rabbitmath/ 访问"
+                }
+            ]
+        },
+        {
+            "name": "sound_settings",
+            "title": "音效设置",
+            "items": [
+                { "name": "sound_enabled", "type": "switch", "value": "1", "title": "启用音效", "tips": "关闭后所有答题音效将不播放" },
+                { "name": "sound_correct_url", "type": "text", "value": "/apps/cmspro.rabbitmath/mp3/答对.mp3", "title": "答对音效URL", "tips": "答对时播放的音效，留空使用默认" },
+                { "name": "sound_wrong_url", "type": "text", "value": "/apps/cmspro.rabbitmath/mp3/答错.mp3", "title": "答错音效URL", "tips": "答错时播放的音效，留空使用默认" },
+                { "name": "sound_timeout_url", "type": "text", "value": "/apps/cmspro.rabbitmath/mp3/超时.mp3", "title": "超时音效URL", "tips": "答题超时时播放的音效，留空使用默认" },
+                { "name": "sound_pass_url", "type": "text", "value": "/apps/cmspro.rabbitmath/mp3/庆祝.mp3", "title": "达标庆祝音效URL", "tips": "一轮全部答对时播放的庆祝音效" },
+                { "name": "sound_milestone_url", "type": "text", "value": "/apps/cmspro.rabbitmath/mp3/庆祝.mp3", "title": "里程碑音效URL", "tips": "达到3/6/10轮里程碑时播放的特殊音效" },
+                { "name": "sound_upgrade_url", "type": "text", "value": "/apps/cmspro.rabbitmath/mp3/升级.mp3", "title": "升级音效URL", "tips": "时限缩短或题库升级时播放的音效" }
+            ]
+        }
+    ]
+}
