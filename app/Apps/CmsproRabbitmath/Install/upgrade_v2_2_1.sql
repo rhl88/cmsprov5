@@ -8,9 +8,9 @@ ADD COLUMN `target_achieved_at` TIMESTAMP NULL COMMENT '目标达成时间' AFTE
 
 -- 2. 系统表变更：扩展 config_items.code 字段长度
 --    原因：app_cmspro_rabbitmath_target_bonus_fragment_multiplier（53字符）超出 varchar(50) 限制
---    审批：用户已确认（2026-07-25），符合 install.sql 标准定义 varchar(100)
+--    审批：用户已确认（2026-07-25），选择 VARCHAR(150) 留更大余量（基于 188 个配置项长度分析）
 --    回滚：ALTER TABLE `config_items` MODIFY COLUMN `code` VARCHAR(50) NOT NULL;
-ALTER TABLE `config_items` MODIFY COLUMN `code` VARCHAR(100) NOT NULL;
+ALTER TABLE `config_items` MODIFY COLUMN `code` VARCHAR(150) NOT NULL;
 
 -- 3. 新增配置项：target_bonus_fragment_multiplier（碎片翻倍倍数，默认2）
 --    注意：需先确认 config_groups 表中存在 app_cmspro_rabbitmath_game_settings 组

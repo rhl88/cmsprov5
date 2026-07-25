@@ -200,8 +200,8 @@ CREATE TABLE IF NOT EXISTS `config_items` (
     `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     `group_id` BIGINT UNSIGNED NOT NULL COMMENT '关联config_groups表',
     `name` VARCHAR(100) NOT NULL,
-    `code` VARCHAR(100) NOT NULL,
-    `value` TEXT DEFAULT NULL,
+    `code` VARCHAR(150) NOT NULL,
+    `value` TEXT NULL,
     `type` VARCHAR(20) NOT NULL DEFAULT 'text' COMMENT 'text/switch/select/image/number/textarea/password',
     `options` JSON DEFAULT NULL,
     `tips` VARCHAR(255) DEFAULT NULL,
@@ -433,3 +433,9 @@ CREATE TABLE IF NOT EXISTS `app_backups` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='应用备份表';
 
 SET FOREIGN_KEY_CHECKS = 1;
+
+-- 预插入迁移记录：install.sql 已包含的表/列变更，避免 migrate 重复执行冲突
+INSERT INTO `migrations` (`migration`, `batch`) VALUES
+('2026_06_01_000001_add_status_to_admin_permissions', 1),
+('2026_06_16_000001_add_remember_token_to_users_table', 1),
+('2026_06_18_000001_create_app_backups_table', 1);
