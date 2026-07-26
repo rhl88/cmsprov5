@@ -216,7 +216,7 @@ class RepairService
                 ]);
                 $this->updateState([
                     'status' => 'failed',
-                    'error_message' => $e->getMessage(),
+                    'error_message' => '准备阶段失败，详情见日志',
                 ]);
                 // 失败时不清理现场，保留 extract_dir 和 zip_path 供诊断
                 // 用户可手动调用 cleanup 接口清理
@@ -428,7 +428,40 @@ class RepairService
                             continue;
                         }
 
-                        // 备份被覆盖的本地文件
+                        // 校验目标路径未逃逸出 base_path（必须在目录创建和备份之前执行）
+                        $destDir = dirname($targetPath);
+                        $baseReal = realpath(base_path());
+
+                        if (File::exists($targetPath)) {
+                            // 已存在场景：直接校验目标文件的真实路径
+                            $realTarget = realpath($targetPath);
+                            if ($realTarget === false || !str_starts_with($realTarget, $baseReal . DIRECTORY_SEPARATOR)) {
+                                $failedFiles[] = ['path' => $relativePath, 'error' => '目标路径逃逸'];
+                                continue;
+                            }
+                        } else {
+                            // 新增场景：目标文件不存在，校验其父目录
+                            $realTargetDir = is_dir($destDir) ? realpath($destDir) : false;
+                            if ($realTargetDir === false) {
+                                // 父目录尚不存在，向上查找最近存在的祖先目录，确认祖先未逃逸
+                                $ancestorDir = $destDir;
+                                while (!is_dir($ancestorDir) && $ancestorDir !== dirname($ancestorDir)) {
+                                    $ancestorDir = dirname($ancestorDir);
+                                }
+                                $realAncestor = realpath($ancestorDir);
+                                if ($realAncestor === false || !str_starts_with($realAncestor, $baseReal . DIRECTORY_SEPARATOR)) {
+                                    $failedFiles[] = ['path' => $relativePath, 'error' => '目标路径逃逸'];
+                                    continue;
+                                }
+                            } else {
+                                if (!str_starts_with($realTargetDir, $baseReal . DIRECTORY_SEPARATOR)) {
+                                    $failedFiles[] = ['path' => $relativePath, 'error' => '目标路径逃逸'];
+                                    continue;
+                                }
+                            }
+                        }
+
+                        // 备份被覆盖的本地文件（校验通过后才备份）
                         if (File::exists($targetPath)) {
                             $localHash = hash_file('sha256', $targetPath);
                             $backupZip->addFile($targetPath, $relativePath);
@@ -439,28 +472,9 @@ class RepairService
                             ];
                         }
 
-                        // 确保目标目录存在
-                        $destDir = dirname($targetPath);
+                        // 确保目标目录存在（校验通过后才创建）
                         if (!File::isDirectory($destDir)) {
                             File::makeDirectory($destDir, 0755, true);
-                        }
-
-                        // 校验目标路径未逃逸出 base_path
-                        $realTarget = realpath($targetPath);
-                        if ($realTarget === false) {
-                            // 文件不存在（新增场景），检查父目录
-                            $realTargetDir = realpath($destDir);
-                            $baseReal = realpath(base_path());
-                            if ($realTargetDir === false || !str_starts_with($realTargetDir, $baseReal . DIRECTORY_SEPARATOR)) {
-                                $failedFiles[] = ['path' => $relativePath, 'error' => '目标路径逃逸'];
-                                continue;
-                            }
-                        } else {
-                            $baseReal = realpath(base_path());
-                            if (!str_starts_with($realTarget, $baseReal . DIRECTORY_SEPARATOR)) {
-                                $failedFiles[] = ['path' => $relativePath, 'error' => '目标路径逃逸'];
-                                continue;
-                            }
                         }
 
                         // 校验目标目录可写
@@ -495,12 +509,13 @@ class RepairService
                 // 执行数据库迁移（仅限选中的迁移文件）
                 $migrationFiles = array_filter($selectedFiles, fn($f) => str_starts_with($f, 'database/migrations/') && str_ends_with($f, '.php'));
                 if (!empty($migrationFiles)) {
+                    // 将选中的迁移文件复制到独立临时目录
+                    $stagedMigrationsDir = $this->workDir . '/migrations_staged_' . time();
+                    if (!File::isDirectory($stagedMigrationsDir)) {
+                        File::makeDirectory($stagedMigrationsDir, 0755, true);
+                    }
+
                     try {
-                        // 将选中的迁移文件复制到独立临时目录
-                        $stagedMigrationsDir = $this->workDir . '/migrations_staged_' . time();
-                        if (!File::isDirectory($stagedMigrationsDir)) {
-                            File::makeDirectory($stagedMigrationsDir, 0755, true);
-                        }
                         foreach ($migrationFiles as $migrationFile) {
                             $sourcePath = $extractDir . '/' . $migrationFile;
                             $destFile = $stagedMigrationsDir . '/' . basename($migrationFile);
@@ -523,11 +538,13 @@ class RepairService
                         if (str_contains($migrationOutput, 'ErrorException') || str_contains($migrationOutput, 'SQLSTATE')) {
                             Log::warning('版本修复迁移可能存在错误', ['output' => $migrationOutput]);
                         }
-
-                        // 清理临时迁移目录
-                        File::deleteDirectory($stagedMigrationsDir);
                     } catch (\Throwable $e) {
                         Log::warning('版本修复迁移执行失败（不影响文件修复）', ['error' => $e->getMessage()]);
+                    } finally {
+                        // 始终清理临时迁移目录，避免异常路径下残留
+                        if (File::isDirectory($stagedMigrationsDir)) {
+                            File::deleteDirectory($stagedMigrationsDir);
+                        }
                     }
                 }
 
@@ -563,7 +580,7 @@ class RepairService
                 ]);
                 $this->updateState([
                     'status' => 'failed',
-                    'error_message' => $e->getMessage(),
+                    'error_message' => '修复失败，详情见日志',
                 ]);
                 return ApiResponse::error(60001, '修复失败，请查看日志');
             }
