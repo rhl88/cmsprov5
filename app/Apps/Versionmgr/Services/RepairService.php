@@ -1,0 +1,578 @@
+<?php
+
+namespace App\Apps\Versionmgr\Services;
+
+use App\Apps\Versionmgr\Models\SystemVersion;
+use App\Http\Responses\ApiResponse;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use ZipArchive;
+
+class RepairService
+{
+    /**
+     * 受保护路径黑名单：这些路径下的文件不参与对比和修复
+     */
+    protected const PROTECTED_PATHS = [
+        '.env',
+        '.env.example',
+        'config/database.php',
+        'config/auth.php',
+        'config/app.php',
+        'storage/',
+        'vendor/',
+        'bootstrap/cache/',
+        'bootstrap/providers.php',
+    ];
+
+    /**
+     * 修复工作根目录：storage/app_versionmgr/repair/
+     */
+    protected string $workDir;
+
+    public function __construct()
+    {
+        $this->workDir = storage_path('app_versionmgr/repair');
+    }
+
+    /**
+     * 检查远程最新版本
+     */
+    public function checkLatest(): array
+    {
+        try {
+            $current = SystemVersion::getCurrentVersion();
+        } catch (\Throwable $e) {
+            Log::warning('获取当前版本失败', ['error' => $e->getMessage()]);
+            $current = null;
+        }
+
+        $currentVersion = $current ? $current->version : config('app.version', '5.0.1');
+        $currentBuild = $current ? $current->build : '';
+
+        if (!config('apps.market.enabled')) {
+            return ApiResponse::error(60011, '未启用远程版本服务');
+        }
+
+        try {
+            $apiUrl = rtrim(config('apps.market.api_url'), '/');
+            $response = Http::withOptions(['verify' => false])
+                ->withHeaders(['Accept' => 'application/json'])
+                ->get($apiUrl . '/api/versionsvr/latest');
+
+            if (!$response->successful()) {
+                return ApiResponse::error(60011, '远程版本服务不可用');
+            }
+
+            $json = $response->json();
+            $latest = $json['data'] ?? null;
+
+            if (!$latest) {
+                return ApiResponse::error(60011, '远程服务未返回版本信息');
+            }
+
+            $hasUpdate = version_compare($latest['version'], $currentVersion, '>');
+
+            return ApiResponse::success([
+                'current_version' => $currentVersion,
+                'current_build' => $currentBuild,
+                'latest_version' => $latest['version'],
+                'latest_build' => $latest['build'] ?? '',
+                'changelog' => $latest['changelog'] ?? '',
+                'release_date' => $latest['release_date'] ?? null,
+                'has_update' => $hasUpdate,
+                'program_download_url' => $apiUrl . '/api/versionsvr/program/' . $latest['version'],
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('检查远程版本失败', ['error' => $e->getMessage()]);
+            return ApiResponse::error(60011, '远程版本服务不可用：' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 下载完整程序包并解压、对比，返回差异列表
+     */
+    public function prepare(string $toVersion): array
+    {
+        @set_time_limit(0);
+        @ini_set('memory_limit', '512M');
+
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+
+        // 检查是否有未完成的修复任务
+        $state = $this->getState();
+        if (in_array($state['status'] ?? 'idle', ['downloading', 'extracting', 'comparing', 'repairing'])) {
+            return ApiResponse::error(60013, '当前有修复任务正在进行，请先完成或清理');
+        }
+
+        // 清理旧的临时文件
+        $this->cleanupWorkDir();
+
+        $this->saveState([
+            'status' => 'downloading',
+            'to_version' => $toVersion,
+            'started_at' => date('Y-m-d H:i:s'),
+            'diff_files' => [],
+            'extract_dir' => null,
+            'zip_path' => null,
+            'error_message' => null,
+        ]);
+
+        try {
+            // 1. 下载完整程序包
+            $apiUrl = rtrim(config('apps.market.api_url'), '/');
+            $downloadUrl = $apiUrl . '/api/versionsvr/program/' . $toVersion;
+
+            $this->updateState(['status' => 'downloading']);
+
+            $downloadsDir = $this->workDir . '/downloads';
+            if (!File::isDirectory($downloadsDir)) {
+                File::makeDirectory($downloadsDir, 0755, true);
+            }
+            $zipPath = $downloadsDir . "/cmspro-{$toVersion}-program.zip";
+
+            $response = Http::withOptions(['verify' => false])->get($downloadUrl);
+            if (!$response->successful()) {
+                throw new \RuntimeException('下载失败：HTTP ' . $response->status());
+            }
+            File::put($zipPath, $response->body());
+
+            if (!File::exists($zipPath) || File::size($zipPath) === 0) {
+                throw new \RuntimeException('下载文件为空');
+            }
+
+            $this->updateState(['zip_path' => $zipPath]);
+
+            // 2. 解压
+            $this->updateState(['status' => 'extracting']);
+
+            $extractDir = $this->workDir . '/extracted_' . time();
+            File::makeDirectory($extractDir, 0755, true);
+
+            $zip = new ZipArchive();
+            if ($zip->open($zipPath) !== true) {
+                throw new \RuntimeException('解压失败：无法打开 ZIP 文件');
+            }
+            $zip->extractTo($extractDir);
+            $zip->close();
+
+            $this->updateState(['extract_dir' => $extractDir]);
+
+            // 3. 对比文件
+            $this->updateState(['status' => 'comparing']);
+
+            $diffFiles = $this->compareFiles($extractDir);
+
+            $this->updateState([
+                'status' => 'awaiting_selection',
+                'diff_files' => $diffFiles,
+            ]);
+
+            return ApiResponse::success([
+                'to_version' => $toVersion,
+                'diff_files' => $diffFiles,
+                'diff_count' => count($diffFiles),
+                'extract_dir' => $extractDir,
+            ], '对比完成');
+        } catch (\Throwable $e) {
+            Log::error('版本修复准备阶段失败', [
+                'to_version' => $toVersion,
+                'error' => $e->getMessage(),
+            ]);
+            $this->updateState([
+                'status' => 'failed',
+                'error_message' => $e->getMessage(),
+            ]);
+            $this->cleanupWorkDir();
+            return ApiResponse::error(60001, '准备阶段失败：' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 对比解压目录与本地文件，返回差异列表
+     */
+    protected function compareFiles(string $extractDir): array
+    {
+        $diffFiles = [];
+        $allFiles = $this->scanDirectory($extractDir);
+
+        foreach ($allFiles as $relativePath) {
+            // 跳过黑名单路径
+            if ($this->isProtectedPath($relativePath)) {
+                continue;
+            }
+
+            $sourcePath = $extractDir . '/' . $relativePath;
+            $targetPath = base_path($relativePath);
+
+            if (!File::exists($targetPath)) {
+                // 本地不存在 → 新增
+                $diffFiles[] = [
+                    'path' => $relativePath,
+                    'status' => 'added',
+                    'local_size' => 0,
+                    'remote_size' => File::size($sourcePath),
+                    'local_hash' => '',
+                    'remote_hash' => hash_file('sha256', $sourcePath),
+                ];
+                continue;
+            }
+
+            $localSize = File::size($targetPath);
+            $remoteSize = File::size($sourcePath);
+
+            // 大小不同 → 修改
+            if ($localSize !== $remoteSize) {
+                $diffFiles[] = [
+                    'path' => $relativePath,
+                    'status' => 'modified',
+                    'local_size' => $localSize,
+                    'remote_size' => $remoteSize,
+                    'local_hash' => hash_file('sha256', $targetPath),
+                    'remote_hash' => hash_file('sha256', $sourcePath),
+                ];
+                continue;
+            }
+
+            // 大小相同，比 hash
+            $localHash = hash_file('sha256', $targetPath);
+            $remoteHash = hash_file('sha256', $sourcePath);
+            if ($localHash !== $remoteHash) {
+                $diffFiles[] = [
+                    'path' => $relativePath,
+                    'status' => 'modified',
+                    'local_size' => $localSize,
+                    'remote_size' => $remoteSize,
+                    'local_hash' => $localHash,
+                    'remote_hash' => $remoteHash,
+                ];
+            }
+        }
+
+        return $diffFiles;
+    }
+
+    /**
+     * 递归扫描目录，返回相对路径列表
+     */
+    protected function scanDirectory(string $dir): array
+    {
+        $results = [];
+        if (!is_dir($dir)) {
+            return $results;
+        }
+
+        $items = scandir($dir);
+        foreach ($items as $item) {
+            if ($item === '.' || $item === '..') {
+                continue;
+            }
+
+            $fullPath = $dir . '/' . $item;
+            if (is_dir($fullPath)) {
+                $subResults = $this->scanDirectory($fullPath);
+                foreach ($subResults as $sub) {
+                    $results[] = $item . '/' . $sub;
+                }
+            } else {
+                $results[] = $item;
+            }
+        }
+
+        return $results;
+    }
+
+    /**
+     * 判断路径是否命中黑名单
+     */
+    protected function isProtectedPath(string $relativePath): bool
+    {
+        $relativePath = str_replace('\\', '/', $relativePath);
+
+        // 防路径穿越
+        if (str_contains($relativePath, '..')) {
+            return true;
+        }
+
+        foreach (self::PROTECTED_PATHS as $protected) {
+            // 目录前缀匹配（如 "storage/"）
+            if (str_ends_with($protected, '/')) {
+                if (str_starts_with($relativePath, $protected)) {
+                    return true;
+                }
+            } else {
+                // 文件精确匹配或前缀匹配（如 ".env"）
+                if ($relativePath === $protected || str_starts_with($relativePath, $protected . '/')) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 执行修复（接收用户选中的文件列表）
+     */
+    public function execute(array $selectedFiles): array
+    {
+        @set_time_limit(0);
+        @ini_set('memory_limit', '512M');
+
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+
+        $state = $this->getState();
+        $status = $state['status'] ?? 'idle';
+
+        if ($status !== 'awaiting_selection') {
+            return ApiResponse::error(60013, '当前状态不允许执行修复：' . $status);
+        }
+
+        $diffFiles = $state['diff_files'] ?? [];
+        $diffPaths = array_column($diffFiles, 'path');
+
+        // 校验选中文件全部在差异列表中
+        $invalidFiles = array_diff($selectedFiles, $diffPaths);
+        if (!empty($invalidFiles)) {
+            return ApiResponse::error(60002, '存在不在差异列表中的文件：' . implode(', ', array_slice($invalidFiles, 0, 5)));
+        }
+
+        // 双重校验黑名单
+        $protectedFiles = array_filter($selectedFiles, fn($f) => $this->isProtectedPath($f));
+        if (!empty($protectedFiles)) {
+            return ApiResponse::error(60002, '选中文件命中黑名单：' . implode(', ', array_slice($protectedFiles, 0, 5)));
+        }
+
+        $this->updateState(['status' => 'repairing']);
+
+        $extractDir = $state['extract_dir'] ?? '';
+        if (!$extractDir || !File::isDirectory($extractDir)) {
+            $this->updateState(['status' => 'failed', 'error_message' => '解压目录不存在']);
+            return ApiResponse::error(60001, '解压目录不存在，请重新准备');
+        }
+
+        try {
+            // 创建备份
+            $backupsDir = $this->workDir . '/backups';
+            if (!File::isDirectory($backupsDir)) {
+                File::makeDirectory($backupsDir, 0755, true);
+            }
+            $backupZipPath = $backupsDir . '/repair_' . date('Ymd_His') . '.zip';
+
+            $backupZip = new ZipArchive();
+            if ($backupZip->open($backupZipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+                throw new \RuntimeException('创建备份文件失败');
+            }
+
+            $backupManifest = [];
+            $successCount = 0;
+            $failedFiles = [];
+            $skippedCount = 0;
+            $migrationExecuted = false;
+
+            foreach ($selectedFiles as $relativePath) {
+                $sourcePath = $extractDir . '/' . $relativePath;
+                $targetPath = base_path($relativePath);
+
+                if (!File::exists($sourcePath)) {
+                    $skippedCount++;
+                    Log::warning('源文件不存在，跳过', ['file' => $relativePath]);
+                    continue;
+                }
+
+                // 备份被覆盖的本地文件
+                if (File::exists($targetPath)) {
+                    $localHash = hash_file('sha256', $targetPath);
+                    $backupZip->addFile($targetPath, $relativePath);
+                    $backupManifest[] = [
+                        'path' => $relativePath,
+                        'original_hash' => $localHash,
+                        'original_size' => File::size($targetPath),
+                    ];
+                }
+
+                // 确保目标目录存在
+                $destDir = dirname($targetPath);
+                if (!File::isDirectory($destDir)) {
+                    File::makeDirectory($destDir, 0755, true);
+                }
+
+                // 校验目标目录可写
+                if (!is_writable($destDir)) {
+                    $failedFiles[] = ['path' => $relativePath, 'error' => '目录不可写'];
+                    continue;
+                }
+
+                if (File::exists($targetPath) && !is_writable($targetPath)) {
+                    $failedFiles[] = ['path' => $relativePath, 'error' => '文件不可写'];
+                    continue;
+                }
+
+                if (!File::copy($sourcePath, $targetPath)) {
+                    $failedFiles[] = ['path' => $relativePath, 'error' => '复制失败'];
+                    continue;
+                }
+
+                $successCount++;
+            }
+
+            // 写入备份 manifest
+            $backupZip->addFromString('_repair_manifest.json', json_encode([
+                'repair_time' => date('Y-m-d H:i:s'),
+                'to_version' => $state['to_version'] ?? '',
+                'files' => $backupManifest,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+            $backupZip->close();
+
+            // 执行数据库迁移（如果选中了 database/migrations/*.php）
+            $migrationFiles = array_filter($selectedFiles, fn($f) => str_starts_with($f, 'database/migrations/') && str_ends_with($f, '.php'));
+            if (!empty($migrationFiles)) {
+                try {
+                    Artisan::call('migrate', ['--force' => true]);
+                    $migrationExecuted = true;
+                    Log::info('版本修复执行数据库迁移', ['output' => Artisan::output()]);
+                } catch (\Throwable $e) {
+                    Log::warning('版本修复迁移执行失败（不影响文件修复）', ['error' => $e->getMessage()]);
+                }
+            }
+
+            // 清理临时文件
+            $this->cleanupWorkDir();
+
+            $this->updateState([
+                'status' => 'done',
+                'completed_at' => date('Y-m-d H:i:s'),
+                'backup_path' => $backupZipPath,
+                'result' => [
+                    'success_count' => $successCount,
+                    'failed_count' => count($failedFiles),
+                    'skipped_count' => $skippedCount,
+                    'migration_executed' => $migrationExecuted,
+                    'failed_files' => $failedFiles,
+                ],
+            ]);
+
+            return ApiResponse::success([
+                'success_count' => $successCount,
+                'failed_count' => count($failedFiles),
+                'skipped_count' => $skippedCount,
+                'migration_executed' => $migrationExecuted,
+                'failed_files' => $failedFiles,
+                'backup_path' => $backupZipPath,
+            ], '修复完成');
+        } catch (\Throwable $e) {
+            Log::error('版本修复执行失败', ['error' => $e->getMessage()]);
+            $this->updateState([
+                'status' => 'failed',
+                'error_message' => $e->getMessage(),
+            ]);
+            return ApiResponse::error(60001, '修复失败：' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 查询修复状态
+     */
+    public function getStatus(): array
+    {
+        $state = $this->getState();
+        return ApiResponse::success($state);
+    }
+
+    /**
+     * 手动清理临时文件
+     */
+    public function cleanup(): array
+    {
+        $this->cleanupWorkDir();
+        $this->saveState([
+            'status' => 'idle',
+            'to_version' => null,
+            'started_at' => null,
+            'diff_files' => [],
+            'extract_dir' => null,
+            'zip_path' => null,
+            'error_message' => null,
+        ]);
+        return ApiResponse::success(null, '清理完成');
+    }
+
+    /**
+     * 清理工作目录（保留 backups/ 子目录）
+     */
+    protected function cleanupWorkDir(): void
+    {
+        if (!File::isDirectory($this->workDir)) {
+            return;
+        }
+
+        $state = $this->getState();
+        $extractDir = $state['extract_dir'] ?? null;
+        $zipPath = $state['zip_path'] ?? null;
+
+        // 清理解压目录
+        if ($extractDir && File::isDirectory($extractDir)) {
+            File::deleteDirectory($extractDir);
+        }
+
+        // 清理下载的 zip
+        if ($zipPath && File::exists($zipPath)) {
+            File::delete($zipPath);
+        }
+
+        // 清理可能残留的 extracted_* 目录
+        $entries = scandir($this->workDir);
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..' || $entry === 'backups') {
+                continue;
+            }
+            $fullPath = $this->workDir . '/' . $entry;
+            if (is_dir($fullPath) && str_starts_with($entry, 'extracted_')) {
+                File::deleteDirectory($fullPath);
+            }
+        }
+    }
+
+    /**
+     * 读取状态
+     */
+    protected function getState(): ?array
+    {
+        $stateFile = $this->workDir . '/state.json';
+        if (!File::exists($stateFile)) {
+            return ['status' => 'idle'];
+        }
+        $state = json_decode(File::get($stateFile), true);
+        return $state ?? ['status' => 'idle'];
+    }
+
+    /**
+     * 保存状态
+     */
+    protected function saveState(array $state): void
+    {
+        if (!File::isDirectory($this->workDir)) {
+            File::makeDirectory($this->workDir, 0755, true);
+        }
+        File::put(
+            $this->workDir . '/state.json',
+            json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
+        );
+    }
+
+    /**
+     * 更新状态（合并）
+     */
+    protected function updateState(array $updates): void
+    {
+        $state = $this->getState();
+        $state = array_merge($state, $updates);
+        $this->saveState($state);
+    }
+}
