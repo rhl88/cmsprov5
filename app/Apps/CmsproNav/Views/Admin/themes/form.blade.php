@@ -150,7 +150,11 @@
             var variables = {};
             Object.keys(field).forEach(function (k) {
                 if (k.indexOf('variables[') === 0) {
-                    variables[k.replace('variables[', '').replace(']', '')] = field[k];
+                    var v = field[k];
+                    // 过滤空值：清空的变量项继承基础风格值，避免向服务端提交非法颜色
+                    if (v && v.trim() !== '') {
+                        variables[k.replace('variables[', '').replace(']', '')] = v.trim();
+                    }
                 }
             });
             field.variables = variables;

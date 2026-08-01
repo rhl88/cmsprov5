@@ -73,7 +73,10 @@ class ThemeController extends Controller
 
         // 编辑模式锁定基础风格；新建模式默认继承 default
         $baseTheme = $theme->base_theme ?? 'default';
-        $variables = $theme->variables ?? ThemeService::BUILTIN_THEMES[$baseTheme]['variables'];
+        // 编辑模式合并基础风格与覆盖值回填，确保表单变量完整（覆盖值可能只含部分键）
+        $variables = $theme !== null
+            ? ThemeService::mergeVariables($baseTheme, $theme->variables ?? [])
+            : ThemeService::BUILTIN_THEMES[$baseTheme]['variables'];
 
         return view('nav::Admin.themes.form', [
             'theme' => $theme,

@@ -119,7 +119,7 @@
                                     <button type="button" class="layui-btn layui-btn-primary layui-btn-xs" onclick="openForm({{ $theme['id'] }})">
                                         <i class="layui-icon layui-icon-edit"></i> 编辑
                                     </button>
-                                    <button type="button" class="layui-btn layui-btn-danger layui-btn-xs" onclick="delTheme({{ $theme['id'] }}, '{{ $theme['name'] }}')">
+                                    <button type="button" class="layui-btn layui-btn-danger layui-btn-xs delete-theme" data-id="{{ $theme['id'] }}" data-name="{{ $theme['name'] }}">
                                         <i class="layui-icon layui-icon-delete"></i> 删除
                                     </button>
                                 </div>
@@ -189,7 +189,10 @@ layui.use(['layer', 'jquery'], function () {
         });
     }
 
-    function delTheme(id, name) {
+    // 删除风格：事件委托读取 data-* 属性（避免在 HTML 属性中拼接 JS 表达式导致注入）
+    $(document).on('click', '.delete-theme', function () {
+        var id = $(this).data('id');
+        var name = $(this).data('name');
         layer.confirm('确认删除风格「' + name + '」？<br><span style="color:#ff5722">若当前正在使用该风格，将自动回退为默认风格</span>', {
             title: '删除确认', shade: [0.5, '#000'], shadeClose: 0, closeBtn: 1
         }, function (index) {
@@ -215,7 +218,7 @@ layui.use(['layer', 'jquery'], function () {
             });
             layer.close(index);
         });
-    }
+    });
 
     // 打开新建/编辑表单弹窗
     window.openForm = function (id) {
