@@ -6,6 +6,7 @@ use App\Apps\CmsproNav\Models\NavTheme;
 use App\Apps\CmsproNav\Services\SettingService;
 use App\Apps\CmsproNav\Services\ThemeService;
 use App\Http\Responses\ApiResponse;
+use App\Models\ConfigGroup;
 use App\Models\ConfigItem;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -91,7 +92,7 @@ class ThemeController extends Controller
      */
     public function baseVariables(Request $request): JsonResponse
     {
-        $base = (string) $request->input('base', 'default');
+        $base = (string) $request->string('base', 'default');
         if (!isset(ThemeService::BUILTIN_THEMES[$base])) {
             return response()->json(ApiResponse::error(422, '基础风格不存在'));
         }
@@ -214,7 +215,24 @@ class ThemeController extends Controller
      */
     protected function saveThemeConfig(string $theme): void
     {
-        ConfigItem::where('code', 'app_cmspro_nav_theme')->update(['value' => $theme]);
+        // 配置组兜底：theme 为运行时隐式配置项，不依赖 manifest 同步
+        $group = ConfigGroup::firstOrCreate(
+            ['code' => 'app_cmspro_nav_nav'],
+            ['name' => '导航设置', 'app_id' => 'cmspro.nav', 'sort' => 0, 'status' => 1]
+        );
+
+        ConfigItem::updateOrCreate(
+            ['code' => 'app_cmspro_nav_theme'],
+            [
+                'group_id' => $group->id,
+                'name' => '导航风格',
+                'type' => 'select',
+                'value' => $theme,
+                'sort' => 99,
+                'status' => 1,
+            ]
+        );
+
         app(SettingService::class)->clearCache();
     }
 }
