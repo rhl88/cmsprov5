@@ -12,6 +12,7 @@
     --nav-text-secondary: #999999;
     --nav-border-color: #e6e6e6;
     --nav-hover-shadow: rgba(0, 0, 0, 0.1);
+    --nav-header-text: #ffffff;
 }
 
 * {
@@ -36,7 +37,7 @@ body {
 /* 头部 */
 .nav-header {
     background: linear-gradient(135deg, var(--nav-header-grad-a) 0%, var(--nav-header-grad-b) 100%);
-    color: #fff;
+    color: var(--nav-header-text);
     padding: 60px 0 40px;
     text-align: center;
 }

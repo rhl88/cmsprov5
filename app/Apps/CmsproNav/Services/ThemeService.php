@@ -53,6 +53,7 @@ class ThemeService
         'text_secondary' => '次要文字颜色',
         'border_color' => '边框/分隔线颜色',
         'hover_shadow' => '卡片悬停阴影',
+        'header_text' => '头部文字颜色',
     ];
 
     /**
@@ -74,6 +75,7 @@ class ThemeService
                 'text_secondary' => '#999999',
                 'border_color' => '#e6e6e6',
                 'hover_shadow' => 'rgba(0, 0, 0, 0.1)',
+                'header_text' => '#ffffff',
             ],
         ],
         'green' => [
@@ -89,6 +91,7 @@ class ThemeService
                 'text_secondary' => '#999999',
                 'border_color' => '#e6e6e6',
                 'hover_shadow' => 'rgba(22, 160, 133, 0.18)',
+                'header_text' => '#ffffff',
             ],
         ],
         'purple' => [
@@ -104,6 +107,7 @@ class ThemeService
                 'text_secondary' => '#999999',
                 'border_color' => '#e6e6e6',
                 'hover_shadow' => 'rgba(142, 68, 173, 0.18)',
+                'header_text' => '#ffffff',
             ],
         ],
         'orange' => [
@@ -119,6 +123,7 @@ class ThemeService
                 'text_secondary' => '#999999',
                 'border_color' => '#e6e6e6',
                 'hover_shadow' => 'rgba(230, 126, 34, 0.18)',
+                'header_text' => '#ffffff',
             ],
         ],
         'dark' => [
@@ -134,6 +139,7 @@ class ThemeService
                 'text_secondary' => '#8a8aa3',
                 'border_color' => '#2c2c44',
                 'hover_shadow' => 'rgba(0, 0, 0, 0.5)',
+                'header_text' => '#ffffff',
             ],
         ],
     ];
