@@ -151,7 +151,7 @@ class ThemeService
         }
         $value = trim($value);
 
-        return (bool) preg_match('/^(#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|rgba?\([^)]*\))$/', $value);
+        return (bool) preg_match('/^(#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|rgba?\(\s*[\d.%,\s\/-]*\s*\))$/', $value);
     }
 
     /**
