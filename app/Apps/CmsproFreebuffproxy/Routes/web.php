@@ -27,6 +27,7 @@ Route::post('/slots/{id}/release', 'SlotController@release');
 // 模型管理
 Route::get('/models', 'ModelController@index');
 Route::get('/models/list', 'ModelController@list');
+Route::post('/models/refresh', 'ModelController@refresh');
 Route::get('/models/{id}/edit', 'ModelController@edit');
 Route::put('/models/{id}/toggle', 'ModelController@toggle');
 Route::put('/models/{id}', 'ModelController@update');

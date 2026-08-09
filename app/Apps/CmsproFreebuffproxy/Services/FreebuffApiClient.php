@@ -331,6 +331,36 @@ class FreebuffApiClient
     }
 
     /**
+     * 获取账号可用的模型列表
+     *
+     * 从会话状态接口的 rateLimitsByModel 提取模型 ID 列表（含配额信息）。
+     * 该接口返回的 rateLimitsByModel 键即为可用模型 ID（如 deepseek/deepseek-v4-flash）。
+     *
+     * @return array 模型列表（每项含 model_id、limit、recentCount、resetAt）
+     * @throws FreebuffApiException
+     */
+    public function getModels(string $token): array
+    {
+        $status = $this->getSessionStatus($token);
+        $rateLimits = $status['rateLimitsByModel'] ?? [];
+
+        $models = [];
+        foreach ($rateLimits as $modelId => $quota) {
+            if (!is_string($modelId) || $modelId === '') {
+                continue;
+            }
+            $models[] = [
+                'model_id'    => $modelId,
+                'limit'       => (int) ($quota['limit'] ?? 0),
+                'recentCount' => (int) ($quota['recentCount'] ?? 0),
+                'resetAt'     => $quota['resetAt'] ?? null,
+            ];
+        }
+
+        return $models;
+    }
+
+    /**
      * 将 Guzzle 异常包装为 FreebuffApiException
      *
      * @param RequestException|ConnectException $e      原始异常

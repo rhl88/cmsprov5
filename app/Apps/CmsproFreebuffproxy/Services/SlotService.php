@@ -163,8 +163,34 @@ class SlotService
         $account->update([
             'slot_instance_id' => $instanceId,
             'slot_created_at'  => now()->format('Y-m-d H:i:s'),
-            'slot_expires_at'  => $expiresAt ?: $this->defaultExpiry(),
+            'slot_expires_at'  => $this->normalizeExpiry($expiresAt),
         ]);
+    }
+
+    /**
+     * 规范化上游返回的到期时间
+     *
+     * 上游 startSession 返回的 expiresAt 为 ISO 8601 格式（如 2026-08-09T11:32:41.556Z），
+     * MySQL datetime 列不接受该格式，需统一转为 Y-m-d H:i:s。
+     *
+     * @param string|null $expiresAt 上游返回的到期时间（ISO 8601 或 Y-m-d H:i:s）
+     * @return string 规范化后的到期时间
+     */
+    protected function normalizeExpiry(?string $expiresAt): string
+    {
+        if ($expiresAt === null || $expiresAt === '') {
+            return $this->defaultExpiry();
+        }
+
+        try {
+            return \Carbon\Carbon::parse($expiresAt)->format('Y-m-d H:i:s');
+        } catch (\Throwable $e) {
+            Log::warning('[Freebuffproxy] 槽位到期时间解析失败，使用默认到期时间', [
+                'expires_at' => $expiresAt,
+                'error'      => $e->getMessage(),
+            ]);
+            return $this->defaultExpiry();
+        }
     }
 
     protected function defaultExpiry(): string

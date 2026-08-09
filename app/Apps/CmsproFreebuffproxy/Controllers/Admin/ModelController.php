@@ -26,6 +26,15 @@ class ModelController extends Controller
     }
 
     /**
+     * 从云端刷新模型列表
+     */
+    public function refresh(): JsonResponse
+    {
+        $result = $this->modelService->refreshModels();
+        return response()->json($result, $result['success'] ? 200 : 400);
+    }
+
+    /**
      * 编辑模型表单页
      */
     public function edit(int $id)

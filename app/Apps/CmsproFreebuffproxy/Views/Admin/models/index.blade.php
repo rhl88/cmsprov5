@@ -38,6 +38,7 @@
                     <div class="layui-inline">
                         <button class="layui-btn layui-btn-sm" lay-submit lay-filter="btnSearch"><i class="fa fa-search"></i> 搜索</button>
                         <button type="reset" class="layui-btn layui-btn-sm layui-btn-primary" id="btnReset"><i class="fa fa-refresh"></i> 重置</button>
+                        <button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="btnRefreshModels"><i class="fa fa-cloud-download"></i> 刷新模型列表</button>
                     </div>
                 </div>
             </form>
@@ -130,6 +131,38 @@ layui.use(['table', 'form', 'layer', 'jquery'], function () {
     $('#btnReset').on('click', function () {
         $('#keyword').val('');
         table.reload('modelTable', { where: { keyword: '' }, page: { curr: 1 } });
+    });
+
+    // 刷新模型列表（从云端拉取）
+    $('#btnRefreshModels').on('click', function () {
+        layer.confirm('确认从 Freebuff 云端拉取最新模型列表？拉取过程可能需要几秒钟。', { icon: 3, title: '刷新模型列表' }, function (idx) {
+            layer.close(idx);
+            var loadIdx = layer.load(1, { shade: [0.3, '#000'] });
+            $.ajax({
+                url: '/admin/cmspro/freebuffproxy/models/refresh',
+                type: 'POST',
+                dataType: 'json',
+                success: function (res) {
+                    layer.close(loadIdx);
+                    if (res.success) {
+                        layer.msg(res.message || '模型列表已刷新', { icon: 1, time: 1500 }, function () {
+                            table.reload('modelTable', { page: { curr: 1 } });
+                        });
+                    } else {
+                        layer.msg(res.message || '刷新失败', { icon: 2, time: 3000 });
+                    }
+                },
+                error: function (xhr) {
+                    layer.close(loadIdx);
+                    var msg = '请求失败';
+                    try {
+                        var er = JSON.parse(xhr.responseText);
+                        if (er.message) msg = er.message;
+                    } catch (e) {}
+                    layer.msg(msg, { icon: 2, time: 3000 });
+                }
+            });
+        });
     });
 
     table.on('tool(modelTable)', function (obj) {
