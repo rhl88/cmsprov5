@@ -31,7 +31,7 @@ class FreebuffApiException extends RuntimeException
     public function isQuotaExhausted(): bool
     {
         if ($this->statusCode === 402) {
-            return true;
+            return false;
         }
         if (!in_array($this->statusCode, [403, 429], true)) {
             return false;
@@ -44,6 +44,21 @@ class FreebuffApiException extends RuntimeException
             }
         }
         return false;
+    }
+
+    /**
+     * 是否为账号 credits 余额耗尽（HTTP 402 Out of credits）
+     *
+     * 与每日次数配额（rateLimitsByModel）不同，credits 是账号级付费余额，
+     * 耗尽后所有模型都不可用，切换账号/模型均无效，需充值 credits。
+     */
+    public function isCreditsExhausted(): bool
+    {
+        if ($this->statusCode !== 402) {
+            return false;
+        }
+        $body = strtolower($this->responseBody ?? '');
+        return str_contains($body, 'out of credits') || str_contains($body, 'credits');
     }
 
     public function isSlotTaken(): bool

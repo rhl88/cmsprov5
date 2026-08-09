@@ -140,6 +140,18 @@ class ProxyService
 
             } catch (FreebuffApiException $e) {
                 $errorMsg = $e->getMessage();
+                if ($e->isCreditsExhausted()) {
+                    // credits 余额耗尽是账号级问题，所有账号均受影响，切换账号/模型均无效
+                    Log::warning('[Freebuffproxy] 账号 credits 余额耗尽，停止重试', [
+                        'account_id' => $account->id,
+                        'name'       => $account->name,
+                        'model'      => $model,
+                        'error'      => $errorMsg,
+                    ]);
+                    echo $this->formatSseError('Freebuff 账号 credits 余额已耗尽，请到 https://www.codebuff.com/usage 充值后重试', 'insufficient_quota');
+                    echo "data: [DONE]\n\n";
+                    break;
+                }
                 if ($e->isQuotaExhausted()) {
                     Log::info('[Freebuffproxy] 账号+模型配额耗尽，切换下一账号', [
                         'account_id' => $account->id,
@@ -311,6 +323,25 @@ class ProxyService
 
             } catch (FreebuffApiException $e) {
                 $errorMsg = $e->getMessage();
+                if ($e->isCreditsExhausted()) {
+                    // credits 余额耗尽是账号级问题，所有账号均受影响，切换账号/模型均无效
+                    Log::warning('[Freebuffproxy] 账号 credits 余额耗尽，停止重试', [
+                        'account_id' => $account->id,
+                        'name'       => $account->name,
+                        'model'      => $model,
+                        'error'      => $errorMsg,
+                    ]);
+                    $this->logService->log([
+                        'account_id'    => $account->id,
+                        'model'         => $model,
+                        'stream'        => 0,
+                        'duration_ms'   => (int) ((microtime(true) - $startTime) * 1000),
+                        'status'        => 'failed',
+                        'error_message' => $errorMsg,
+                        'client_ip'     => $clientIp,
+                    ]);
+                    return $this->errorResponse('Freebuff 账号 credits 余额已耗尽，请到 https://www.codebuff.com/usage 充值后重试', 'insufficient_quota', 402);
+                }
                 if ($e->isQuotaExhausted()) {
                     Log::info('[Freebuffproxy] 账号+模型配额耗尽，切换下一账号', [
                         'account_id' => $account->id,
