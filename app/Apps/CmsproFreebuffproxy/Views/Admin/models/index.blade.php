@@ -90,6 +90,17 @@ layui.use(['table', 'form', 'layer', 'jquery'], function () {
         }
     });
 
+    // HTML 转义，防止模型名称中的特殊字符被解析为 HTML
+    function escapeHtml(str) {
+        if (str == null) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     var cols = [[
         { title: 'ID', field: 'id', align: 'center', width: 70, sort: true },
         { title: '模型名称（对外别名）', field: 'model_name', minWidth: 180, templet: function (d) { return '<strong style="color:#1e9fff;">' + escapeHtml(d.model_name || '') + '</strong>'; } },
