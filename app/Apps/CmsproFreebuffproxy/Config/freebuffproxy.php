@@ -6,6 +6,8 @@ return [
     'api_base' => env('FREEBUFFPROXY_API_BASE', 'https://www.codebuff.com'),
     'default_model' => env('FREEBUFFPROXY_DEFAULT_MODEL', 'deepseek/deepseek-v4-flash'),
     'default_agent_id' => env('FREEBUFFPROXY_DEFAULT_AGENT_ID', 'base-chat'),
+    // 请求 user-agent（模拟 codebuff 客户端）
+    'user_agent' => env('FREEBUFFPROXY_USER_AGENT', 'ai-sdk/openai-compatible/1.0/codebuff'),
     'request_timeout' => env('FREEBUFFPROXY_REQUEST_TIMEOUT', 0),
     'read_timeout' => env('FREEBUFFPROXY_READ_TIMEOUT', 600),
     'connect_timeout' => env('FREEBUFFPROXY_CONNECT_TIMEOUT', 10),

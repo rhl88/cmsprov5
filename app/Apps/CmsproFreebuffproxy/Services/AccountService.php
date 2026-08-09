@@ -6,6 +6,11 @@ use App\Apps\CmsproFreebuffproxy\Models\Account;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
+/**
+ * 账号管理服务
+ *
+ * 负责可用账号的选取（含并发行锁）、使用状态更新、认证失效/恢复、连通性测试与统计。
+ */
 class AccountService
 {
     protected FreebuffApiClient $client;
@@ -22,6 +27,16 @@ class AccountService
         $this->quotaService = $quotaService;
     }
 
+    /**
+     * 获取一个可用账号
+     *
+     * 对候选账号行加锁（lockForUpdate）防止并发重复选取，并按优先级/调用次数排序，
+     * 同时做配额预检。
+     *
+     * @param array       $excludeIds 需要排除的账号 ID
+     * @param string|null $modelId    可选，指定模型时校验配额
+     * @return Account|null 可用账号，无则返回 null
+     */
     public function getAvailableAccount(array $excludeIds = [], ?string $modelId = null): ?Account
     {
         $query = Account::where('status', Account::STATUS_ACTIVE);
@@ -32,6 +47,7 @@ class AccountService
         $candidates = $query->orderBy('priority', 'desc')
             ->orderBy('call_count', 'asc')
             ->orderBy('id', 'asc')
+            ->lockForUpdate()
             ->get();
 
         foreach ($candidates as $account) {
@@ -44,6 +60,9 @@ class AccountService
         return null;
     }
 
+    /**
+     * 更新账号最后使用时间与调用次数
+     */
     public function updateLastUsed(Account $account): void
     {
         Account::where('id', $account->id)->update([
@@ -52,6 +71,11 @@ class AccountService
         ]);
     }
 
+    /**
+     * 标记账号认证失效（token 无效），并清空槽位
+     *
+     * @param string|null $reason 失效原因
+     */
     public function markAuthFailed(Account $account, ?string $reason = null): void
     {
         $account->update([
@@ -67,6 +91,9 @@ class AccountService
         ]);
     }
 
+    /**
+     * 账号重新授权成功，恢复启用状态
+     */
     public function markAuthRecovered(Account $account): void
     {
         $account->update(['status' => Account::STATUS_ACTIVE]);
@@ -77,6 +104,11 @@ class AccountService
         ]);
     }
 
+    /**
+     * 测试账号连通性
+     *
+     * @return array 测试结果（success、message、data）
+     */
     public function testAccount(Account $account): array
     {
         try {
@@ -110,6 +142,11 @@ class AccountService
         }
     }
 
+    /**
+     * 获取账号状态统计
+     *
+     * @return array 各状态账号数量
+     */
     public function getStatusStatistics(): array
     {
         return [

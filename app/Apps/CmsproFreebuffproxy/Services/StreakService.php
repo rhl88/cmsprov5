@@ -5,6 +5,11 @@ namespace App\Apps\CmsproFreebuffproxy\Services;
 use App\Apps\CmsproFreebuffproxy\Models\Account;
 use Illuminate\Support\Facades\Log;
 
+/**
+ * Streak 连续使用奖励服务
+ *
+ * 负责刷新账号的 streak 数据，并根据连续使用天数计算额外配额（bonus sessions）。
+ */
 class StreakService
 {
     protected FreebuffApiClient $client;
@@ -16,6 +21,11 @@ class StreakService
 
     public const BONUS_STREAK_DAYS = 7;
 
+    /**
+     * 刷新账号的 streak 数据并落库
+     *
+     * @return array|null 成功返回 streak 数据，失败返回 null
+     */
     public function refreshStreak(Account $account): ?array
     {
         try {
@@ -40,12 +50,24 @@ class StreakService
         }
     }
 
+    /**
+     * 计算账号的额外奖励会话数
+     *
+     * 连续使用达到 7 天及以上奖励 1 次额外会话。
+     *
+     * @return int 额外会话数（0 或 1）
+     */
     public function getBonusSessions(Account $account): int
     {
         $streak = (int) $account->streak;
         return $streak >= self::BONUS_STREAK_DAYS ? 1 : 0;
     }
 
+    /**
+     * 获取账号 streak 展示信息
+     *
+     * @return array 含 streak、bonus、是否解锁、剩余天数、进度条与说明文本
+     */
     public function getStreakInfo(Account $account): array
     {
         $streak = (int) $account->streak;

@@ -6,6 +6,11 @@ use App\Apps\CmsproFreebuffproxy\Models\Account;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
+/**
+ * 槽位（会话实例）管理服务
+ *
+ * 负责账号槽位的获取、校验、释放，以及与上游会话的建立/接管逻辑。
+ */
 class SlotService
 {
     protected FreebuffApiClient $client;
@@ -15,6 +20,11 @@ class SlotService
         $this->client = $client;
     }
 
+    /**
+     * 判断账号是否持有有效槽位
+     *
+     * @return bool 存在未过期的槽位实例
+     */
     public function hasValidSlot(Account $account): bool
     {
         if (!$account->slot_instance_id || !$account->slot_expires_at) {
@@ -23,6 +33,11 @@ class SlotService
         return strtotime((string) $account->slot_expires_at) > time();
     }
 
+    /**
+     * 判断账号槽位是否已过期
+     *
+     * @return bool 槽位已过期或不存在
+     */
     public function slotExpired(Account $account): bool
     {
         if (!$account->slot_expires_at) {
@@ -31,6 +46,11 @@ class SlotService
         return strtotime((string) $account->slot_expires_at) <= time();
     }
 
+    /**
+     * 获取或创建账号的实例 ID
+     *
+     * @return string 实例 ID
+     */
     public function getOrCreateInstanceId(Account $account): string
     {
         if ($account->slot_instance_id) {
@@ -41,6 +61,13 @@ class SlotService
         return $instanceId;
     }
 
+    /**
+     * 获取账号槽位（建立会话）
+     *
+     * 已有有效槽位直接复用；否则向上游建立会话，槽位被占时尝试接管。
+     *
+     * @return array|null 成功返回 instance_id 与 expires_at，失败返回 null
+     */
     public function acquire(Account $account, string $model): ?array
     {
         if ($this->hasValidSlot($account)) {
@@ -97,19 +124,32 @@ class SlotService
         }
     }
 
+    /**
+     * 释放账号槽位
+     *
+     * 仅当上游释放成功时才清空本地槽位记录；释放失败则保留，避免误删仍被占用的槽位。
+     */
     public function release(Account $account): void
     {
         if (!$account->slot_instance_id) {
             return;
         }
 
-        $this->client->releaseSession($account->token, $account->slot_instance_id);
+        $released = $this->client->releaseSession($account->token, $account->slot_instance_id);
 
-        $account->update([
-            'slot_instance_id' => null,
-            'slot_created_at'  => null,
-            'slot_expires_at'  => null,
-        ]);
+        if ($released) {
+            $account->update([
+                'slot_instance_id' => null,
+                'slot_created_at'  => null,
+                'slot_expires_at'  => null,
+            ]);
+        } else {
+            Log::warning('[Freebuffproxy] 释放槽位失败，保留本地槽位记录', [
+                'account_id'  => $account->id,
+                'name'        => $account->name,
+                'instance_id' => $account->slot_instance_id,
+            ]);
+        }
     }
 
     protected function persistSlot(Account $account, string $instanceId, ?string $expiresAt): void
