@@ -82,12 +82,13 @@ class ProxyService
                     ? '无可用 Freebuff 账号，请先在后台添加账号'
                     : '所有 Freebuff 账号对此模型均不可用（配额耗尽或认证失败），请检查账号状态或更换模型';
                 echo $this->formatSseError($msg, 'server_error');
+                echo "data: [DONE]\n\n";
                 break;
             }
 
             $triedAccountIds[] = $account->id;
             $accountId = $account->id;
-
+            $streamingStarted = false;
             try {
                 $slot = $this->slotService->acquire($account, $model);
                 if (!$slot) {
@@ -107,6 +108,9 @@ class ProxyService
                 $clientId = (string) Str::uuid();
 
                 $stream = $this->client->startChatStream($account->token, $account->user_id, $payload, $runId, $clientId);
+
+                // 连接建立成功，开始流式输出。此后异常不再切换账号，避免 SSE 流损坏
+                $streamingStarted = true;
 
                 $summary = $this->client->parseSseStream($stream, function ($chunk) {
                     echo 'data: ' . json_encode($chunk, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n\n";
@@ -142,7 +146,8 @@ class ProxyService
                     ]);
                     continue;
                 }
-                if ($e->isConnectionError() && $attempt < $maxRetries - 1) {
+                if ($e->isConnectionError() && !$streamingStarted && $attempt < $maxRetries - 1) {
+                    // 仅连接建立阶段失败才重试；已开始流式输出则不再切换账号
                     Log::warning('[Freebuffproxy] 网络连接失败，重试下一账号', [
                         'account_id' => $account->id,
                         'name'       => $account->name,
@@ -163,6 +168,7 @@ class ProxyService
                         continue;
                     }
                     echo $this->formatSseError($errorMsg, 'authentication_error');
+                    echo "data: [DONE]\n\n";
                     break;
                 }
                 Log::warning('[Freebuffproxy] 账号调用失败，切换下一账号重试', [
@@ -177,6 +183,7 @@ class ProxyService
                     continue;
                 }
                 echo $this->formatSseError($errorMsg, 'api_error');
+                echo "data: [DONE]\n\n";
                 break;
             }
         }

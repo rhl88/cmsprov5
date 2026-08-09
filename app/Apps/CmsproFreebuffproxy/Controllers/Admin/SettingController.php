@@ -38,8 +38,14 @@ class SettingController extends Controller
             'settings.*.value'     => 'nullable|string',
         ]);
 
+        // 白名单：仅允许配置文件中已定义的配置键
+        $allowedCodes = array_keys(config('apps.cmspro.freebuffproxy', []));
+
         foreach ($validated['settings'] as $item) {
             $code = $item['code'];
+            if (!in_array($code, $allowedCodes, true)) {
+                continue;
+            }
             $value = $item['value'] ?? '';
             $this->settingService->set($code, $value);
             config(['apps.cmspro.freebuffproxy.' . $code => $value]);

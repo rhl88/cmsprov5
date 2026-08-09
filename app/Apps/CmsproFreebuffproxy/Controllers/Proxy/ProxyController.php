@@ -86,11 +86,15 @@ class ProxyController extends Controller
 
     /**
      * API 密钥鉴权
+     *
+     * 注意：未配置 proxy_api_key 时不鉴权（仅限内网调试使用）。
+     * 对外提供服务时务必在配置管理中设置 API 密钥，否则任何人可调用消耗配额。
      */
     protected function authenticate(Request $request): ?JsonResponse
     {
         $proxyApiKey = config('apps.cmspro.freebuffproxy.proxy_api_key', '');
         if (empty($proxyApiKey)) {
+            // 未配置密钥则不鉴权（仅限内网调试使用）
             return null;
         }
 
