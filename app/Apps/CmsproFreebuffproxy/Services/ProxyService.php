@@ -131,7 +131,10 @@ class ProxyService
                 echo "data: [DONE]\n\n";
 
                 $this->accountService->updateLastUsed($account);
-                $this->quotaService->consume($account, $model);
+                // 仅新建会话时消耗配额（复用槽位多轮对话不额外消耗）
+                if (!empty($slot['is_new'])) {
+                    $this->quotaService->consume($account, $model);
+                }
                 $success = true;
                 break;
 
@@ -272,7 +275,10 @@ class ProxyService
                 $responseModel = $summary['model'] ?? $responseModel;
 
                 $this->accountService->updateLastUsed($account);
-                $this->quotaService->consume($account, $model);
+                // 仅新建会话时消耗配额（复用槽位多轮对话不额外消耗）
+                if (!empty($slot['is_new'])) {
+                    $this->quotaService->consume($account, $model);
+                }
 
                 $this->logService->log([
                     'account_id'        => $account->id,

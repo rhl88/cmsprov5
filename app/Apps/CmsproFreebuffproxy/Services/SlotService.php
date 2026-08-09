@@ -64,16 +64,20 @@ class SlotService
     /**
      * 获取账号槽位（建立会话）
      *
-     * 已有有效槽位直接复用；否则向上游建立会话，槽位被占时尝试接管。
+     * 已有有效槽位直接复用（并刷新到期时间，模拟心跳续期）；否则向上游建立会话，槽位被占时尝试接管。
      *
-     * @return array|null 成功返回 instance_id 与 expires_at，失败返回 null
+     * @return array|null 成功返回 instance_id、expires_at 与 is_new（是否新建会话），失败返回 null
      */
     public function acquire(Account $account, string $model): ?array
     {
+        // 复用有效槽位（刷新到期时间，模拟心跳续期）
         if ($this->hasValidSlot($account)) {
+            $newExpiry = $this->defaultExpiry();
+            $account->update(['slot_expires_at' => $newExpiry]);
             return [
                 'instance_id' => $account->slot_instance_id,
-                'expires_at'  => (string) $account->slot_expires_at,
+                'expires_at'  => $newExpiry,
+                'is_new'      => false,
             ];
         }
 
@@ -88,6 +92,7 @@ class SlotService
                 return [
                     'instance_id' => $instanceId,
                     'expires_at'  => $expiresAt ?: $this->defaultExpiry(),
+                    'is_new'      => true,
                 ];
             }
 
@@ -104,6 +109,7 @@ class SlotService
                     return [
                         'instance_id' => $instanceId,
                         'expires_at'  => $expiresAt ?: $this->defaultExpiry(),
+                        'is_new'      => true,
                     ];
                 }
             }
