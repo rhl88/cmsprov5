@@ -114,6 +114,16 @@ layui.use(['table', 'form', 'layer', 'jquery'], function () {
         }
     });
 
+    function escapeHtml(str) {
+        if (str == null) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     var cols = [[
         { title: 'ID', field: 'id', align: 'center', width: 70, sort: true },
         { title: '账号名称', field: 'name', minWidth: 160 },
@@ -195,9 +205,9 @@ layui.use(['table', 'form', 'layer', 'jquery'], function () {
                             : '<span class="layui-badge layui-bg-red">失败</span>';
                         html += '<tr>';
                         html += '<td style="text-align:center;color:#999;">' + (i + 1) + '</td>';
-                        html += '<td>' + (r.name || '-') + '</td>';
+                        html += '<td>' + escapeHtml(r.name || '-') + '</td>';
                         html += '<td style="text-align:center;">' + badge + '</td>';
-                        html += '<td style="color:#666;font-size:12px;">' + (r.message || '-') + '</td>';
+                        html += '<td style="color:#666;font-size:12px;">' + escapeHtml(r.message || '-') + '</td>';
                         html += '</tr>';
                     }
                     html += '</tbody></table></div>';

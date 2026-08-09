@@ -49,7 +49,7 @@
                     <div class="layui-form-item">
                         <label class="layui-form-label">排序</label>
                         <div class="layui-input-block">
-                            <input type="number" id="sort" name="sort" placeholder="数字越小越靠前" autocomplete="off" class="layui-input" value="{{ $model->sort ?? 99 }}">
+                            <input type="number" id="sort" name="sort" placeholder="数字越小越靠前" autocomplete="off" class="layui-input" value="{{ $model->sort ?? 0 }}">
                         </div>
                     </div>
                     <div class="layui-form-item">

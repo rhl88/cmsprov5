@@ -228,7 +228,7 @@ layui.use(['table', 'form', 'laydate', 'layer', 'jquery'], function () {
             + '      <tr><td style="background:#fafafa;">输入 Tokens</td><td>' + (d.prompt_tokens != null ? d.prompt_tokens : '-') + '</td></tr>'
             + '      <tr><td style="background:#fafafa;">输出 Tokens</td><td>' + (d.completion_tokens != null ? d.completion_tokens : '-') + '</td></tr>'
             + '      <tr><td style="background:#fafafa;">总 Tokens</td><td>' + (d.total_tokens != null ? d.total_tokens : '-') + '</td></tr>'
-            + '      <tr><td style="background:#fafafa;">客户端 IP</td><td>' + (d.client_ip || '-') + '</td></tr>'
+            + '      <tr><td style="background:#fafafa;">客户端 IP</td><td>' + escapeHtml(d.client_ip || '-') + '</td></tr>'
             + '      <tr><td style="background:#fafafa;vertical-align:top;">错误信息</td><td>' + errorHtml + '</td></tr>'
             + '    </tbody>'
             + '  </table>'

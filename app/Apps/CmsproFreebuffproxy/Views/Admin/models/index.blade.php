@@ -91,7 +91,7 @@ layui.use(['table', 'form', 'layer', 'jquery'], function () {
 
     var cols = [[
         { title: 'ID', field: 'id', align: 'center', width: 70, sort: true },
-        { title: '模型名称（对外别名）', field: 'model_name', minWidth: 180, templet: function (d) { return '<strong style="color:#1e9fff;">' + (d.model_name || '') + '</strong>'; } },
+        { title: '模型名称（对外别名）', field: 'model_name', minWidth: 180, templet: function (d) { return '<strong style="color:#1e9fff;">' + escapeHtml(d.model_name || '') + '</strong>'; } },
         { title: '真实模型ID', field: 'model_id', minWidth: 200 },
         { title: '提供方', field: 'provider', align: 'center', width: 130, templet: function (d) { return d.provider || '-'; } },
         { title: '状态', field: 'is_active', align: 'center', width: 100, templet: '#statusTpl' },
