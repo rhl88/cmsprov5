@@ -1,0 +1,35 @@
+{
+    "id": "cmspro.freebuffproxy",
+    "name": "Freebuff 代理转发",
+    "description": "将 Freebuff 账号凭证包装为标准 OpenAI 兼容 API，支持多账号智能分配、槽位管理、每日配额与 Streak/Bonus 集成，供 Trae、Cursor、Cherry Studio 等第三方应用直接对接。",
+    "version": "1.0.0",
+    "icon": "fa fa-exchange",
+    "author": "CmsPro",
+    "require": {
+        "php": ">=8.3",
+        "cmspro": ">=5.0.0"
+    },
+    "providers": ["ServiceProvider"],
+    "hooks": "Hooks",
+    "install": "Install",
+    "menus": [
+        {
+            "title": "Freebuff 代理",
+            "icon": "fa fa-exchange",
+            "code": "admin_cmspro_freebuffproxies",
+            "order": 94,
+            "children": [
+                {"title": "控制面板", "icon": "fa fa-dashboard", "path": "/admin/cmspro/freebuffproxy", "code": "admin_cmspro_freebuffproxy", "order": 1},
+                {"title": "账号管理", "icon": "fa fa-user-circle", "path": "/admin/cmspro/freebuffproxy/accounts", "code": "admin_cmspro_freebuffproxy_accounts", "order": 2},
+                {"title": "槽位管理", "icon": "fa fa-tasks", "path": "/admin/cmspro/freebuffproxy/slots", "code": "admin_cmspro_freebuffproxy_slots", "order": 3},
+                {"title": "模型管理", "icon": "fa fa-cubes", "path": "/admin/cmspro/freebuffproxy/models", "code": "admin_cmspro_freebuffproxy_models", "order": 4},
+                {"title": "配置管理", "icon": "fa fa-cog", "path": "/admin/cmspro/freebuffproxy/setting", "code": "admin_cmspro_freebuffproxy_setting", "order": 5},
+                {"title": "调用日志", "icon": "fa fa-list-alt", "path": "/admin/cmspro/freebuffproxy/logs", "code": "admin_cmspro_freebuffproxy_logs", "order": 6}
+            ]
+        }
+    ],
+    "permissions": [
+        {"code": "cmspro.freebuffproxy.manage", "name": "Freebuff 代理管理"},
+        {"code": "cmspro.freebuffproxy.setting", "name": "Freebuff 代理配置"}
+    ]
+}
