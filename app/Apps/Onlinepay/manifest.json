@@ -2,7 +2,7 @@
     "id": "onlinepay",
     "name": "在线支付",
     "description": "直连支付应用，支持微信支付、支付宝、QQ钱包、银联支付",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "icon": "fa fa-credit-card",
     "author": "CmsPro",
     "require": {
@@ -10,23 +10,59 @@
         "cmspro": ">=5.0.0"
     },
     "dependencies": {
-        "app_ids": ["finance"],
-        "versions": {}
+        "app_ids": [
+            "finance"
+        ],
+        "versions": []
     },
-    "providers": ["ServiceProvider"],
+    "providers": [
+        "ServiceProvider"
+    ],
     "hooks": "Hooks",
     "install": "Install",
     "menus": [
         {
             "title": "在线支付",
             "icon": "fa fa-credit-card",
-            "path": "/admin/onlinepay",
+            "path": "/admin/onlinepays",
+            "code": "admin_onlinepays",
             "order": 91,
             "children": [
-                { "title": "仪表盘", "icon": "fa fa-dashboard", "path": "/admin/onlinepay", "order": 1 },
-                { "title": "订单管理", "icon": "fa fa-list-alt", "path": "/admin/onlinepay/orders", "order": 2 },
-                { "title": "退款管理", "icon": "fa fa-undo", "path": "/admin/onlinepay/refunds", "order": 3 },
-                { "title": "数据报表", "icon": "fa fa-bar-chart", "path": "/admin/onlinepay/reports/daily", "order": 4 }
+                {
+                    "title": "仪表盘",
+                    "icon": "fa fa-dashboard",
+                    "path": "/admin/onlinepay",
+                    "code": "admin_onlinepay",
+                    "order": 1
+                },
+                {
+                    "title": "订单管理",
+                    "icon": "fa fa-list-alt",
+                    "path": "/admin/onlinepay/orders",
+                    "code": "admin_onlinepay_orders",
+                    "order": 2
+                },
+                {
+                    "title": "退款管理",
+                    "icon": "fa fa-undo",
+                    "path": "/admin/onlinepay/refunds",
+                    "code": "admin_onlinepay_refunds",
+                    "order": 3
+                },
+                {
+                    "title": "数据报表",
+                    "icon": "fa fa-bar-chart",
+                    "path": "/admin/onlinepay/reports/daily",
+                    "code": "admin_onlinepay_reports_daily",
+                    "order": 4
+                },
+                {
+                    "title": "支付设置",
+                    "icon": "fa fa-cog",
+                    "path": "/admin/onlinepay/settings",
+                    "code": "admin_onlinepay_settings",
+                    "order": 5
+                }
             ]
         }
     ],
@@ -34,11 +70,24 @@
         {
             "title": "我的支付",
             "icon": "fa fa-credit-card",
-            "path": "/user/onlinepay/orders",
+            "path": "",
+            "code": "user_onlinepay_group",
             "order": 60,
             "children": [
-                { "title": "在线充值", "icon": "fa fa-plus-circle", "path": "/user/onlinepay/recharge", "order": 0 },
-                { "title": "支付记录", "icon": "fa fa-list", "path": "/user/onlinepay/orders", "order": 1 }
+                {
+                    "title": "在线充值",
+                    "icon": "fa fa-plus-circle",
+                    "path": "/user/onlinepay/recharge",
+                    "code": "user_onlinepay_recharge",
+                    "order": 0
+                },
+                {
+                    "title": "支付记录",
+                    "icon": "fa fa-list",
+                    "path": "/user/onlinepay/orders",
+                    "code": "user_onlinepay_orders",
+                    "order": 1
+                }
             ]
         }
     ],
@@ -47,75 +96,322 @@
             "name": "wechat_pay",
             "title": "微信支付",
             "items": [
-                { "name": "wechat_mch_id", "title": "商户号", "type": "text", "value": "", "tips": "微信支付商户号" },
-                { "name": "wechat_app_id", "title": "应用ID", "type": "text", "value": "", "tips": "公众号/小程序的AppID" },
-                { "name": "wechat_api_v3_key", "title": "APIv3密钥", "type": "password", "value": "", "tips": "微信支付APIv3密钥" },
-                { "name": "wechat_merchant_cert_serial_no", "title": "商户证书序列号", "type": "text", "value": "" },
-                { "name": "wechat_merchant_private_key_path", "title": "商户证书私钥路径", "type": "text", "value": "", "tips": "相对于storage路径，如certs/wechat/apiclient_key.pem" },
-                { "name": "wechat_public_key_id", "title": "微信支付公钥ID", "type": "text", "value": "", "tips": "微信支付公钥模式下的公钥ID，格式如 PUB_KEY_ID_xxxxxxxxxxxxxxxxxxxxxxxx" },
-                { "name": "wechat_public_key_path", "title": "微信支付公钥路径", "type": "text", "value": "", "tips": "相对于storage路径，如certs/wechat/pub_key.pem" },
-                { "name": "wechat_notify_url", "title": "回调地址", "type": "text", "value": "", "tips": "路径：{域名}/api/onlinepay/v1/notify/wechat" },
-                { "name": "wechat_enabled", "title": "启用", "type": "switch", "value": "0" }
+                {
+                    "name": "wechat_mch_id",
+                    "title": "商户号",
+                    "type": "text",
+                    "value": "",
+                    "tips": "微信支付商户号（必须）"
+                },
+                {
+                    "name": "wechat_app_id",
+                    "title": "应用ID",
+                    "type": "text",
+                    "value": "",
+                    "tips": "公众号/小程序的AppID（必须）"
+                },
+                {
+                    "name": "wechat_api_v3_key",
+                    "title": "APIv3密钥",
+                    "type": "password",
+                    "value": "",
+                    "tips": "微信支付APIv3密钥"
+                },
+                {
+                    "name": "wechat_merchant_cert_serial_no",
+                    "title": "商户证书序列号",
+                    "type": "text",
+                    "value": ""
+                },
+                {
+                    "name": "wechat_merchant_private_key_path",
+                    "title": "商户证书私钥路径",
+                    "type": "text",
+                    "value": "",
+                    "tips": "相对于storage路径（必须），如certs/wechat/apiclient_key.pem"
+                },
+                {
+                    "name": "wechat_public_key_id",
+                    "title": "微信支付公钥ID",
+                    "type": "text",
+                    "value": "",
+                    "tips": "微信支付公钥模式下的公钥ID（可选），格式如 PUB_KEY_ID_xxxxxxxxxxxxxxxxxxxxxxxx"
+                },
+                {
+                    "name": "wechat_public_key_path",
+                    "title": "微信支付公钥路径",
+                    "type": "text",
+                    "value": "",
+                    "tips": "相对于storage路径，如certs/wechat/pub_key.pem"
+                },
+                {
+                    "name": "wechat_mp_app_id",
+                    "title": "公众号AppID",
+                    "type": "text",
+                    "value": "",
+                    "tips": "公众号网页授权获取 openid 使用（微信登录）"
+                },
+                {
+                    "name": "wechat_mp_app_secret",
+                    "title": "公众号AppSecret",
+                    "type": "password",
+                    "value": "",
+                    "tips": "公众号网页授权获取 openid 使用（微信登录）"
+                },
+                {
+                    "name": "wechat_miniapp_app_id",
+                    "title": "小程序AppID",
+                    "type": "text",
+                    "value": "",
+                    "tips": "小程序登录获取 openid 使用"
+                },
+                {
+                    "name": "wechat_miniapp_app_secret",
+                    "title": "小程序AppSecret",
+                    "type": "password",
+                    "value": "",
+                    "tips": "小程序登录获取 openid 使用"
+                },
+                {
+                    "name": "wechat_notify_url",
+                    "title": "回调地址",
+                    "type": "text",
+                    "value": "",
+                    "tips": "路径：{域名}/api/onlinepay/v1/notify/wechat（必须）"
+                },
+                {
+                    "name": "wechat_enabled",
+                    "title": "启用",
+                    "type": "switch",
+                    "value": "0",
+                    "tips": "必须开启才能使用微信支付"
+                }
             ]
         },
         {
             "name": "alipay_pay",
             "title": "支付宝",
             "items": [
-                { "name": "alipay_app_id", "title": "应用ID", "type": "text", "value": "" },
-                { "name": "alipay_merchant_private_key", "title": "应用私钥", "type": "textarea", "value": "", "tips": "RSA2私钥，不含头尾标记" },
-                { "name": "alipay_public_key", "title": "支付宝公钥", "type": "textarea", "value": "", "tips": "支付宝公钥，不含头尾标记" },
-                { "name": "alipay_notify_url", "title": "异步通知地址", "type": "text", "value": "", "tips": "路径：{域名}/api/onlinepay/v1/notify/alipay" },
-                { "name": "alipay_return_url", "title": "同步跳转地址", "type": "text", "value": "", "tips": "路径：{域名}/user/onlinepay/orders" },
-                { "name": "alipay_sandbox", "title": "沙箱模式", "type": "switch", "value": "0" },
-                { "name": "alipay_enabled", "title": "启用", "type": "switch", "value": "0" }
+                {
+                    "name": "alipay_app_id",
+                    "title": "应用ID",
+                    "type": "text",
+                    "value": ""
+                },
+                {
+                    "name": "alipay_merchant_private_key",
+                    "title": "应用私钥",
+                    "type": "textarea",
+                    "value": "",
+                    "tips": "RSA2私钥，不含头尾标记"
+                },
+                {
+                    "name": "alipay_public_key",
+                    "title": "支付宝公钥",
+                    "type": "textarea",
+                    "value": "",
+                    "tips": "支付宝公钥，不含头尾标记"
+                },
+                {
+                    "name": "alipay_notify_url",
+                    "title": "异步通知地址",
+                    "type": "text",
+                    "value": "",
+                    "tips": "路径：{域名}/api/onlinepay/v1/notify/alipay"
+                },
+                {
+                    "name": "alipay_return_url",
+                    "title": "同步跳转地址",
+                    "type": "text",
+                    "value": "",
+                    "tips": "路径：{域名}/user/onlinepay/orders"
+                },
+                {
+                    "name": "alipay_sandbox",
+                    "title": "沙箱模式",
+                    "type": "switch",
+                    "value": "0"
+                },
+                {
+                    "name": "alipay_enabled",
+                    "title": "启用",
+                    "type": "switch",
+                    "value": "0"
+                }
             ]
         },
         {
             "name": "qqpay_config",
             "title": "QQ钱包",
             "items": [
-                { "name": "qqpay_app_id", "title": "应用ID", "type": "text", "value": "" },
-                { "name": "qqpay_mch_id", "title": "商户号", "type": "text", "value": "" },
-                { "name": "qqpay_api_key", "title": "API密钥", "type": "password", "value": "" },
-                { "name": "qqpay_op_user_passwd", "title": "操作员密码", "type": "password", "value": "", "tips": "退款操作员密码" },
-                { "name": "qqpay_notify_url", "title": "回调地址", "type": "text", "value": "", "tips": "路径：{域名}/api/onlinepay/v1/notify/qqpay" },
-                { "name": "qqpay_enabled", "title": "启用", "type": "switch", "value": "0" }
+                {
+                    "name": "qqpay_app_id",
+                    "title": "应用ID",
+                    "type": "text",
+                    "value": ""
+                },
+                {
+                    "name": "qqpay_mch_id",
+                    "title": "商户号",
+                    "type": "text",
+                    "value": ""
+                },
+                {
+                    "name": "qqpay_api_key",
+                    "title": "API密钥",
+                    "type": "password",
+                    "value": ""
+                },
+                {
+                    "name": "qqpay_op_user_passwd",
+                    "title": "操作员密码",
+                    "type": "password",
+                    "value": "",
+                    "tips": "退款操作员密码"
+                },
+                {
+                    "name": "qqpay_notify_url",
+                    "title": "回调地址",
+                    "type": "text",
+                    "value": "",
+                    "tips": "路径：{域名}/api/onlinepay/v1/notify/qqpay"
+                },
+                {
+                    "name": "qqpay_enabled",
+                    "title": "启用",
+                    "type": "switch",
+                    "value": "0"
+                }
             ]
         },
         {
             "name": "unionpay_config",
             "title": "银联支付",
             "items": [
-                { "name": "unionpay_mer_id", "title": "商户号", "type": "text", "value": "" },
-                { "name": "unionpay_cert_id", "title": "证书ID", "type": "text", "value": "" },
-                { "name": "unionpay_private_key_path", "title": "签名私钥路径", "type": "text", "value": "", "tips": "相对于storage路径" },
-                { "name": "unionpay_public_key_path", "title": "验签公钥路径", "type": "text", "value": "", "tips": "相对于storage路径" },
-                { "name": "unionpay_notify_url", "title": "异步通知地址", "type": "text", "value": "", "tips": "路径：{域名}/api/onlinepay/v1/notify/unionpay" },
-                { "name": "unionpay_front_url", "title": "前台跳转地址", "type": "text", "value": "", "tips": "路径：{域名}/user/onlinepay/orders" },
-                { "name": "unionpay_sandbox", "title": "沙箱模式", "type": "switch", "value": "0" },
-                { "name": "unionpay_enabled", "title": "启用", "type": "switch", "value": "0" }
+                {
+                    "name": "unionpay_mer_id",
+                    "title": "商户号",
+                    "type": "text",
+                    "value": ""
+                },
+                {
+                    "name": "unionpay_cert_id",
+                    "title": "证书ID",
+                    "type": "text",
+                    "value": ""
+                },
+                {
+                    "name": "unionpay_private_key_path",
+                    "title": "签名私钥路径",
+                    "type": "text",
+                    "value": "",
+                    "tips": "相对于storage路径"
+                },
+                {
+                    "name": "unionpay_public_key_path",
+                    "title": "验签公钥路径",
+                    "type": "text",
+                    "value": "",
+                    "tips": "相对于storage路径"
+                },
+                {
+                    "name": "unionpay_notify_url",
+                    "title": "异步通知地址",
+                    "type": "text",
+                    "value": "",
+                    "tips": "路径：{域名}/api/onlinepay/v1/notify/unionpay"
+                },
+                {
+                    "name": "unionpay_front_url",
+                    "title": "前台跳转地址",
+                    "type": "text",
+                    "value": "",
+                    "tips": "路径：{域名}/user/onlinepay/orders"
+                },
+                {
+                    "name": "unionpay_sandbox",
+                    "title": "沙箱模式",
+                    "type": "switch",
+                    "value": "0"
+                },
+                {
+                    "name": "unionpay_enabled",
+                    "title": "启用",
+                    "type": "switch",
+                    "value": "0"
+                }
             ]
         },
         {
             "name": "onlinepay_settings",
             "title": "支付设置",
             "items": [
-                { "name": "order_prefix", "title": "订单号前缀", "type": "text", "value": "ONL" },
-                { "name": "order_timeout", "title": "订单超时(分钟)", "type": "number", "value": "30" },
-                { "name": "notify_max_retry", "title": "通知最大重试次数", "type": "number", "value": "5" },
-                { "name": "user_refund_enabled", "title": "允许用户申请退款", "type": "switch", "value": "0", "tips": "开启后用户端支付记录中显示退款按钮" },
-                { "name": "refund_review_enabled", "title": "退款需要审核", "type": "switch", "value": "0", "tips": "开启后退款需管理员审核通过后才执行退款操作" },
-                { "name": "api_secret", "title": "API签名密钥", "type": "password", "value": "", "tips": "用于验证外部支付API请求的HMAC-SHA256签名密钥" }
+                {
+                    "name": "order_prefix",
+                    "title": "订单号前缀",
+                    "type": "text",
+                    "value": "ONL"
+                },
+                {
+                    "name": "order_timeout",
+                    "title": "订单超时(分钟)",
+                    "type": "number",
+                    "value": "30"
+                },
+                {
+                    "name": "notify_max_retry",
+                    "title": "通知最大重试次数",
+                    "type": "number",
+                    "value": "5"
+                },
+                {
+                    "name": "user_refund_enabled",
+                    "title": "允许用户申请退款",
+                    "type": "switch",
+                    "value": "0",
+                    "tips": "开启后用户端支付记录中显示退款按钮"
+                },
+                {
+                    "name": "refund_review_enabled",
+                    "title": "退款需要审核",
+                    "type": "switch",
+                    "value": "0",
+                    "tips": "开启后退款需管理员审核通过后才执行退款操作"
+                },
+                {
+                    "name": "api_secret",
+                    "title": "API签名密钥",
+                    "type": "password",
+                    "value": "",
+                    "tips": "用于验证外部支付API请求的HMAC-SHA256签名密钥"
+                }
             ]
         }
     ],
     "permissions": [
-        { "code": "onlinepay.manage", "name": "支付管理" },
-        { "code": "onlinepay.order.view", "name": "查看订单" },
-        { "code": "onlinepay.order.close", "name": "关闭订单" },
-        { "code": "onlinepay.refund.view", "name": "查看退款" },
-        { "code": "onlinepay.refund.create", "name": "创建退款" },
-        { "code": "onlinepay.report.view", "name": "查看报表" }
+        {
+            "code": "onlinepay.manage",
+            "name": "支付管理"
+        },
+        {
+            "code": "onlinepay.order.view",
+            "name": "查看订单"
+        },
+        {
+            "code": "onlinepay.order.close",
+            "name": "关闭订单"
+        },
+        {
+            "code": "onlinepay.refund.view",
+            "name": "查看退款"
+        },
+        {
+            "code": "onlinepay.refund.create",
+            "name": "创建退款"
+        },
+        {
+            "code": "onlinepay.report.view",
+            "name": "查看报表"
+        }
     ]
 }
