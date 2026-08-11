@@ -30,4 +30,6 @@ Route::prefix('reports')->group(function () {
 Route::prefix('settings')->group(function () {
     Route::get('/', [\App\Apps\Onlinepay\Controllers\Admin\SettingController::class, 'getSettings']);
     Route::put('/', [\App\Apps\Onlinepay\Controllers\Admin\SettingController::class, 'update']);
+    Route::get('/check-ssl', [\App\Apps\Onlinepay\Controllers\Admin\SettingController::class, 'checkSsl']);
+    Route::post('/download-ca', [\App\Apps\Onlinepay\Controllers\Admin\SettingController::class, 'downloadCaCert']);
 });
