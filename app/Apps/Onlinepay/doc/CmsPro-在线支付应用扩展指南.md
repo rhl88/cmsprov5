@@ -723,6 +723,8 @@ Onlinepay 的配置通过 `ConfigItem` 管理，在后台「应用设置 → 在
 | app_onlinepay_notify_max_retry | 通知最大重试次数 | 5 |
 | app_onlinepay_user_refund_enabled | 允许用户申请退款 | 0 |
 | app_onlinepay_api_secret | API 签名密钥 | — |
+| app_onlinepay_ssl_verify | SSL 证书验证开关 | 1 |
+| app_onlinepay_ssl_ca_path | CA 证书路径（相对于 storage） | — |
 
 ### 10.3 环境变量
 
@@ -803,7 +805,17 @@ DB::transaction(function () use ($userId, $amount) {
 | `RuntimeException('余额不足')` | 充值订单退款时 Finance 账户余额不足 | 退款前检查用户 Finance 余额 |
 | 渠道关单失败 | 关闭订单时渠道返回错误 | 本地状态仍会更新为已关闭，不影响业务 |
 
-### 11.7 金额精度
+### 11.7 SSL 证书配置
+
+微信支付请求需要验证微信服务器 SSL 证书。若报 `cURL error 60: SSL certificate problem: unable to get local issuer certificate`，说明 Web 运行环境未配置 CA 根证书。
+
+**解决方案**（后台「支付设置 → 全局设置」）：
+
+1. **下载 CA 证书**：点击「下载CA证书」，系统自动从 `https://curl.se/ca/cacert.pem` 下载到 `storage/app/onlinepay/certs/cacert.pem` 并自动配置 `ssl_ca_path`。
+2. **关闭证书验证**（不推荐）：将「SSL证书验证」开关关闭，微信支付请求将跳过证书验证。存在安全风险，仅建议临时排查使用。
+3. **手动配置 php.ini**：在 Web 运行环境（PHP-FPM）的 php.ini 中设置 `curl.cainfo` 和 `openssl.cafile` 指向 CA 证书文件，然后重启 PHP-FPM。
+
+### 11.8 金额精度
 
 所有金额字段使用 `decimal(12,2)` 存储，PHP 中使用 `bcmath` 函数进行计算，避免浮点精度问题。调用时传入 `float` 类型即可，内部会转为字符串计算。
 
