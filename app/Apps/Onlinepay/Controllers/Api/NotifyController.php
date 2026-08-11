@@ -44,6 +44,10 @@ class NotifyController extends Controller
                 return $this->handleRefundNotify($notifyResult, $channel);
             }
 
+            if (($notifyResult['notify_type'] ?? '') === 'transfer') {
+                return $this->handleTransferNotify($notifyResult, $channel);
+            }
+
             $orderNo = $notifyResult['order_no'] ?? '';
             $order = PayOrder::where('out_trade_no', $orderNo)
                 ->orWhere('order_no', $orderNo)
@@ -127,6 +131,31 @@ class NotifyController extends Controller
             return $this->buildChannelSuccessResponse($channel);
         } catch (\Exception $e) {
             Log::error('处理退款回调异常', ['channel' => $channel, 'error' => $e->getMessage()]);
+
+            return $this->buildChannelFailResponse($channel);
+        }
+    }
+
+    /**
+     * 处理商家转账批次回调
+     */
+    private function handleTransferNotify(array $notifyResult, string $channel)
+    {
+        try {
+            $transferData = $notifyResult['transfer_data'] ?? [];
+
+            if (empty($transferData)) {
+                Log::warning('转账回调缺少转账数据', ['channel' => $channel]);
+
+                return $this->buildChannelSuccessResponse($channel);
+            }
+
+            app(\App\Apps\Onlinepay\Services\TransferService::class)
+                ->handleTransferCallback($transferData);
+
+            return $this->buildChannelSuccessResponse($channel);
+        } catch (\Exception $e) {
+            Log::error('处理转账回调异常', ['channel' => $channel, 'error' => $e->getMessage()]);
 
             return $this->buildChannelFailResponse($channel);
         }
