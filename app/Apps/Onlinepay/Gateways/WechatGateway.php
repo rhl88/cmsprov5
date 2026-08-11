@@ -590,8 +590,23 @@ class WechatGateway extends AbstractGateway
             $privateKeyPath = storage_path($config['merchant_private_key_path']);
             $merchantPrivateKeyInstance = Rsa::from('file://' . $privateKeyPath, Rsa::KEY_TYPE_PRIVATE);
 
+            // 根据 SSL 配置决定证书验证方式
+            $verify = true;
+            $sslVerify = $this->getSslConfig('ssl_verify', '1');
+            $sslCaPath = $this->getSslConfig('ssl_ca_path', '');
+
+            if ($sslVerify === '0') {
+                $verify = false;  // 关闭证书验证
+            } elseif ($sslCaPath !== '') {
+                $caPath = storage_path($sslCaPath);
+                if (file_exists($caPath)) {
+                    $verify = $caPath;  // 使用 CA 证书包
+                }
+            }
+
             $client = new Client([
                 'base_uri' => 'https://api.mch.weixin.qq.com/',
+                'verify' => $verify,
                 'headers' => [
                     'Accept' => 'application/json',
                     'Content-Type' => 'application/json; charset=utf-8',
@@ -667,6 +682,19 @@ class WechatGateway extends AbstractGateway
             flock($lockHandle, LOCK_UN);
             fclose($lockHandle);
         }
+    }
+
+    /**
+     * 读取 SSL 全局配置项
+     *
+     * @param string $key 配置键名（不含前缀）
+     * @param string $default 默认值
+     * @return string
+     */
+    private function getSslConfig(string $key, string $default = ''): string
+    {
+        $item = \App\Models\ConfigItem::where('code', 'app_onlinepay_' . $key)->first();
+        return $item ? (string) $item->value : $default;
     }
 
     private function cleanupExpiredCerts(string $certDir): void
