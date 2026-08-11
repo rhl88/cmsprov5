@@ -381,34 +381,38 @@ class WechatGateway extends AbstractGateway
      */
     public function handleTransferNotify(array $data): array
     {
-        $batch = $data['batch'] ?? [];
-        $details = $data['transfer_detail_list'] ?? [];
+        try {
+            $batch = $data['batch'] ?? [];
+            $details = $data['transfer_detail_list'] ?? [];
 
-        $result = [
-            'success' => true,
-            'out_batch_no' => $batch['out_batch_no'] ?? '',
-            'channel_batch_id' => $batch['batch_id'] ?? '',
-            'details' => [],
-        ];
-
-        foreach ($details as $detail) {
-            $statusMap = [
-                'SUCCESS' => 2,
-                'FAIL' => 3,
-                'PROCESSING' => 1,
-                'WAIT_PAY' => 1,
-                'INIT' => 1,
+            $result = [
+                'success' => true,
+                'out_batch_no' => $batch['out_batch_no'] ?? '',
+                'channel_batch_id' => $batch['batch_id'] ?? '',
+                'details' => [],
             ];
 
-            $result['details'][] = [
-                'out_detail_no' => $detail['out_detail_no'] ?? '',
-                'channel_detail_id' => $detail['detail_id'] ?? '',
-                'status' => $statusMap[$detail['detail_status'] ?? ''] ?? 1,
-                'fail_reason' => $detail['fail_reason'] ?? '',
-            ];
+            foreach ($details as $detail) {
+                $statusMap = [
+                    'SUCCESS' => 2,
+                    'FAIL' => 3,
+                    'PROCESSING' => 1,
+                    'WAIT_PAY' => 1,
+                    'INIT' => 1,
+                ];
+
+                $result['details'][] = [
+                    'out_detail_no' => $detail['out_detail_no'] ?? '',
+                    'channel_detail_id' => $detail['detail_id'] ?? '',
+                    'status' => $statusMap[$detail['detail_status'] ?? ''] ?? 1,
+                    'fail_reason' => $detail['fail_reason'] ?? '',
+                ];
+            }
+
+            return $result;
+        } catch (\Throwable $e) {
+            return ['success' => false, 'out_batch_no' => '', 'channel_batch_id' => '', 'details' => []];
         }
-
-        return $result;
     }
 
     private function buildClient(array $config): BuilderChainable
