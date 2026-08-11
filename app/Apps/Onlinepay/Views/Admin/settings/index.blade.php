@@ -17,7 +17,8 @@
         <div class="layui-card-body">
             <div class="layui-tab layui-tab-brief" lay-filter="paySettingTab">
                 <ul class="layui-tab-title">
-                    <li class="layui-this">微信支付</li>
+                    <li class="layui-this">全局设置</li>
+                    <li>微信支付</li>
                     <li>支付宝</li>
                     <li>QQ钱包</li>
                     <li>银联支付</li>
@@ -25,6 +26,32 @@
                 </ul>
                 <div class="layui-tab-content">
                     <div class="layui-tab-item layui-show">
+                        <form class="layui-form" lay-filter="globalForm">
+                            <div class="layui-form-item">
+                                <label class="layui-form-label">SSL证书验证</label>
+                                <div class="layui-input-block">
+                                    <input type="checkbox" name="ssl_verify" lay-skin="switch" lay-text="开启|关闭" data-code="ssl_verify" data-type="switch">
+                                    <div style="font-size:12px;color:#999;margin-top:4px;">是否验证微信支付服务器SSL证书。若报 cURL error 60 可关闭，或下载CA证书后保持开启</div>
+                                </div>
+                            </div>
+                            <div class="layui-form-item">
+                                <label class="layui-form-label">CA证书路径</label>
+                                <div class="layui-input-block">
+                                    <input type="text" name="ssl_ca_path" class="layui-input" data-code="ssl_ca_path" placeholder="app/onlinepay/certs/cacert.pem">
+                                    <div style="font-size:12px;color:#999;margin-top:4px;">相对于storage路径。下载证书后自动填入</div>
+                                </div>
+                            </div>
+                            <div class="layui-form-item">
+                                <label class="layui-form-label">SSL检查</label>
+                                <div class="layui-input-block">
+                                    <button type="button" class="layui-btn layui-btn-sm" id="btnCheckSsl"><i class="fa fa-search"></i> 检查SSL证书</button>
+                                    <button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="btnDownloadCa"><i class="fa fa-download"></i> 下载CA证书</button>
+                                    <div id="sslCheckResult" style="font-size:13px;margin-top:8px;color:#666;"></div>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                    <div class="layui-tab-item">
                         <form class="layui-form" lay-filter="wechatForm">
                             <div class="layui-form-item">
                                 <label class="layui-form-label">商户号</label>
@@ -353,6 +380,52 @@ layui.use(['form', 'jquery'], function(){
                 layer.close(loadIdx);
                 layer.msg('请求失败', {icon: 2});
             }
+        });
+    });
+
+    // SSL 证书检查
+    $('#btnCheckSsl').on('click', function(){
+        var loadIdx = layer.load(2);
+        $.get('/admin/onlinepay/api/settings/check-ssl', function(res){
+            layer.close(loadIdx);
+            if (res.code === 0) {
+                var d = res.data;
+                var color = d.status === 'ok' ? '#16b777' : (d.status === 'disabled' ? '#ffb800' : '#ff5722');
+                var html = '<div style="color:' + color + ';font-weight:600;margin-bottom:6px;">' + d.message + '</div>';
+                html += '<div style="font-size:12px;color:#999;line-height:1.8;">';
+                html += 'curl.cainfo: ' + (d.curl_cainfo || '未配置') + '<br>';
+                html += 'openssl.cafile: ' + (d.openssl_cafile || '未配置') + '<br>';
+                html += 'CA文件存在: ' + (d.ca_file_exists ? '是' : '否') + '<br>';
+                html += '当前SSL验证: ' + (d.ssl_verify === '1' ? '开启' : '关闭') + '<br>';
+                html += 'CA路径: ' + (d.ssl_ca_path || '未配置');
+                html += '</div>';
+                $('#sslCheckResult').html(html);
+            } else {
+                layer.msg(res.message || '检查失败', {icon: 2});
+            }
+        }).fail(function(){
+            layer.close(loadIdx);
+            layer.msg('请求失败', {icon: 2});
+        });
+    });
+
+    // 下载 CA 证书
+    $('#btnDownloadCa').on('click', function(){
+        var loadIdx = layer.load(2);
+        $.post('/admin/onlinepay/api/settings/download-ca', function(res){
+            layer.close(loadIdx);
+            if (res.code === 0) {
+                layer.msg('CA证书下载成功', {icon: 1});
+                // 自动填入路径
+                $('input[data-code="ssl_ca_path"]').val(res.data.path);
+                // 刷新检查结果
+                $('#btnCheckSsl').trigger('click');
+            } else {
+                layer.msg(res.message || '下载失败', {icon: 2});
+            }
+        }).fail(function(){
+            layer.close(loadIdx);
+            layer.msg('请求失败', {icon: 2});
         });
     });
 });
