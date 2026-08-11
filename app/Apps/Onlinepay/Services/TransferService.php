@@ -5,6 +5,7 @@ namespace App\Apps\Onlinepay\Services;
 use App\Apps\Onlinepay\Events\TransferCompleted;
 use App\Apps\Onlinepay\Gateways\GatewayFactory;
 use App\Apps\Onlinepay\Models\Transfer;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -137,6 +138,13 @@ class TransferService
         $outBatchNo = (string) ($data['out_batch_no'] ?? '');
         if ($outBatchNo === '') {
             Log::warning('转账回调缺少批次单号');
+            return;
+        }
+
+        // 幂等锁：防止并发回调重复处理
+        $idempotentKey = 'onlinepay:transfer:'.$outBatchNo;
+        if (! Cache::add($idempotentKey, 1, 300)) {
+            Log::info('转账回调重复投递，跳过', ['out_batch_no' => $outBatchNo]);
             return;
         }
 

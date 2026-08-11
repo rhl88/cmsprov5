@@ -144,10 +144,10 @@ class NotifyController extends Controller
         try {
             $transferData = $notifyResult['transfer_data'] ?? [];
 
-            if (empty($transferData)) {
-                Log::warning('转账回调缺少转账数据', ['channel' => $channel]);
+            if (empty($transferData) || empty($transferData['success'])) {
+                Log::warning('转账回调数据无效', ['channel' => $channel, 'transfer_data' => $transferData]);
 
-                return $this->buildChannelSuccessResponse($channel);
+                return $this->buildChannelFailResponse($channel);
             }
 
             app(\App\Apps\Onlinepay\Services\TransferService::class)
