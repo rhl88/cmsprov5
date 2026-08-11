@@ -34,6 +34,7 @@ class SettingController extends Controller
         // 支付设置
         'order_prefix', 'order_timeout', 'notify_max_retry',
         'user_refund_enabled', 'refund_review_enabled', 'api_secret',
+        'ssl_verify', 'ssl_ca_path',
     ];
 
     /**
