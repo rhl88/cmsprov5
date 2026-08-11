@@ -6,10 +6,7 @@ use App\Apps\Onlinepay\Models\Transfer;
 
 class TransferCompleted
 {
-    public Transfer $transfer;
-
-    public function __construct(Transfer $transfer)
+    public function __construct(public Transfer $transfer)
     {
-        $this->transfer = $transfer;
     }
 }
