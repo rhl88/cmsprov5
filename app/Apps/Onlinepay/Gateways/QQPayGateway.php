@@ -182,7 +182,10 @@ class QQPayGateway extends AbstractGateway
 
     private function buildClient(): Client
     {
-        return new Client(['timeout' => 30]);
+        return new Client([
+            'timeout' => 30,
+            'verify' => \App\Apps\Onlinepay\Services\SslConfigService::resolveVerify(),
+        ]);
     }
 
     private function generateNonceStr(int $length = 32): string

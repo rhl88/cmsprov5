@@ -59,7 +59,7 @@ class WechatOpenidService
         }
 
         try {
-            $response = Http::withOptions(['verify' => false])
+            $response = Http::withOptions(['verify' => \App\Apps\Onlinepay\Services\SslConfigService::resolveVerify()])
                 ->get('https://api.weixin.qq.com/sns/oauth2/access_token', [
                     'appid'      => $appId,
                     'secret'     => $secret,
@@ -104,7 +104,7 @@ class WechatOpenidService
         }
 
         try {
-            $response = Http::withOptions(['verify' => false])
+            $response = Http::withOptions(['verify' => \App\Apps\Onlinepay\Services\SslConfigService::resolveVerify()])
                 ->get('https://api.weixin.qq.com/sns/jscode2session', [
                     'appid'      => $appId,
                     'secret'     => $secret,
@@ -146,7 +146,7 @@ class WechatOpenidService
         }
 
         try {
-            $response = Http::withOptions(['verify' => false])
+            $response = Http::withOptions(['verify' => \App\Apps\Onlinepay\Services\SslConfigService::resolveVerify()])
                 ->get('https://api.weixin.qq.com/sns/userinfo', [
                     'access_token' => $accessToken,
                     'openid'       => $openid,

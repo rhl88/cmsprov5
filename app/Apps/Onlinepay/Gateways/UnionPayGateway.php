@@ -191,6 +191,7 @@ class UnionPayGateway extends AbstractGateway
     {
         return new Client([
             'timeout' => 30,
+            'verify' => \App\Apps\Onlinepay\Services\SslConfigService::resolveVerify(),
         ]);
     }
 
