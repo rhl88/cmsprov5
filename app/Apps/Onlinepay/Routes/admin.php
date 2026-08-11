@@ -21,3 +21,5 @@ Route::prefix('refunds')->group(function () {
 Route::prefix('reports')->group(function () {
     Route::get('/daily', [ReportController::class, 'daily']);
 });
+
+Route::get('/settings', [\App\Apps\Onlinepay\Controllers\Admin\SettingController::class, 'index']);
