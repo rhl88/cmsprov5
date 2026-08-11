@@ -273,6 +273,144 @@ class WechatGateway extends AbstractGateway
         }
     }
 
+    /**
+     * 发起商家转账到零钱（单笔）
+     *
+     * @param array $params 转账参数
+     * @param array $config 渠道配置
+     * @return array
+     */
+    public function transfer(array $params, array $config): array
+    {
+        try {
+            $instance = $this->buildClient($config);
+
+            $amountInFen = (int) bcmul((string) $params['amount'], '100', 0);
+            $notifyUrl = $params['notify_url'] ?? $config['notify_url'] ?? '';
+
+            $detail = [
+                'out_detail_no' => $params['out_detail_no'],
+                'transfer_amount' => $amountInFen,
+                'transfer_remark' => mb_substr($params['transfer_remark'], 0, 32),
+                'openid' => $params['openid'],
+            ];
+
+            if (! empty($params['user_name'])) {
+                $detail['user_name'] = $params['user_name'];
+            }
+
+            $body = [
+                'appid' => $params['appid'] ?? $config['app_id'],
+                'out_batch_no' => $params['out_batch_no'],
+                'batch_name' => mb_substr($params['batch_name'] ?? $params['transfer_remark'], 0, 32),
+                'batch_remark' => mb_substr($params['batch_remark'] ?? $params['transfer_remark'], 0, 32),
+                'total_amount' => $amountInFen,
+                'total_num' => 1,
+                'transfer_detail_list' => [$detail],
+            ];
+
+            if (! empty($notifyUrl)) {
+                $body['notify_url'] = $notifyUrl;
+            }
+
+            $response = $instance->chain('v3/transfer/batches')
+                ->post(['json' => $body]);
+
+            $result = json_decode($response->getBody()->getContents(), true);
+
+            return [
+                'success' => true,
+                'channel_batch_id' => $result['batch_id'] ?? '',
+                'channel_detail_id' => '',
+                'error' => '',
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'channel_batch_id' => '', 'channel_detail_id' => '', 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * 查询转账明细单状态
+     *
+     * @param string $outBatchNo 商户批次单号
+     * @param string $outDetailNo 商户明细单号
+     * @param array $config 渠道配置
+     * @return array
+     */
+    public function queryTransfer(string $outBatchNo, string $outDetailNo, array $config): array
+    {
+        try {
+            $instance = $this->buildClient($config);
+
+            $response = $instance->chain('v3/transfer/batches/out-batch-no')
+                ->chain('_out_batch_no_')
+                ->chain('details/out-detail-no')
+                ->chain('_out_detail_no_')
+                ->get([
+                    'out_batch_no' => $outBatchNo,
+                    'out_detail_no' => $outDetailNo,
+                ]);
+
+            $result = json_decode($response->getBody()->getContents(), true);
+
+            $statusMap = [
+                'SUCCESS' => 2,
+                'FAIL' => 3,
+                'PROCESSING' => 1,
+                'WAIT_PAY' => 1,
+                'INIT' => 1,
+            ];
+
+            return [
+                'success' => true,
+                'status' => $statusMap[$result['detail_status'] ?? ''] ?? 1,
+                'channel_detail_id' => $result['detail_id'] ?? '',
+                'fail_reason' => $result['fail_reason'] ?? '',
+                'error' => '',
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'status' => 1, 'channel_detail_id' => '', 'fail_reason' => '', 'error' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * 处理商家转账结果回调
+     *
+     * @param array $data 解密后的回调数据
+     * @return array
+     */
+    public function handleTransferNotify(array $data): array
+    {
+        $batch = $data['batch'] ?? [];
+        $details = $data['transfer_detail_list'] ?? [];
+
+        $result = [
+            'success' => true,
+            'out_batch_no' => $batch['out_batch_no'] ?? '',
+            'channel_batch_id' => $batch['batch_id'] ?? '',
+            'details' => [],
+        ];
+
+        foreach ($details as $detail) {
+            $statusMap = [
+                'SUCCESS' => 2,
+                'FAIL' => 3,
+                'PROCESSING' => 1,
+                'WAIT_PAY' => 1,
+                'INIT' => 1,
+            ];
+
+            $result['details'][] = [
+                'out_detail_no' => $detail['out_detail_no'] ?? '',
+                'channel_detail_id' => $detail['detail_id'] ?? '',
+                'status' => $statusMap[$detail['detail_status'] ?? ''] ?? 1,
+                'fail_reason' => $detail['fail_reason'] ?? '',
+            ];
+        }
+
+        return $result;
+    }
+
     private function buildClient(array $config): BuilderChainable
     {
         $privateKeyPath = storage_path($config['merchant_private_key_path']);
