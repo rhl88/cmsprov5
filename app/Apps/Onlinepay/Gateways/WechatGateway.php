@@ -374,7 +374,9 @@ class WechatGateway extends AbstractGateway
     }
 
     /**
-     * 处理商家转账结果回调
+     * 处理商家转账批次回调（MCHTRANSFER.BATCH.FINISHED）
+     *
+     * 微信批次回调解密后为扁平结构，仅含批次汇总信息，不含明细状态。
      *
      * @param array $data 解密后的回调数据
      * @return array
@@ -382,42 +384,35 @@ class WechatGateway extends AbstractGateway
     public function handleTransferNotify(array $data): array
     {
         try {
-            $batch = $data['batch'] ?? [];
-            $details = $data['transfer_detail_list'] ?? [];
+            $batchStatus = $data['batch_status'] ?? '';
+            $successNum = (int) ($data['success_num'] ?? 0);
+            $failNum = (int) ($data['fail_num'] ?? 0);
 
-            $result = [
-                'success' => true,
-                'out_batch_no' => $batch['out_batch_no'] ?? '',
-                'channel_batch_id' => $batch['batch_id'] ?? '',
-                'details' => [],
-            ];
-
-            foreach ($details as $detail) {
-                $statusMap = [
-                    'SUCCESS' => 2,
-                    'FAIL' => 3,
-                    'PROCESSING' => 1,
-                    'WAIT_PAY' => 1,
-                    'INIT' => 1,
-                ];
-
-                $result['details'][] = [
-                    'out_detail_no' => $detail['out_detail_no'] ?? '',
-                    'channel_detail_id' => $detail['detail_id'] ?? '',
-                    'status' => $statusMap[$detail['detail_status'] ?? ''] ?? 1,
-                    'fail_reason' => $detail['fail_reason'] ?? '',
-                ];
+            // 批次状态映射：FINISHED 且全部成功 → 成功；全部失败 → 失败；混合 → 转账中（需查明细）
+            if ($batchStatus === 'FINISHED' && $failNum === 0 && $successNum > 0) {
+                $status = 2;
+            } elseif ($batchStatus === 'FINISHED' && $successNum === 0 && $failNum > 0) {
+                $status = 3;
+            } else {
+                $status = 1;
             }
 
-            return $result;
+            return [
+                'success' => true,
+                'out_batch_no' => $data['out_batch_no'] ?? '',
+                'channel_batch_id' => $data['batch_id'] ?? '',
+                'status' => $status,
+                'success_num' => $successNum,
+                'fail_num' => $failNum,
+                'error' => '',
+            ];
         } catch (\Throwable $e) {
-            return ['success' => false, 'out_batch_no' => '', 'channel_batch_id' => '', 'details' => []];
+            return ['success' => false, 'out_batch_no' => '', 'channel_batch_id' => '', 'status' => 1, 'success_num' => 0, 'fail_num' => 0, 'error' => $e->getMessage()];
         }
     }
 
     private function buildClient(array $config): BuilderChainable
     {
-        $privateKeyPath = storage_path($config['merchant_private_key_path']);
         $merchantPrivateKeyInstance = Rsa::from('file://' . $privateKeyPath, Rsa::KEY_TYPE_PRIVATE);
 
         $certs = $this->loadPlatformCerts($config);
