@@ -32,6 +32,7 @@ return new class extends Migration
             $table->timestamp('update_time')->nullable()->comment('更新时间');
 
             $table->index('status');
+            $table->index('create_time');
         });
 
         DB::statement("ALTER TABLE `app_onlinepay_transfers` COMMENT '在线支付-转账记录表'");
