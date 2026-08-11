@@ -231,6 +231,15 @@ class WechatGateway extends AbstractGateway
 
             $eventType = $data['event_type'] ?? '';
 
+            if ($eventType === 'MCHTRANSFER.BATCH.FINISHED') {
+                return [
+                    'success' => true,
+                    'notify_type' => 'transfer',
+                    'transfer_data' => $this->handleTransferNotify($result),
+                    'error' => '',
+                ];
+            }
+
             if (str_starts_with($eventType, 'REFUND.')) {
                 $refundStatusMap = [
                     'SUCCESS' => 'success',
@@ -413,6 +422,7 @@ class WechatGateway extends AbstractGateway
 
     private function buildClient(array $config): BuilderChainable
     {
+        $privateKeyPath = storage_path($config['merchant_private_key_path']);
         $merchantPrivateKeyInstance = Rsa::from('file://' . $privateKeyPath, Rsa::KEY_TYPE_PRIVATE);
 
         $certs = $this->loadPlatformCerts($config);
