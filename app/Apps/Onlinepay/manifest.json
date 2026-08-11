@@ -384,6 +384,20 @@
                     "type": "password",
                     "value": "",
                     "tips": "用于验证外部支付API请求的HMAC-SHA256签名密钥"
+                },
+                {
+                    "name": "ssl_verify",
+                    "title": "SSL证书验证",
+                    "type": "switch",
+                    "value": "1",
+                    "tips": "是否验证微信支付服务器SSL证书，默认开启。若报 cURL error 60 可关闭"
+                },
+                {
+                    "name": "ssl_ca_path",
+                    "title": "CA证书路径",
+                    "type": "text",
+                    "value": "",
+                    "tips": "相对于storage路径，如 app/onlinepay/certs/cacert.pem。下载证书后自动填入"
                 }
             ]
         }
