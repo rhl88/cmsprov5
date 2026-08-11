@@ -434,6 +434,12 @@ class WechatGateway extends AbstractGateway
             'certs' => $certs,
         ];
 
+        // 根据 SSL 全局配置决定证书验证方式（与 downloadPlatformCerts 保持一致）
+        $verify = $this->resolveSslVerify();
+        if ($verify !== true) {
+            $factoryConfig['verify'] = $verify;
+        }
+
         $wechatpaySerial = $this->resolveWechatpaySerial($config, $certs);
         if ($wechatpaySerial) {
             $factoryConfig['headers'] = [
@@ -442,6 +448,30 @@ class WechatGateway extends AbstractGateway
         }
 
         return Builder::factory($factoryConfig);
+    }
+
+    /**
+     * 根据 SSL 全局配置解析证书验证方式
+     *
+     * @return bool|string true=默认验证，false=关闭验证，string=CA 证书路径
+     */
+    private function resolveSslVerify()
+    {
+        $sslVerify = $this->getSslConfig('ssl_verify', '1');
+        $sslCaPath = $this->getSslConfig('ssl_ca_path', '');
+
+        if ($sslVerify === '0') {
+            return false;  // 关闭证书验证
+        }
+
+        if ($sslCaPath !== '') {
+            $caPath = storage_path($sslCaPath);
+            if (file_exists($caPath)) {
+                return $caPath;  // 使用 CA 证书包
+            }
+        }
+
+        return true;
     }
 
     private function resolveWechatpaySerial(array $config, array $certs): string
@@ -590,19 +620,8 @@ class WechatGateway extends AbstractGateway
             $privateKeyPath = storage_path($config['merchant_private_key_path']);
             $merchantPrivateKeyInstance = Rsa::from('file://' . $privateKeyPath, Rsa::KEY_TYPE_PRIVATE);
 
-            // 根据 SSL 配置决定证书验证方式
-            $verify = true;
-            $sslVerify = $this->getSslConfig('ssl_verify', '1');
-            $sslCaPath = $this->getSslConfig('ssl_ca_path', '');
-
-            if ($sslVerify === '0') {
-                $verify = false;  // 关闭证书验证
-            } elseif ($sslCaPath !== '') {
-                $caPath = storage_path($sslCaPath);
-                if (file_exists($caPath)) {
-                    $verify = $caPath;  // 使用 CA 证书包
-                }
-            }
+            // 根据 SSL 全局配置决定证书验证方式
+            $verify = $this->resolveSslVerify();
 
             $client = new Client([
                 'base_uri' => 'https://api.mch.weixin.qq.com/',
