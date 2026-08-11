@@ -5,6 +5,7 @@ namespace App\Apps\Onlinepay\Services;
 use App\Apps\Onlinepay\Events\TransferCompleted;
 use App\Apps\Onlinepay\Gateways\GatewayFactory;
 use App\Apps\Onlinepay\Models\Transfer;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -145,20 +146,35 @@ class TransferService
             return;
         }
 
-        $status = (int) ($data['status'] ?? $transfer->status);
-
-        $updateData = [
-            'status'          => $status,
-            'channel_batch_id'=> $data['channel_batch_id'] ?? $transfer->channel_batch_id,
-        ];
-
-        if ($status === 2) {
-            $updateData['success_time'] = now();
+        $status = (int) ($data['status'] ?? 0);
+        if ($status === 0) {
+            Log::warning('转账回调状态无效', ['out_batch_no' => $outBatchNo]);
+            return;
         }
 
-        $transfer->update($updateData);
+        DB::transaction(function () use ($transfer, $status, $data) {
+            $transfer->refresh();
 
-        if ($status === 2 || $status === 3) {
+            // 状态为待处理(0)或已终态时直接返回，幂等防重复；仅处理转账中(1)的转账
+            if ($transfer->status !== 1) {
+                return;
+            }
+
+            $updateData = [
+                'status'          => $status,
+                'channel_batch_id'=> $data['channel_batch_id'] ?? $transfer->channel_batch_id,
+            ];
+
+            if ($status === 2) {
+                $updateData['success_time'] = now();
+            }
+
+            $transfer->update($updateData);
+        });
+
+        // 状态守卫后再派发事件（仅在本次回调确实更新了状态时触发）
+        $transfer->refresh();
+        if (in_array($transfer->status, [2, 3])) {
             event(new TransferCompleted($transfer));
         }
     }
