@@ -10,6 +10,14 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
 </head>
+<style>
+    .layui-input-block {
+        margin-left: 150px;
+    }
+    .layui-form-label {
+        width: 120px;
+    }
+</style>
 <body>
 <div class="pear-container">
     <div class="layui-card">
@@ -68,7 +76,7 @@
                             <div class="layui-form-item">
                                 <label class="layui-form-label">APIv3密钥</label>
                                 <div class="layui-input-block">
-                                    <input type="password" name="wechat_api_v3_key" class="layui-input" data-code="wechat_api_v3_key">
+                                    <input type="text" name="wechat_api_v3_key" class="layui-input" data-code="wechat_api_v3_key">
                                 </div>
                             </div>
                             <div class="layui-form-item">
@@ -92,7 +100,7 @@
                             <div class="layui-form-item">
                                 <label class="layui-form-label">公众号AppSecret</label>
                                 <div class="layui-input-block">
-                                    <input type="password" name="wechat_mp_app_secret" class="layui-input" data-code="wechat_mp_app_secret">
+                                    <input type="text" name="wechat_mp_app_secret" class="layui-input" data-code="wechat_mp_app_secret">
                                 </div>
                             </div>
                             <div class="layui-form-item">
@@ -104,7 +112,7 @@
                             <div class="layui-form-item">
                                 <label class="layui-form-label">小程序AppSecret</label>
                                 <div class="layui-input-block">
-                                    <input type="password" name="wechat_miniapp_app_secret" class="layui-input" data-code="wechat_miniapp_app_secret">
+                                    <input type="text" name="wechat_miniapp_app_secret" class="layui-input" data-code="wechat_miniapp_app_secret">
                                 </div>
                             </div>
                             <div class="layui-form-item">
@@ -196,13 +204,13 @@
                             <div class="layui-form-item">
                                 <label class="layui-form-label">API密钥</label>
                                 <div class="layui-input-block">
-                                    <input type="password" name="qqpay_api_key" class="layui-input" data-code="qqpay_api_key">
+                                    <input type="text" name="qqpay_api_key" class="layui-input" data-code="qqpay_api_key">
                                 </div>
                             </div>
                             <div class="layui-form-item">
                                 <label class="layui-form-label">操作员密码</label>
                                 <div class="layui-input-block">
-                                    <input type="password" name="qqpay_op_user_passwd" class="layui-input" data-code="qqpay_op_user_passwd">
+                                    <input type="text" name="qqpay_op_user_passwd" class="layui-input" data-code="qqpay_op_user_passwd">
                                 </div>
                             </div>
                             <div class="layui-form-item">
@@ -306,7 +314,7 @@
                             <div class="layui-form-item">
                                 <label class="layui-form-label">API签名密钥</label>
                                 <div class="layui-input-block">
-                                    <input type="password" name="api_secret" class="layui-input" data-code="api_secret">
+                                    <input type="text" name="api_secret" class="layui-input" data-code="api_secret">
                                 </div>
                             </div>
                         </form>
@@ -335,6 +343,7 @@ layui.use(['form', 'jquery'], function(){
     $.get('/admin/onlinepay/api/settings', function(res){
         if (res.code === 0) {
             var d = res.data;
+            var tips = res.tips || {};
             $('[data-code]').each(function(){
                 var code = $(this).data('code');
                 var type = $(this).data('type');
@@ -342,6 +351,13 @@ layui.use(['form', 'jquery'], function(){
                     $(this).prop('checked', d[code] === '1');
                 } else {
                     $(this).val(d[code] || '');
+                }
+                // 在表单项下方显示 manifest.json 的 tips 提示
+                if (tips[code]) {
+                    var $block = $(this).closest('.layui-input-block');
+                    if ($block && $block.find('.config-tips').length === 0) {
+                        $block.append('<div class="config-tips" style="font-size:12px;color:#999;margin-top:4px;line-height:1.5;">' + tips[code] + '</div>');
+                    }
                 }
             });
             form.render();

@@ -55,13 +55,48 @@ class SettingController extends Controller
     public function getSettings()
     {
         $settings = [];
+        $tipsMap = $this->getManifestTips();
+
         foreach (self::ALLOWED_KEYS as $key) {
             $code = 'app_onlinepay_'.$key;
             $item = ConfigItem::where('code', $code)->first();
             $settings[$key] = $item ? (string) $item->value : '';
         }
 
-        return response()->json(['code' => 0, 'data' => $settings]);
+        return response()->json([
+            'code' => 0,
+            'data' => $settings,
+            'tips' => $tipsMap,
+        ]);
+    }
+
+    /**
+     * 从 manifest.json 读取各配置项的 tips 提示
+     *
+     * @return array<string,string> 配置键名 → tips
+     */
+    private function getManifestTips(): array
+    {
+        $manifestPath = base_path('app/Apps/Onlinepay/manifest.json');
+        if (! file_exists($manifestPath)) {
+            return [];
+        }
+
+        $manifest = json_decode((string) file_get_contents($manifestPath), true);
+        if (! is_array($manifest)) {
+            return [];
+        }
+
+        $tips = [];
+        foreach ($manifest['config_groups'] ?? [] as $group) {
+            foreach ($group['items'] ?? [] as $item) {
+                if (isset($item['name'], $item['tips'])) {
+                    $tips[$item['name']] = $item['tips'];
+                }
+            }
+        }
+
+        return $tips;
     }
 
     public function update(Request $request)
