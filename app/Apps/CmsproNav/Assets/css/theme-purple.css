@@ -1,8 +1,0 @@
-/* CmsproNav 优雅紫风格：仅覆盖导航风格变量 */
-:root {
-    --nav-primary: #8e44ad;
-    --nav-header-grad-a: #8e44ad;
-    --nav-header-grad-b: #a569bd;
-    --nav-card-icon-bg: #f4ecf7;
-    --nav-hover-shadow: rgba(142, 68, 173, 0.18);
-}
