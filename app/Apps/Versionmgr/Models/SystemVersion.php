@@ -2,6 +2,7 @@
 
 namespace App\Apps\Versionmgr\Models;
 
+use App\Helpers\AppPathHelper;
 use App\Models\BaseModel;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -35,6 +36,14 @@ class SystemVersion extends BaseModel
     public function operator(): BelongsTo
     {
         return $this->belongsTo(\App\Models\AdminUser::class, 'operator_id');
+    }
+
+    /**
+     * 解析升级备份文件绝对路径（兼容相对路径与旧服务器绝对路径）
+     */
+    public function resolveBackupPath(): ?string
+    {
+        return AppPathHelper::storage($this->backup_path);
     }
 
     public static function getCurrentVersion(): ?self

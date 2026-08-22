@@ -67,13 +67,20 @@
                 修复仅覆盖/新增选中文件，不删除本地多余文件，不修改版本号。受保护路径（.env、config/、storage/、vendor/ 等）已自动跳过。
             </div>
             <table id="diff-table" lay-filter="diff-table"></table>
-            <div style="margin-top:12px;text-align:right;">
-                <button class="layui-btn" id="btnExecute">
-                    <i class="fa fa-wrench"></i> 执行修复
-                </button>
-                <button class="layui-btn layui-btn-normal" id="btnCleanup">
-                    <i class="fa fa-trash"></i> 清理临时文件
-                </button>
+            <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;">
+                <div>
+                    <button class="layui-btn layui-btn-primary" id="btnFullExecute">
+                        <i class="fa fa-refresh"></i> 全量修复
+                    </button>
+                </div>
+                <div>
+                    <button class="layui-btn" id="btnExecute">
+                        <i class="fa fa-wrench"></i> 修复选中
+                    </button>
+                    <button class="layui-btn layui-btn-normal" id="btnCleanup">
+                        <i class="fa fa-trash"></i> 清理临时文件
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -93,13 +100,13 @@
 <script type="text/html" id="diff-hash-tpl">
 @verbatim
     <span title="{{ d.local_hash }}">{{ d.local_hash ? d.local_hash.substring(0, 12) + '...' : '-' }}</span>
-@verbatim
+@endverbatim
 </script>
 
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
 <script>
-layui.use(['table', 'jquery', 'layer'], function(){
+layui.use(['table', 'jquery', 'layer', 'element'], function(){
     var table = layui.table,
         $ = layui.jquery,
         layer = layui.layer;
@@ -122,14 +129,12 @@ layui.use(['table', 'jquery', 'layer'], function(){
             var data = res.data;
             latestVersion = data.latest_version;
             $('#latestVersion').text(data.latest_version + (data.latest_build ? ' (Build ' + data.latest_build + ')' : ''));
+            $('#btnPrepare').attr('disabled', false);
 
             if (data.has_update) {
                 $('#latestBadge').show();
-                $('#btnPrepare').attr('disabled', false);
             } else {
                 $('#latestBadge').hide();
-                $('#btnPrepare').attr('disabled', true);
-                layer.msg('当前已是最新版本，无需修复', {icon: 1});
             }
 
             if (data.changelog) {
@@ -142,6 +147,80 @@ layui.use(['table', 'jquery', 'layer'], function(){
     }
 
     // 下载并对比
+    var pollTimer = null;
+    var progressLayerIdx = null;
+    var prepareDone = false;
+
+    // 进度状态映射
+    var stageMap = {
+        'downloading':       { pct: 15, text: '正在下载...', step: '📦 正在下载程序包' },
+        'extracting':        { pct: 45, text: '正在解压...', step: '📂 正在解压文件' },
+        'comparing':         { pct: 75, text: '正在对比...', step: '🔍 正在比对文件差异' },
+        'awaiting_selection':{ pct: 100,text: '对比完成',    step: '✅ 对比完成' },
+        'failed':            { pct: 0,  text: '失败',        step: '❌ 处理失败' }
+    };
+
+    function openProgressPanel() {
+        progressLayerIdx = layer.open({
+            type: 1,
+            title: '下载与对比进度',
+            shade: [0.5, '#000'],
+            shadeClose: 0,
+            closeBtn: 0,
+            area: ['480px', '200px'],
+            content: '' +
+                '<div style="padding:25px 25px 10px;">' +
+                '  <div id="repairStepName" style="font-size:15px;margin-bottom:14px;">准备开始...</div>' +
+                '  <div class="layui-progress" lay-filter="repairBar">' +
+                '    <div class="layui-progress-bar layui-bg-blue" lay-percent="0%"></div>' +
+                '  </div>' +
+                '  <div id="repairProgressTip" style="margin-top:12px;color:#999;font-size:13px;"></div>' +
+                '</div>',
+            success: function(layero) {
+                layui.element.render('progress');
+            }
+        });
+    }
+
+    function updateProgress(status, detail) {
+        var info = stageMap[status] || { pct: 0, text: status, step: status };
+        $('#repairStepName').text(info.step);
+        $('#repairProgressTip').text(info.text);
+
+        var $bar = $('.layui-progress[lay-filter="repairBar"] .layui-progress-bar');
+        $bar.attr('lay-percent', info.pct + '%');
+        $bar.css('width', info.pct + '%');
+        $bar.text(info.pct + '%');
+    }
+
+    function startPolling() {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(function() {
+            if (prepareDone) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+                return;
+            }
+            $.get('/admin/versionmgr/api/repair/status', function(res) {
+                if (res.code !== 0) return;
+                var data = res.data;
+                updateProgress(data.status, data);
+
+                if (data.status === 'failed') {
+                    clearInterval(pollTimer);
+                    pollTimer = null;
+                }
+            });
+        }, 1500);
+    }
+
+    function stopPolling() {
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+    }
+
     $('#btnPrepare').on('click', function() {
         if (!latestVersion) {
             layer.msg('未获取到最新版本号', {icon: 2});
@@ -151,54 +230,75 @@ layui.use(['table', 'jquery', 'layer'], function(){
         layer.confirm('确定下载完整程序包并与本地对比？此操作可能需要几分钟。', {icon: 3}, function(idx) {
             layer.close(idx);
 
-            var loadingIdx = layer.load(2, {shade: [0.5, '#000']});
+            prepareDone = false;
+            openProgressPanel();
+            startPolling();
 
             $.post('/admin/versionmgr/api/repair/prepare', {to_version: latestVersion}, function(res) {
-                layer.close(loadingIdx);
+                prepareDone = true;
+                stopPolling();
 
                 if (res.code !== 0) {
-                    layer.msg(res.message, {icon: 2});
+                    updateProgress('failed');
+                    setTimeout(function() {
+                        layer.close(progressLayerIdx);
+                        layer.msg(res.message, {icon: 2});
+                    }, 1200);
                     return;
                 }
 
+                updateProgress('awaiting_selection');
+
                 diffData = res.data.diff_files;
-                $('#diffCard').show();
-                $('#diffCountTip').text('共 ' + res.data.diff_count + ' 个差异文件');
+                setTimeout(function() {
+                    layer.close(progressLayerIdx);
+                    $('#diffCard').show();
+                    $('#diffCountTip').text('共 ' + res.data.diff_count + ' 个差异文件');
 
-                table.render({
-                    elem: '#diff-table',
-                    data: diffData,
-                    page: {layout: ['count', 'prev', 'page', 'next', 'limit'], groups: 5, limit: 50},
-                    cols: [[
-                        {type: 'checkbox'},
-                        {title: '文件路径', field: 'path', minWidth: 400},
-                        {title: '状态', field: 'status', align: 'center', width: 80, templet: '#diff-status-tpl'},
-                        {title: '本地大小', field: 'local_size', width: 100, templet: function(d) {
-                            if (!d.local_size) return '-';
-                            return formatSize(d.local_size);
-                        }},
-                        {title: '远程大小', field: 'remote_size', width: 100, templet: function(d) {
-                            return formatSize(d.remote_size);
-                        }},
-                        {title: '本地 Hash', field: 'local_hash', width: 140, templet: '#diff-hash-tpl'}
-                    ]],
-                    done: function(res) {
-                        // 默认全选
-                        var checkStatus = table.checkStatus(res.config.id);
-                        if (checkStatus.data.length === 0 && res.data.length > 0) {
-                            res.data.forEach(function(item, index) {
-                                $('.layui-table-fixed-l .layui-table-body tr[data-index="' + index + '"] .layui-form-checkbox').click();
-                            });
+                    table.render({
+                        elem: '#diff-table',
+                        data: diffData,
+                        page: {layout: ['count', 'prev', 'page', 'next', 'limit'], groups: 5, limit: 50},
+                        cols: [[
+                            {type: 'checkbox'},
+                            {title: '文件路径', field: 'path', minWidth: 400},
+                            {title: '状态', field: 'status', align: 'center', width: 80, templet: '#diff-status-tpl'},
+                            {title: '本地大小', field: 'local_size', width: 100, templet: function(d) {
+                                if (!d.local_size) return '-';
+                                return formatSize(d.local_size);
+                            }},
+                            {title: '远程大小', field: 'remote_size', width: 100, templet: function(d) {
+                                return formatSize(d.remote_size);
+                            }},
+                            {title: '本地 Hash', field: 'local_hash', width: 140, templet: '#diff-hash-tpl'}
+                        ]],
+                        done: function() {
+                            // 默认全选
+                            setTimeout(function() {
+                                $('#diff-table').next('.layui-table-view').find('.layui-table-fixed-l .layui-form-checkbox').each(function() {
+                                    if (!$(this).hasClass('layui-form-checked')) {
+                                        $(this).trigger('click');
+                                    }
+                                });
+                            }, 200);
                         }
-                    }
-                });
-
-                layer.msg('对比完成，共 ' + res.data.diff_count + ' 个差异文件', {icon: 1});
-            }).fail(function() {
-                layer.close(loadingIdx);
-                layer.msg('网络异常', {icon: 2});
+                    });
+                }, 800);
+            }).fail(function(xhr) {
+                prepareDone = true;
+                stopPolling();
+                setTimeout(function() {
+                    layer.close(progressLayerIdx);
+                    if (xhr.status === 401) { window.location.href = '/admin/login'; return; }
+                    layer.msg('网络异常', {icon: 2});
+                }, 800);
             });
         });
+    });
+
+    // 页面关闭时停止轮询
+    $(window).on('beforeunload', function() {
+        stopPolling();
     });
 
     // 重新检查
@@ -208,19 +308,14 @@ layui.use(['table', 'jquery', 'layer'], function(){
         checkLatest();
     });
 
-    // 执行修复
-    $('#btnExecute').on('click', function() {
-        var checkStatus = table.checkStatus('diff-table');
-        var selected = checkStatus.data;
-
-        if (selected.length === 0) {
-            layer.msg('请至少选择一个文件', {icon: 2});
+    // 执行修复（通用）
+    function doRepair(files) {
+        if (!files || files.length === 0) {
+            layer.msg('没有要修复的文件', {icon: 2});
             return;
         }
 
-        var files = selected.map(function(item) { return item.path; });
-
-        layer.confirm('确定执行修复？将覆盖选中的 ' + files.length + ' 个文件，覆盖前会自动备份。', {icon: 3}, function(idx) {
+        layer.confirm('确定执行修复？将覆盖 ' + files.length + ' 个文件，覆盖前会自动备份。', {icon: 3}, function(idx) {
             layer.close(idx);
 
             var loadingIdx = layer.load(2, {shade: [0.5, '#000']});
@@ -257,11 +352,36 @@ layui.use(['table', 'jquery', 'layer'], function(){
                 $('#diffCard').hide();
                 diffData = [];
                 checkLatest();
-            }).fail(function() {
+            }).fail(function(xhr) {
                 layer.close(loadingIdx);
+                if (xhr.status === 401) { window.location.href = '/admin/login'; return; }
                 layer.msg('网络异常', {icon: 2});
             });
         });
+    }
+
+    // 全量修复
+    $('#btnFullExecute').on('click', function() {
+        if (!diffData || diffData.length === 0) {
+            layer.msg('没有差异文件可修复', {icon: 2});
+            return;
+        }
+        var files = diffData.map(function(item) { return item.path; });
+        doRepair(files);
+    });
+
+    // 修复选中
+    $('#btnExecute').on('click', function() {
+        var checkStatus = table.checkStatus('diff-table');
+        var selected = checkStatus.data;
+
+        if (selected.length === 0) {
+            layer.msg('请至少选择一个文件', {icon: 2});
+            return;
+        }
+
+        var files = selected.map(function(item) { return item.path; });
+        doRepair(files);
     });
 
     // 清理临时文件

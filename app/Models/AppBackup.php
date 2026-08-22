@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Helpers\AppPathHelper;
 use App\Models\BaseModel;
 
 class AppBackup extends BaseModel
@@ -29,4 +30,12 @@ class AppBackup extends BaseModel
         'db_tables' => 'array',
         'file_size' => 'integer',
     ];
+
+    /**
+     * 解析备份文件绝对路径（兼容相对路径与旧服务器绝对路径）
+     */
+    public function resolveFilePath(): ?string
+    {
+        return AppPathHelper::storage($this->file_path);
+    }
 }

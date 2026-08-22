@@ -189,6 +189,9 @@ class RepairService
                 $zip->extractTo($extractDir);
                 $zip->close();
 
+                // 检测并剥离 ZIP 的公共顶层目录（如打包时带了 code/ 目录层）
+                $extractDir = $this->resolveExtractDir($extractDir);
+
                 $this->updateState(['extract_dir' => $extractDir]);
 
                 // 3. 对比文件
@@ -351,6 +354,48 @@ class RepairService
     }
 
     /**
+     * 检测并剥离 ZIP 包的公共顶层目录
+     *
+     * 如果解压后的根目录下仅有一个目录（且无根级文件），说明 ZIP 打包时带了顶层目录，
+     * 则返回该子目录的路径，使 scanDirectory 产生的相对路径直接映射到项目根。
+     */
+    protected function resolveExtractDir(string $extractDir): string
+    {
+        if (!is_dir($extractDir)) {
+            return $extractDir;
+        }
+
+        $items = scandir($extractDir);
+        $subDirs = [];
+        $hasFile = false;
+
+        foreach ($items as $item) {
+            if ($item === '.' || $item === '..') {
+                continue;
+            }
+            $fullPath = $extractDir . '/' . $item;
+            if (is_dir($fullPath)) {
+                $subDirs[] = $item;
+            } else {
+                $hasFile = true;
+            }
+        }
+
+        // 仅当没有根级文件且仅有一个子目录时，剥离顶层目录
+        if (!$hasFile && count($subDirs) === 1) {
+            $stripped = $extractDir . '/' . $subDirs[0];
+            Log::info('版本修复检测到 ZIP 顶层目录，已剥离', [
+                'top_dir' => $subDirs[0],
+                'original' => $extractDir,
+                'resolved' => $stripped,
+            ]);
+            return $stripped;
+        }
+
+        return $extractDir;
+    }
+
+    /**
      * 执行修复（接收用户选中的文件列表）
      */
     public function execute(array $selectedFiles): array
@@ -432,10 +477,15 @@ class RepairService
                         $destDir = dirname($targetPath);
                         $baseReal = realpath(base_path());
 
+                        // 路径逃逸检查辅助函数
+                        $isWithinBase = function ($realPath) use ($baseReal) {
+                            return $realPath !== false && ($realPath === $baseReal || str_starts_with($realPath, $baseReal . DIRECTORY_SEPARATOR));
+                        };
+
                         if (File::exists($targetPath)) {
                             // 已存在场景：直接校验目标文件的真实路径
                             $realTarget = realpath($targetPath);
-                            if ($realTarget === false || !str_starts_with($realTarget, $baseReal . DIRECTORY_SEPARATOR)) {
+                            if (!$isWithinBase($realTarget)) {
                                 $failedFiles[] = ['path' => $relativePath, 'error' => '目标路径逃逸'];
                                 continue;
                             }
@@ -449,12 +499,12 @@ class RepairService
                                     $ancestorDir = dirname($ancestorDir);
                                 }
                                 $realAncestor = realpath($ancestorDir);
-                                if ($realAncestor === false || !str_starts_with($realAncestor, $baseReal . DIRECTORY_SEPARATOR)) {
+                                if (!$isWithinBase($realAncestor)) {
                                     $failedFiles[] = ['path' => $relativePath, 'error' => '目标路径逃逸'];
                                     continue;
                                 }
                             } else {
-                                if (!str_starts_with($realTargetDir, $baseReal . DIRECTORY_SEPARATOR)) {
+                                if (!$isWithinBase($realTargetDir)) {
                                     $failedFiles[] = ['path' => $relativePath, 'error' => '目标路径逃逸'];
                                     continue;
                                 }

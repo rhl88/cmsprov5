@@ -3,6 +3,7 @@
 namespace App\Apps\Versionmgr\Services;
 
 use App\Apps\Versionmgr\Models\UpgradePackage;
+use App\Helpers\AppPathHelper;
 use App\Http\Responses\ApiResponse;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
@@ -50,13 +51,14 @@ class PackageService
                 ->first();
 
             if ($existing) {
-                if (File::exists($existing->package_path)) {
-                    File::delete($existing->package_path);
+                $existingPackagePath = $existing->resolvePackagePath();
+                if ($existingPackagePath && File::exists($existingPackagePath)) {
+                    File::delete($existingPackagePath);
                 }
                 $existing->update([
                     'build' => $upgradeJson['build'],
                     'changelog' => $upgradeJson['changelog'] ?? null,
-                    'package_path' => $zipPath,
+                    'package_path' => AppPathHelper::toStorageRelative($zipPath),
                     'package_size' => File::size($zipPath),
                     'checksum' => $checksum,
                     'source' => 'local',
@@ -72,7 +74,7 @@ class PackageService
                 'to_version' => $upgradeJson['to_version'],
                 'build' => $upgradeJson['build'],
                 'changelog' => $upgradeJson['changelog'] ?? null,
-                'package_path' => $zipPath,
+                'package_path' => AppPathHelper::toStorageRelative($zipPath),
                 'package_size' => File::size($zipPath),
                 'checksum' => $checksum,
                 'source' => 'local',
@@ -93,6 +95,11 @@ class PackageService
     {
         if (!File::isDirectory($this->packagePath)) {
             File::makeDirectory($this->packagePath, 0755, true);
+        }
+
+        // 相对路径：基于版本服务地址（apps.market.api_url）拼接完整 URL
+        if (!preg_match('#^https?://#i', $downloadUrl)) {
+            $downloadUrl = rtrim(config('apps.market.api_url'), '/') . '/' . ltrim($downloadUrl, '/');
         }
 
         $fileName = "cmspro-{$fromVersion}-to-{$toVersion}.zip";
@@ -123,7 +130,7 @@ class PackageService
                 'to_version' => $upgradeJson['to_version'],
                 'build' => $upgradeJson['build'],
                 'changelog' => $upgradeJson['changelog'] ?? null,
-                'package_path' => $zipPath,
+                'package_path' => AppPathHelper::toStorageRelative($zipPath),
                 'package_size' => File::size($zipPath),
                 'checksum' => $checksum,
                 'source' => 'remote',
@@ -273,8 +280,9 @@ class PackageService
             return ApiResponse::error(60013, '当前有升级任务正在执行，无法删除升级包');
         }
 
-        if (File::exists($package->package_path)) {
-            File::delete($package->package_path);
+        $packagePath = $package->resolvePackagePath();
+        if ($packagePath && File::exists($packagePath)) {
+            File::delete($packagePath);
         }
 
         $package->delete();
@@ -301,7 +309,20 @@ class PackageService
         $perPage = $params['per_page'] ?? 15;
         $paginator = $query->paginate($perPage);
 
-        return ApiResponse::paginate($paginator);
+        $result = ApiResponse::paginate($paginator);
+
+        // 更新日志统一从版本服务器动态拉取，覆盖本地压缩包内可能乱码的内容。
+        // 服务器无对应版本记录时置空，由前端显示占位符。
+        $items = $result['data']['items'] ?? [];
+        if (!empty($items)) {
+            $versions = collect($items)->pluck('to_version')->filter()->unique()->values()->all();
+            $changelogMap = app(VersionCheckService::class)->fetchChangelogMap($versions);
+            foreach ($items as $item) {
+                $item->changelog = $changelogMap[$item->to_version] ?? '';
+            }
+        }
+
+        return $result;
     }
 
     protected function calculateChecksum(string $filePath): string

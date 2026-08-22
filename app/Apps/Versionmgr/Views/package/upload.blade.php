@@ -76,8 +76,8 @@
 <body>
 <div class="upload-container">
    
+    <input type="file" name="package" id="packageFile" accept=".zip" style="display:none;">
     <div class="upload-dropzone" id="dropzone">
-        <input type="file" name="package" id="packageFile" accept=".zip" style="display:none;">
         <div class="upload-icon"><i class="fa fa-file-archive-o"></i></div>
         <div class="upload-text">点击选择或将 ZIP 文件拖拽到此处</div>
         <div class="upload-hint">仅支持 .zip 格式，最大 100MB</div>

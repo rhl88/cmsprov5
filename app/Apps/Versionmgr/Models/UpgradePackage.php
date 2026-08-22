@@ -2,6 +2,7 @@
 
 namespace App\Apps\Versionmgr\Models;
 
+use App\Helpers\AppPathHelper;
 use App\Models\BaseModel;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -34,6 +35,14 @@ class UpgradePackage extends BaseModel
     public function operator(): BelongsTo
     {
         return $this->belongsTo(\App\Models\AdminUser::class, 'operator_id');
+    }
+
+    /**
+     * 解析升级包文件绝对路径（兼容相对路径与旧服务器绝对路径）
+     */
+    public function resolvePackagePath(): ?string
+    {
+        return AppPathHelper::storage($this->package_path);
     }
 
     public function scopeAvailable($query)

@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Enums\AppOperation;
 use App\Enums\AppStatus;
 use App\Enums\Status;
+use App\Helpers\AppPathHelper;
 use App\Http\Responses\ApiResponse;
 use App\Models\AdminMenu;
 use App\Models\AdminPermission;
@@ -35,14 +36,15 @@ class AppInstallerService
         $this->marketService = $marketService;
     }
 
+    /**
+     * 解析应用目录绝对路径
+     *
+     * 相对路径基于项目根拼接；存量绝对路径当前环境存在则直接使用，
+     * 不存在（换服务器残留旧路径）自动回退到项目内标准应用目录。
+     */
     protected function resolveAppPath(AppModel $app): string
     {
-        $path = $app->path;
-        if (! str_starts_with($path, '/') && ! str_starts_with($path, '\\') && ! preg_match('/^[A-Za-z]:/', $path)) {
-            return base_path($path);
-        }
-
-        return $path;
+        return AppPathHelper::appDir($app->path, 'app/Apps/' . app_id_to_class_name($app->app_id));
     }
 
     public function export(string $appId)
@@ -50,10 +52,10 @@ class AppInstallerService
         $app = AppModel::where('app_id', $appId)->first();
         $isInstalled = (bool) $app;
 
-        // 已安装应用：从数据库记录获取路径和版本
+        // 已安装应用：从数据库记录获取路径，版本号从 manifest.json 读取（数据库可能不是最新）
         if ($isInstalled) {
             $appPath = $this->resolveAppPath($app);
-            $version = $app->version;
+            $version = $this->readManifestVersion($appPath);
         } else {
             // 未安装应用：扫描 app/Apps/ 目录，通过 manifest.id 匹配
             $appPath = null;
@@ -109,6 +111,9 @@ class AppInstallerService
 
         $appPathReal = realpath($appPath);
 
+        // 已添加的目录条目缓存，避免重复 addEmptyDir
+        $addedDirs = [];
+
         // 读取导出排除配置（.exportignore），一行一个路径前缀模式，# 开头为注释
         $excludePatterns = [];
         $exportIgnorePath = $appPathReal . '/.exportignore';
@@ -148,6 +153,16 @@ class AppInstallerService
                 }
             }
 
+            // 添加目录条目，确保 Linux 上 extractTo 能正确创建中间目录
+            $dirPath = dirname($relativePath);
+            while ($dirPath !== '.' && $dirPath !== '') {
+                if (!isset($addedDirs[$dirPath])) {
+                    $zip->addEmptyDir($dirPath);
+                    $addedDirs[$dirPath] = true;
+                }
+                $dirPath = dirname($dirPath);
+            }
+
             $zip->addFile($filePath, $relativePath);
         }
 
@@ -165,6 +180,20 @@ class AppInstallerService
         }
 
         return $zipFilePath;
+    }
+
+    /**
+     * 从应用目录的 manifest.json 读取版本号
+     */
+    protected function readManifestVersion(string $appPath): string
+    {
+        $manifestPath = $appPath . '/manifest.json';
+        if (! file_exists($manifestPath)) {
+            return 'unknown';
+        }
+        $manifest = json_decode(file_get_contents($manifestPath), true);
+
+        return $manifest['version'] ?? 'unknown';
     }
 
     public function uploadAndInstall(UploadedFile $file, ?string $targetAppId = null): array
@@ -622,8 +651,9 @@ class AppInstallerService
                 'description' => $manifest['description'] ?? null,
                 'version' => $manifest['version'],
                 'author' => $manifest['author'] ?? null,
+                'forum_url' => $manifest['forum_url'] ?? null,
                 'icon' => $this->resolveAppIcon($appId, $manifest['icon'] ?? null),
-                'path' => $appPath,
+                'path' => AppPathHelper::toAppDirRelative($appPath),
                 'status' => AppStatus::INSTALLED,
                 'is_system' => false,
                 'manifest' => $manifest,
@@ -739,8 +769,9 @@ class AppInstallerService
                 'description' => $manifest['description'] ?? null,
                 'version' => $manifest['version'],
                 'author' => $manifest['author'] ?? null,
+                'forum_url' => $manifest['forum_url'] ?? null,
                 'icon' => $this->resolveAppIcon($appId, $manifest['icon'] ?? null),
-                'path' => $appPath,
+                'path' => AppPathHelper::toAppDirRelative($appPath),
                 'status' => AppStatus::INSTALLED,
                 'is_system' => false,
                 'manifest' => $manifest,
@@ -921,6 +952,41 @@ class AppInstallerService
         return ApiResponse::success(null, '应用删除成功');
     }
 
+    /**
+     * 升级前备份菜单和角色关联数据。
+     *
+     * 备份位置：storage/app/backups/menu_upgrade_<timestamp>_<appId>/
+     * 备份内容：admin_menus.json、admin_role_menus.json（仅当前应用）
+     *
+     * 失败时仅记录 warning，不阻断升级流程。
+     */
+    protected function backupMenusBeforeUpgrade(string $appId): void
+    {
+        try {
+            $backupDir = storage_path('app/backups/menu_upgrade_' . date('Ymd_His') . '_' . str_replace('.', '_', $appId));
+            if (!File::isDirectory($backupDir)) {
+                File::makeDirectory($backupDir, 0755, true);
+            }
+
+            $menus = AdminMenu::where('app_id', $appId)->get();
+            file_put_contents(
+                $backupDir . '/admin_menus.json',
+                $menus->toJson(JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
+            );
+
+            $menuIds = $menus->pluck('id')->all();
+            $roleMenus = DB::table('admin_role_menus')->whereIn('menu_id', $menuIds)->get();
+            file_put_contents(
+                $backupDir . '/admin_role_menus.json',
+                $roleMenus->toJson(JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
+            );
+
+            \Log::info("菜单备份已保存到 {$backupDir}", ['app_id' => $appId, 'menu_count' => $menus->count()]);
+        } catch (\Throwable $e) {
+            \Log::warning("菜单备份失败：{$e->getMessage()}", ['app_id' => $appId]);
+        }
+    }
+
     protected function executeUpgrade(AppModel $app, string $zipPath, array $newManifest): array
     {
         $appId = $app->app_id;
@@ -962,6 +1028,9 @@ class AppInstallerService
             return ApiResponse::error(50010, '升级失败：'.$e->getMessage());
         }
 
+        // 升级前备份菜单数据，作为兜底回滚方案
+        $this->backupMenusBeforeUpgrade($appId);
+
         try {
             DB::beginTransaction();
 
@@ -969,7 +1038,7 @@ class AppInstallerService
                 $this->runInstallScript($appPath, $newManifest, 'upgrade', $oldVersion, $newVersion);
             }
 
-            $this->updateMenus($app, $newManifest);
+            $menuChanges = $this->updateMenus($app, $newManifest);
             $this->updatePermissions($app, $newManifest);
             $this->registerConfigGroups($newManifest, $app);
 
@@ -978,9 +1047,15 @@ class AppInstallerService
                 'description' => $newManifest['description'] ?? null,
                 'version' => $newVersion,
                 'author' => $newManifest['author'] ?? null,
+                'forum_url' => $newManifest['forum_url'] ?? null,
                 'icon' => $this->resolveAppIcon($appId, $newManifest['icon'] ?? null, $app->icon),
                 'manifest' => $newManifest,
             ]);
+
+            // 统计角色关联保留数
+            $roleAssociationsPreserved = AdminRoleMenu::whereIn('menu_id', function ($query) use ($appId) {
+                $query->select('id')->from('admin_menus')->where('app_id', $appId);
+            })->count();
 
             AppOperationLog::create([
                 'app_id' => $appId,
@@ -989,6 +1064,10 @@ class AppInstallerService
                 'version_to' => $newVersion,
                 'operator_id' => $operatorId,
                 'result' => 1,
+                'detail' => [
+                    'menu_changes' => $menuChanges,
+                    'role_associations_preserved' => $roleAssociationsPreserved,
+                ],
             ]);
 
             DB::commit();
@@ -1009,6 +1088,10 @@ class AppInstallerService
         }
 
         $this->hookManager->doAction('app.upgraded', $appId, $oldVersion, $newVersion);
+
+        // 升级后刷新新版本的更新检查缓存，确保「有更新」徽标/在线升级按钮状态正确
+        // （单步升级后若仍存在更高版本，has_update 应保持为 true，直至升级到最新版）
+        $this->marketService->checkAppUpdate($appId, $newVersion);
 
         if ($isSameVersion) {
             return ApiResponse::success(null, "应用已覆盖安装（v{$newVersion}）");
@@ -1158,45 +1241,435 @@ class AppInstallerService
         }
     }
 
+    /**
+     * 将 path 转换为 slug 化的 code。
+     *
+     * 规则：
+     * 1. 去掉 query string（? 之后的部分）
+     * 2. 去掉首尾斜杠
+     * 3. 小写化
+     * 4. 非 [a-z0-9] 字符替换为下划线
+     * 5. 去除连续下划线
+     * 6. 去除首尾下划线
+     *
+     * 特殊场景：
+     * - null 或空字符串 → 'root'
+     * - '/' → 'home'
+     */
+    protected function slugifyPath(?string $path): string
+    {
+        if ($path === null || $path === '') {
+            return 'root';
+        }
+        if ($path === '/') {
+            return 'home';
+        }
+        // 去掉 query string
+        $path = preg_replace('/\?.*$/', '', $path);
+        $slug = strtolower(trim($path, '/'));
+        $slug = preg_replace('/[^a-z0-9]+/', '_', $slug);
+        $slug = trim($slug, '_');
+        if ($slug === '') {
+            return 'root';
+        }
+        // 数据库字段 VARCHAR(100)，截断到 100 字符防止写入失败
+        return substr($slug, 0, 100);
+    }
+
+    /**
+     * 解析菜单项的 code：优先 manifest.code，否则按 path slug 化。
+     *
+     * 校验规则：
+     * - 正则 ^[a-z][a-z0-9_]*$
+     * - 长度 ≤ 80
+     *
+     * path 为空时（顶级分组菜单），按 app_id + terminalType slug 化生成。
+     * 非法 code 记录 warning 日志并回退到 path slug 化。
+     */
+    protected function resolveMenuCode(array $menuData, string $appId, string $terminalType): string
+    {
+        $manifestCode = $menuData['code'] ?? '';
+        $path = $menuData['path'] ?? '';
+
+        if (!empty($manifestCode)) {
+            // 校验 manifest.code 合法性
+            if (preg_match('/^[a-z][a-z0-9_]{0,79}$/', $manifestCode)) {
+                return $manifestCode;
+            }
+            \Log::warning(
+                sprintf(
+                    '应用 %s 菜单 code "%s" 不符合规范（仅小写字母数字下划线，长度≤80），回退到 path slug 化',
+                    $appId,
+                    $manifestCode
+                ),
+                ['path' => $path]
+            );
+        }
+
+        $slug = $this->slugifyPath($path);
+
+        // path 为空时（顶级分组菜单），按 app_id + terminalType slug 化生成
+        if ($slug === 'root') {
+            $fallback = $appId . '_' . $terminalType;
+            $fallback = strtolower(preg_replace('/[^a-zA-Z0-9]+/', '_', $fallback));
+            $fallback = trim($fallback, '_');
+            return $fallback ?: 'root';
+        }
+
+        return $slug;
+    }
+
+    /**
+     * 按 code 优先、path 兜底的策略查找或创建菜单。
+     *
+     * 匹配优先级：
+     * 1. (app_id, code, terminal_type) 命中 → 更新属性，保留 ID 和角色关联
+     * 2. (app_id, path, terminal_type) 兜底命中 → 更新属性 + 回写 code，保留 ID 和角色关联
+     * 3. 都未命中 → 新建菜单
+     *
+     * @return array{0: AdminMenu, 1: string} 返回 [菜单对象, 动作] 动作为 created/updated/unchanged
+     */
+    protected function upsertMenuByCode(
+        array $data,
+        ?int $parentId,
+        string $appId,
+        string $terminalType,
+        Status $defaultStatus
+    ): array {
+        $code = $this->resolveMenuCode($data, $appId, $terminalType);
+        $path = $data['path'] ?? '';
+        $parentId = $parentId ?? 0;
+
+        // 判断 manifest 是否显式声明了 code
+        // 无 code 时由 slugifyPath 兜底生成，需加 parent_id 条件防止不同层级碰撞（兼容旧版应用）
+        $hasManifestCode = !empty($data['code']);
+
+        // 第一优先级：按 (app_id, code, terminal_type) 查找
+        // 兜底 code 时加 parent_id，与旧版 (app_id, path, parent_id, terminal_type) 行为一致
+        $query = AdminMenu::where('app_id', $appId)
+            ->where('code', $code)
+            ->where('terminal_type', $terminalType);
+        if (!$hasManifestCode) {
+            $query->where('parent_id', $parentId);
+        }
+        $menu = $query->first();
+
+        // 第二优先级（兜底）：按 (app_id, path, terminal_type) 查找
+        // 同样，无显式 code 时加 parent_id 防碰撞
+        if (!$menu && $path !== '') {
+            $query = AdminMenu::where('app_id', $appId)
+                ->where('path', $path)
+                ->where('terminal_type', $terminalType);
+            if (!$hasManifestCode) {
+                $query->where('parent_id', $parentId);
+            }
+            $menu = $query->first();
+        }
+
+        // manifest 声明的属性：升级时会更新这些字段
+        $manifestAttributes = [
+            'name' => $data['title'],
+            'icon' => $data['icon'] ?? '',
+            'path' => $path,
+            'app_id' => $appId,
+            'code' => $code,
+        ];
+
+        if (!$menu) {
+            // 新建菜单：使用 manifest 中的 parent_id 和 sort
+            $menu = AdminMenu::create(array_merge($manifestAttributes, [
+                'parent_id' => $parentId,
+                'sort' => $data['order'] ?? 0,
+                'type' => isset($data['children']) ? 1 : 2,
+                'visible' => 1,
+                'status' => $defaultStatus,
+                'terminal_type' => $terminalType,
+            ]));
+            return [$menu, 'created'];
+        }
+
+        // 更新现有菜单：保留 parent_id、sort、visible、status、type、terminal_type
+        // 这些字段可能已被用户手动调整（如移动到其他分类、调整顺序、隐藏、禁用），
+        // 升级时不应覆盖。只更新 manifest 声明的属性（name/icon/path/code）。
+        $changed = false;
+        foreach (['name', 'icon', 'path', 'code'] as $field) {
+            if ($menu->{$field} !== $manifestAttributes[$field]) {
+                $changed = true;
+                break;
+            }
+        }
+
+        if ($changed) {
+            $menu->update($manifestAttributes);
+            return [$menu, 'updated'];
+        }
+
+        return [$menu, 'unchanged'];
+    }
+
+    /**
+     * 删除数据库中 (app_id, terminal_type) 下不在 code 集合中的菜单。
+     * 同步清理 admin_role_menus 关联和子菜单。
+     *
+     * @param string $appId 应用 ID
+     * @param string $terminalType 终端类型（admin/user/home）
+     * @param array<int,string> $validCodes 新 manifest 中所有合法 code
+     * @return array<int,array{code:string,path:string}> 已删除的菜单列表
+     */
+    protected function pruneMenusByCode(string $appId, string $terminalType, array $validCodes): array
+    {
+        $deleted = [];
+
+        AdminMenu::where('app_id', $appId)
+            ->where('terminal_type', $terminalType)
+            ->whereNotIn('code', $validCodes)
+            ->each(function ($menu) use (&$deleted) {
+                // 处理子菜单：区分 manifest 管理的和用户手动添加的
+                // code 为 null 的子菜单是用户手动添加的，不应删除，改为提升为顶级菜单
+                AdminMenu::where('parent_id', $menu->id)
+                    ->whereNull('code')
+                    ->update(['parent_id' => 0]);
+
+                // code 不为 null 的子菜单属于 manifest 管理，一并清理
+                AdminMenu::where('parent_id', $menu->id)
+                    ->whereNotNull('code')
+                    ->each(function ($child) {
+                        AdminRoleMenu::where('menu_id', $child->id)->delete();
+                        $child->delete();
+                    });
+
+                // 清理角色关联
+                AdminRoleMenu::where('menu_id', $menu->id)->delete();
+
+                $deleted[] = [
+                    'code' => $menu->code,
+                    'path' => $menu->path,
+                ];
+
+                $menu->delete();
+            });
+
+        return $deleted;
+    }
+
+    /**
+     * 递归同步子菜单。
+     *
+     * 按 code 优先、path 兜底匹配现有子菜单，新增/更新/删除。
+     *
+     * @return array{added: array, updated: array, validCodes: array<int,string>}
+     */
+    protected function syncChildren(
+        array $children,
+        int $parentId,
+        string $appId,
+        string $terminalType,
+        Status $defaultStatus
+    ): array {
+        $added = [];
+        $updated = [];
+        $validCodes = [];
+
+        foreach ($children as $childData) {
+            [$child, $action] = $this->upsertMenuByCode(
+                $childData, $parentId, $appId, $terminalType, $defaultStatus
+            );
+            $validCodes[] = $child->code;
+
+            if ($action === 'created') {
+                $added[] = ['code' => $child->code, 'path' => $child->path];
+            } elseif ($action === 'updated') {
+                $updated[] = ['code' => $child->code, 'path' => $child->path];
+            }
+
+            // 递归处理三级及更深菜单
+            if (isset($childData['children'])) {
+                $grandchildChanges = $this->syncChildren(
+                    $childData['children'], $child->id, $appId, $terminalType, $defaultStatus
+                );
+                $added = array_merge($added, $grandchildChanges['added']);
+                $updated = array_merge($updated, $grandchildChanges['updated']);
+                $validCodes = array_merge($validCodes, $grandchildChanges['validCodes']);
+            }
+        }
+
+        // 注意：不在 syncChildren 内调用 pruneMenusByCode，
+        // 避免越界清理。pruneMenusByCode 由顶层 syncMenusByTerminal 统一调用。
+
+        return [
+            'added' => $added,
+            'updated' => $updated,
+            'validCodes' => $validCodes,
+        ];
+    }
+
+    /**
+     * 处理 parent 挂载模式。
+     *
+     * 支持两种 manifest 写法：
+     *
+     * 1. 带目录菜单声明（有 title）：
+     *    先在系统父菜单下创建/更新一个目录菜单，再把 children 挂到目录菜单下。
+     *    {
+     *      "title": "版本管理", "icon": "...", "path": "",
+     *      "parent": 1, "children": [{...}, {...}]
+     *    }
+     *
+     * 2. 纯挂载声明（无 title）：
+     *    children 直接挂到 parent 指定的系统父菜单下。
+     *    {
+     *      "parent": 15, "children": [{...}, {...}]
+     *    }
+     *
+     * @return array{added: array, updated: array, deleted: array}
+     */
+    protected function syncParentedMenus(
+        string $appId,
+        array $menuItems,
+        string $terminalType,
+        Status $defaultStatus
+    ): array {
+        $added = [];
+        $updated = [];
+        $validCodes = [];
+
+        foreach ($menuItems as $menuData) {
+            $systemParentId = $this->resolveParentMenu($menuData, $appId);
+
+            if (!$systemParentId) {
+                \Log::warning(
+                    sprintf('应用 %s 菜单 parent 解析失败，跳过', $appId),
+                    ['parent' => $menuData['parent'] ?? null]
+                );
+                continue;
+            }
+
+            // 判断是否有目录菜单声明（有 title 表示需要创建目录菜单作为中间层）
+            $hasDirectoryMenu = !empty($menuData['title']);
+
+            if ($hasDirectoryMenu) {
+                // 创建/更新目录菜单，其 parent_id 为系统父菜单
+                [$directoryMenu, $dirAction] = $this->upsertMenuByCode(
+                    $menuData,
+                    $systemParentId,
+                    $appId,
+                    $terminalType,
+                    $defaultStatus
+                );
+
+                if ($dirAction === 'created') {
+                    $added[] = $directoryMenu->name;
+                } elseif ($dirAction === 'updated') {
+                    $updated[] = $directoryMenu->name;
+                }
+                $validCodes[] = $directoryMenu->code;
+
+                // children 挂到目录菜单下
+                $childrenParentId = $directoryMenu->id;
+            } else {
+                // 无目录菜单声明，children 直接挂到系统父菜单下
+                $childrenParentId = $systemParentId;
+            }
+
+            $children = $menuData['children'] ?? [];
+            $childChanges = $this->syncChildren(
+                $children, $childrenParentId, $appId, $terminalType, $defaultStatus
+            );
+
+            $added = array_merge($added, $childChanges['added']);
+            $updated = array_merge($updated, $childChanges['updated']);
+            $validCodes = array_merge($validCodes, $childChanges['validCodes']);
+        }
+
+        // 清理 manifest 中不存在的菜单（仅本应用的菜单，不影响父菜单）
+        $deleted = $this->pruneMenusByCode($appId, $terminalType, $validCodes);
+
+        return [
+            'added' => $added,
+            'updated' => $updated,
+            'deleted' => $deleted,
+        ];
+    }
+
+    /**
+     * 同步指定终端的菜单。
+     *
+     * 处理两种模式：
+     * 1. parent 挂载模式：manifest[0] 含 parent 字段 → 调用 syncParentedMenus
+     * 2. 独立顶级模式：调用 upsertMenuByCode 处理每个顶级菜单 + syncChildren 处理子菜单
+     *
+     * 最后调用 pruneMenusByCode 清理 manifest 中不存在的菜单。
+     *
+     * @return array{added: array, updated: array, deleted: array}
+     */
+    protected function syncMenusByTerminal(
+        string $appId,
+        array $menuItems,
+        string $terminalType,
+        Status $defaultStatus
+    ): array {
+        // parent 挂载模式
+        if (!empty($menuItems) && isset($menuItems[0]['parent'])) {
+            return $this->syncParentedMenus($appId, $menuItems, $terminalType, $defaultStatus);
+        }
+
+        $added = [];
+        $updated = [];
+        $validCodes = [];
+
+        foreach ($menuItems as $menuData) {
+            [$menu, $action] = $this->upsertMenuByCode(
+                $menuData, null, $appId, $terminalType, $defaultStatus
+            );
+            $validCodes[] = $menu->code;
+
+            if ($action === 'created') {
+                $added[] = ['code' => $menu->code, 'path' => $menu->path];
+            } elseif ($action === 'updated') {
+                $updated[] = ['code' => $menu->code, 'path' => $menu->path];
+            }
+
+            // 递归处理 children
+            if (isset($menuData['children'])) {
+                $childChanges = $this->syncChildren(
+                    $menuData['children'], $menu->id, $appId, $terminalType, $defaultStatus
+                );
+                $added = array_merge($added, $childChanges['added']);
+                $updated = array_merge($updated, $childChanges['updated']);
+                $validCodes = array_merge($validCodes, $childChanges['validCodes']);
+            }
+        }
+
+        // 清理 manifest 中不存在的菜单
+        $deleted = $this->pruneMenusByCode($appId, $terminalType, $validCodes);
+
+        return [
+            'added' => $added,
+            'updated' => $updated,
+            'deleted' => $deleted,
+        ];
+    }
+
+    /**
+     * 首次安装时注册菜单。
+     *
+     * 复用 upsertMenuByCode 逻辑（首次安装时数据库无旧菜单，全部走新建路径）。
+     * 同步注册 admin / user / home 三种终端的菜单。
+     */
     protected function registerMenus(array $manifest): void
     {
         $appId = $manifest['id'];
-        $menus = $manifest['menus'] ?? [];
+        $defaultStatus = Status::ENABLED;
 
-        foreach ($menus as $menuData) {
-            $parentId = $this->resolveParentMenu($menuData, $appId);
-
-            if ($parentId && isset($menuData['children'])) {
-                // 先创建父级目录菜单（去掉 children 字段，避免 createMenuRecord 重复处理）
-                $dirData = array_diff_key($menuData, ['children' => true]);
-                $directoryMenu = $this->createMenuRecord($dirData, $parentId, $appId, 'admin');
-                // 子菜单挂在父级目录下
-                foreach ($menuData['children'] as $child) {
-                    $this->createMenuRecord($child, $directoryMenu->id, $appId, 'admin');
-                }
-            } else {
-                $this->createMenuRecord($menuData, $parentId, $appId, 'admin');
-            }
-        }
-
-        $userMenus = $manifest['user_menus'] ?? [];
-        foreach ($userMenus as $menuData) {
-            $parentId = $this->resolveParentMenu($menuData, $appId);
-
-            if ($parentId && isset($menuData['children'])) {
-                foreach ($menuData['children'] as $child) {
-                    $this->createMenuRecord($child, $parentId, $appId, 'user');
-                }
-            } else {
-                $this->createMenuRecord($menuData, $parentId, $appId, 'user');
-            }
-        }
-
-        // 前端导航菜单
-        $homeMenus = $manifest['home_menus'] ?? [];
-        foreach ($homeMenus as $menuData) {
-            $this->createMenuRecord($menuData, null, $appId, 'home');
-        }
+        $this->syncMenusByTerminal(
+            $appId, $manifest['menus'] ?? [], 'admin', $defaultStatus
+        );
+        $this->syncMenusByTerminal(
+            $appId, $manifest['user_menus'] ?? [], 'user', $defaultStatus
+        );
+        $this->syncMenusByTerminal(
+            $appId, $manifest['home_menus'] ?? [], 'home', $defaultStatus
+        );
     }
 
     protected function resolveParentMenu(array $menuData, string $appId): ?int
@@ -1223,127 +1696,6 @@ class AppInstallerService
         $menu = AdminMenu::where('name', $parent)->first();
 
         return $menu?->id;
-    }
-
-    protected function createMenuRecord(array $data, ?int $parentId, string $appId, string $terminalType = 'admin'): AdminMenu
-    {
-        $path = $data['path'] ?? '';
-        $existingMenu = AdminMenu::where('app_id', $appId)
-            ->where('path', $path)
-            ->where('parent_id', $parentId ?? 0)
-            ->where('terminal_type', $terminalType)
-            ->first();
-
-        if ($existingMenu) {
-            $menu = $existingMenu;
-            $menu->update([
-                'name' => $data['title'],
-                'icon' => $data['icon'] ?? $menu->icon,
-                'sort' => $data['order'] ?? $menu->sort,
-            ]);
-        } else {
-            $menu = AdminMenu::create([
-                'parent_id' => $parentId ?? 0,
-                'name' => $data['title'],
-                'icon' => $data['icon'] ?? '',
-                'path' => $path,
-                'type' => isset($data['children']) ? 1 : 2,
-                'visible' => 1,
-                'sort' => $data['order'] ?? 0,
-                'status' => Status::ENABLED,
-                'terminal_type' => $terminalType,
-                'app_id' => $appId,
-            ]);
-        }
-
-        if (isset($data['children'])) {
-            foreach ($data['children'] as $child) {
-                $this->createMenuRecord($child, $menu->id, $appId, $terminalType);
-            }
-        }
-
-        return $menu;
-    }
-
-    protected function registerMenusForUpgrade(array $manifest, Status $defaultStatus): void
-    {
-        $appId = $manifest['id'];
-        $menus = $manifest['menus'] ?? [];
-
-        foreach ($menus as $menuData) {
-            $parentId = $this->resolveParentMenu($menuData, $appId);
-
-            if ($parentId && isset($menuData['children'])) {
-                $dirData = array_diff_key($menuData, ['children' => true]);
-                $directoryMenu = $this->createMenuRecordForUpgrade($dirData, $parentId, $appId, 'admin', $defaultStatus);
-                foreach ($menuData['children'] as $child) {
-                    $this->createMenuRecordForUpgrade($child, $directoryMenu->id, $appId, 'admin', $defaultStatus);
-                }
-            } else {
-                $this->createMenuRecordForUpgrade($menuData, $parentId, $appId, 'admin', $defaultStatus);
-            }
-        }
-
-        $userMenus = $manifest['user_menus'] ?? [];
-        foreach ($userMenus as $menuData) {
-            $parentId = $this->resolveParentMenu($menuData, $appId);
-
-            if ($parentId && isset($menuData['children'])) {
-                $dirData = array_diff_key($menuData, ['children' => true]);
-                $directoryMenu = $this->createMenuRecordForUpgrade($dirData, $parentId, $appId, 'user', $defaultStatus);
-                foreach ($menuData['children'] as $child) {
-                    $this->createMenuRecordForUpgrade($child, $directoryMenu->id, $appId, 'user', $defaultStatus);
-                }
-            } else {
-                $this->createMenuRecordForUpgrade($menuData, $parentId, $appId, 'user', $defaultStatus);
-            }
-        }
-
-        // 前端导航菜单
-        $homeMenus = $manifest['home_menus'] ?? [];
-        foreach ($homeMenus as $menuData) {
-            $this->createMenuRecordForUpgrade($menuData, null, $appId, 'home', $defaultStatus);
-        }
-    }
-
-    protected function createMenuRecordForUpgrade(array $data, ?int $parentId, string $appId, string $terminalType, Status $defaultStatus): AdminMenu
-    {
-        $path = $data['path'] ?? '';
-        $existingMenu = AdminMenu::where('app_id', $appId)
-            ->where('path', $path)
-            ->where('parent_id', $parentId ?? 0)
-            ->where('terminal_type', $terminalType)
-            ->first();
-
-        if ($existingMenu) {
-            $menu = $existingMenu;
-            $menu->update([
-                'name' => $data['title'],
-                'icon' => $data['icon'] ?? $menu->icon,
-                'sort' => $data['order'] ?? $menu->sort,
-            ]);
-        } else {
-            $menu = AdminMenu::create([
-                'parent_id' => $parentId ?? 0,
-                'name' => $data['title'],
-                'icon' => $data['icon'] ?? '',
-                'path' => $path,
-                'type' => isset($data['children']) ? 1 : 2,
-                'visible' => 1,
-                'sort' => $data['order'] ?? 0,
-                'status' => $defaultStatus,
-                'terminal_type' => $terminalType,
-                'app_id' => $appId,
-            ]);
-        }
-
-        if (isset($data['children'])) {
-            foreach ($data['children'] as $child) {
-                $this->createMenuRecordForUpgrade($child, $menu->id, $appId, $terminalType, $defaultStatus);
-            }
-        }
-
-        return $menu;
     }
 
     protected function registerConfigGroups(array $manifest, ?AppModel $app = null): void
@@ -1424,385 +1776,30 @@ class AppInstallerService
         }
     }
 
-    protected function updateMenus(AppModel $app, array $newManifest): void
-    {
-        $appId = $app->app_id;
-        $newMenus = $newManifest['menus'] ?? [];
-        $appDisabled = $app->status !== AppStatus::ENABLED;
-        $defaultStatus = $appDisabled ? Status::DISABLED : Status::ENABLED;
-
-        if (! empty($newMenus) && isset($newMenus[0]['parent'])) {
-            $this->migrateToParentedMode($app, $newManifest);
-
-            return;
-        }
-
-        $topMenu = $this->findAppTopMenu($appId, $newMenus);
-
-        if (! $topMenu) {
-            $this->cleanupDuplicateMenus($appId, $newMenus);
-            $this->registerMenusForUpgrade($newManifest, $defaultStatus);
-            $this->updateHomeMenus($appId, $newManifest, $defaultStatus);
-            $this->updateUserMenus($appId, $newManifest, $defaultStatus);
-
-            return;
-        }
-
-        if (! empty($newMenus)) {
-            $newTopData = $newMenus[0];
-            $topMenu->update([
-                'name' => $newTopData['title'],
-                'icon' => $newTopData['icon'] ?? $topMenu->icon,
-                'path' => $newTopData['path'] ?? $topMenu->path,
-                'sort' => $newTopData['order'] ?? $topMenu->sort,
-                'app_id' => $appId,
-            ]);
-        }
-
-        $existingChildren = AdminMenu::where('parent_id', $topMenu->id)
-            ->get()
-            ->keyBy('path');
-
-        $newChildPaths = [];
-
-        if (! empty($newMenus[0]['children'])) {
-            foreach ($newMenus[0]['children'] as $childData) {
-                $childPath = $childData['path'] ?? '';
-                $newChildPaths[] = $childPath;
-
-                $existing = $existingChildren->get($childPath);
-                if ($existing) {
-                    $existing->update([
-                        'name' => $childData['title'],
-                        'icon' => $childData['icon'] ?? $existing->icon,
-                        'sort' => $childData['order'] ?? $existing->sort,
-                        'app_id' => $appId,
-                    ]);
-                } else {
-                    AdminMenu::create([
-                        'parent_id' => $topMenu->id,
-                        'name' => $childData['title'],
-                        'icon' => $childData['icon'] ?? '',
-                        'path' => $childPath,
-                        'type' => 2,
-                        'visible' => 1,
-                        'sort' => $childData['order'] ?? 0,
-                        'status' => $defaultStatus,
-                        'app_id' => $appId,
-                    ]);
-                }
-            }
-        }
-
-        $existingChildren->each(function ($child) use ($newChildPaths) {
-            if (! in_array($child->path, $newChildPaths)) {
-                AdminRoleMenu::where('menu_id', $child->id)->delete();
-                $child->delete();
-            }
-        });
-
-        // 升级前端导航菜单和用户端菜单
-        $this->updateHomeMenus($appId, $newManifest, $defaultStatus);
-        $this->updateUserMenus($appId, $newManifest, $defaultStatus);
-    }
-
     /**
-     * 升级前端导航菜单（home_menus）。
+     * 升级时同步菜单：基于 code 优先匹配、path 兜底，保留菜单 ID 和角色关联。
      *
-     * 按 path 匹配已有菜单进行增量更新：已存在的更新属性，新增的创建，manifest 中不存在的删除。
-     */
-    protected function updateHomeMenus(string $appId, array $newManifest, Status $defaultStatus): void
-    {
-        $newHomeMenus = $newManifest['home_menus'] ?? [];
-        if (empty($newHomeMenus)) {
-            // 新 manifest 无 home_menus，删除该应用所有 home 类型菜单
-            AdminMenu::where('app_id', $appId)
-                ->where('terminal_type', 'home')
-                ->each(function ($menu) {
-                    AdminRoleMenu::where('menu_id', $menu->id)->delete();
-                    AdminMenu::where('parent_id', $menu->id)->each(function ($child) {
-                        AdminRoleMenu::where('menu_id', $child->id)->delete();
-                        $child->delete();
-                    });
-                    $menu->delete();
-                });
-
-            return;
-        }
-
-        $existingHomeMenus = AdminMenu::where('app_id', $appId)
-            ->where('terminal_type', 'home')
-            ->where('parent_id', 0)
-            ->get()
-            ->keyBy('path');
-
-        $newPaths = [];
-        foreach ($newHomeMenus as $menuData) {
-            $path = $menuData['path'] ?? '';
-            $newPaths[] = $path;
-
-            $existing = $existingHomeMenus->get($path);
-            if ($existing) {
-                $existing->update([
-                    'name' => $menuData['title'],
-                    'icon' => $menuData['icon'] ?? $existing->icon,
-                    'sort' => $menuData['order'] ?? $existing->sort,
-                ]);
-            } else {
-                $existing = AdminMenu::create([
-                    'parent_id' => 0,
-                    'name' => $menuData['title'],
-                    'icon' => $menuData['icon'] ?? '',
-                    'path' => $path,
-                    'type' => 2,
-                    'visible' => 1,
-                    'sort' => $menuData['order'] ?? 0,
-                    'status' => $defaultStatus,
-                    'terminal_type' => 'home',
-                    'app_id' => $appId,
-                ]);
-            }
-
-            // 处理子菜单（children）增量更新
-            $this->updateMenuChildren($existing, $menuData['children'] ?? [], $appId, $defaultStatus, 'home');
-        }
-
-        // 删除新 manifest 中不存在的旧菜单
-        $existingHomeMenus->each(function ($menu) use ($newPaths) {
-            if (! in_array($menu->path, $newPaths)) {
-                AdminRoleMenu::where('menu_id', $menu->id)->delete();
-                AdminMenu::where('parent_id', $menu->id)->each(function ($child) {
-                    AdminRoleMenu::where('menu_id', $child->id)->delete();
-                    $child->delete();
-                });
-                $menu->delete();
-            }
-        });
-    }
-
-    /**
-     * 升级用户端菜单（user_menus）。
+     * 处理 admin / user / home 三种终端的菜单同步，返回变更详情供日志记录。
      *
-     * 按 path 匹配已有菜单进行增量更新：已存在的更新属性，新增的创建，manifest 中不存在的删除。
+     * @return array{admin: array, user: array, home: array} 各终端的 added/updated/deleted 列表
      */
-    protected function updateUserMenus(string $appId, array $newManifest, Status $defaultStatus): void
-    {
-        $newUserMenus = $newManifest['user_menus'] ?? [];
-        if (empty($newUserMenus)) {
-            // 新 manifest 无 user_menus，删除该应用所有 user 类型菜单
-            AdminMenu::where('app_id', $appId)
-                ->where('terminal_type', 'user')
-                ->each(function ($menu) {
-                    AdminRoleMenu::where('menu_id', $menu->id)->delete();
-                    AdminMenu::where('parent_id', $menu->id)->each(function ($child) {
-                        AdminRoleMenu::where('menu_id', $child->id)->delete();
-                        $child->delete();
-                    });
-                    $menu->delete();
-                });
-
-            return;
-        }
-
-        $existingUserMenus = AdminMenu::where('app_id', $appId)
-            ->where('terminal_type', 'user')
-            ->where('parent_id', 0)
-            ->get()
-            ->keyBy('path');
-
-        $newPaths = [];
-        foreach ($newUserMenus as $menuData) {
-            $path = $menuData['path'] ?? '';
-            $newPaths[] = $path;
-
-            $existing = $existingUserMenus->get($path);
-            if ($existing) {
-                $existing->update([
-                    'name' => $menuData['title'],
-                    'icon' => $menuData['icon'] ?? $existing->icon,
-                    'sort' => $menuData['order'] ?? $existing->sort,
-                ]);
-            } else {
-                $existing = AdminMenu::create([
-                    'parent_id' => 0,
-                    'name' => $menuData['title'],
-                    'icon' => $menuData['icon'] ?? '',
-                    'path' => $path,
-                    'type' => 2,
-                    'visible' => 1,
-                    'sort' => $menuData['order'] ?? 0,
-                    'status' => $defaultStatus,
-                    'terminal_type' => 'user',
-                    'app_id' => $appId,
-                ]);
-            }
-
-            // 处理子菜单（children）增量更新
-            $this->updateMenuChildren($existing, $menuData['children'] ?? [], $appId, $defaultStatus, 'user');
-        }
-
-        // 删除新 manifest 中不存在的旧菜单
-        $existingUserMenus->each(function ($menu) use ($newPaths) {
-            if (! in_array($menu->path, $newPaths)) {
-                AdminRoleMenu::where('menu_id', $menu->id)->delete();
-                AdminMenu::where('parent_id', $menu->id)->each(function ($child) {
-                    AdminRoleMenu::where('menu_id', $child->id)->delete();
-                    $child->delete();
-                });
-                $menu->delete();
-            }
-        });
-    }
-
-    /**
-     * 升级菜单的子菜单（children）增量更新。
-     *
-     * 按 path 匹配已有子菜单：已存在的更新属性，新增的创建，manifest 中不存在的删除。
-     */
-    protected function updateMenuChildren(AdminMenu $parentMenu, array $children, string $appId, Status $defaultStatus, string $terminalType): void
-    {
-        $existingChildren = AdminMenu::where('parent_id', $parentMenu->id)
-            ->where('terminal_type', $terminalType)
-            ->get()
-            ->keyBy('path');
-
-        $newChildPaths = [];
-        foreach ($children as $childData) {
-            $childPath = $childData['path'] ?? '';
-            $newChildPaths[] = $childPath;
-
-            $existing = $existingChildren->get($childPath);
-            if ($existing) {
-                $existing->update([
-                    'name' => $childData['title'],
-                    'icon' => $childData['icon'] ?? $existing->icon,
-                    'sort' => $childData['order'] ?? $existing->sort,
-                    'app_id' => $appId,
-                ]);
-            } else {
-                AdminMenu::create([
-                    'parent_id' => $parentMenu->id,
-                    'name' => $childData['title'],
-                    'icon' => $childData['icon'] ?? '',
-                    'path' => $childPath,
-                    'type' => 2,
-                    'visible' => 1,
-                    'sort' => $childData['order'] ?? 0,
-                    'status' => $defaultStatus,
-                    'terminal_type' => $terminalType,
-                    'app_id' => $appId,
-                ]);
-            }
-        }
-
-        // 删除新 manifest 中不存在的旧子菜单
-        $existingChildren->each(function ($child) use ($newChildPaths) {
-            if (! in_array($child->path, $newChildPaths)) {
-                AdminRoleMenu::where('menu_id', $child->id)->delete();
-                $child->delete();
-            }
-        });
-    }
-
-    protected function migrateToParentedMode(AppModel $app, array $newManifest): void
+    protected function updateMenus(AppModel $app, array $newManifest): array
     {
         $appId = $app->app_id;
         $appDisabled = $app->status !== AppStatus::ENABLED;
         $defaultStatus = $appDisabled ? Status::DISABLED : Status::ENABLED;
 
-        AdminMenu::where('app_id', $appId)->each(function ($menu) {
-            AdminRoleMenu::where('menu_id', $menu->id)->delete();
-            AdminMenu::where('parent_id', $menu->id)->each(function ($child) {
-                AdminRoleMenu::where('menu_id', $child->id)->delete();
-                $child->delete();
-            });
-            $menu->delete();
-        });
-
-        $this->registerMenusForUpgrade($newManifest, $defaultStatus);
-    }
-
-    protected function findAppTopMenu(string $appId, array $newMenus): ?AdminMenu
-    {
-        $topMenu = AdminMenu::where('app_id', $appId)
-            ->where('parent_id', 0)
-            ->where('terminal_type', 'admin')
-            ->first();
-
-        if ($topMenu) {
-            return $topMenu;
-        }
-
-        $topMenu = AdminMenu::whereRaw('LOWER(app_id) = ?', [strtolower($appId)])
-            ->where('parent_id', 0)
-            ->where('terminal_type', 'admin')
-            ->first();
-
-        if ($topMenu) {
-            return $topMenu;
-        }
-
-        if (! empty($newMenus[0]['path'])) {
-            $topMenu = AdminMenu::where('app_id', $appId)
-                ->where('path', $newMenus[0]['path'])
-                ->where('parent_id', 0)
-                ->where('terminal_type', 'admin')
-                ->first();
-
-            if ($topMenu) {
-                return $topMenu;
-            }
-        }
-
-        if (! empty($newMenus[0]['title'])) {
-            $topMenu = AdminMenu::where('app_id', $appId)
-                ->where('name', $newMenus[0]['title'])
-                ->where('parent_id', 0)
-                ->where('terminal_type', 'admin')
-                ->first();
-
-            if ($topMenu) {
-                return $topMenu;
-            }
-        }
-
-        return null;
-    }
-
-    protected function cleanupDuplicateMenus(string $appId, array $newMenus): void
-    {
-        $topPaths = [];
-        if (! empty($newMenus[0]['path'])) {
-            $topPaths[] = $newMenus[0]['path'];
-        }
-
-        $childPaths = [];
-        if (! empty($newMenus[0]['children'])) {
-            foreach ($newMenus[0]['children'] as $child) {
-                if (! empty($child['path'])) {
-                    $childPaths[] = $child['path'];
-                }
-            }
-        }
-
-        $allPaths = array_merge($topPaths, $childPaths);
-        if (empty($allPaths)) {
-            return;
-        }
-
-        // 仅清理当前应用的 admin 类型菜单，避免误删其他应用或 home/user 类型菜单
-        $duplicateMenus = AdminMenu::where('app_id', $appId)
-            ->where('terminal_type', 'admin')
-            ->whereIn('path', $allPaths)
-            ->get();
-        foreach ($duplicateMenus as $menu) {
-            AdminRoleMenu::where('menu_id', $menu->id)->delete();
-            AdminMenu::where('parent_id', $menu->id)->each(function ($child) {
-                AdminRoleMenu::where('menu_id', $child->id)->delete();
-                $child->delete();
-            });
-            $menu->delete();
-        }
+        return [
+            'admin' => $this->syncMenusByTerminal(
+                $appId, $newManifest['menus'] ?? [], 'admin', $defaultStatus
+            ),
+            'user' => $this->syncMenusByTerminal(
+                $appId, $newManifest['user_menus'] ?? [], 'user', $defaultStatus
+            ),
+            'home' => $this->syncMenusByTerminal(
+                $appId, $newManifest['home_menus'] ?? [], 'home', $defaultStatus
+            ),
+        ];
     }
 
     protected function updatePermissions(AppModel $app, array $newManifest): void

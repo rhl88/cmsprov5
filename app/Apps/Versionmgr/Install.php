@@ -97,7 +97,7 @@ class Install
 
         SystemVersion::create([
             'version' => $currentVersion,
-            'build' => date('Ymd'),
+            'build' => date('YmdHis'),
             'changelog' => '初始安装版本',
             'upgrade_type' => '手动升级',
             'status' => 1,

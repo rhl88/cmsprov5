@@ -43,7 +43,7 @@
                 <div class="layui-col-md6">
                     <div style="padding:20px;">
                         <div style="color:#999;margin-bottom:8px;">更新日志</div>
-                        <div class="markdown-body" id="currentChangelog">{!! $currentVersion['changelog'] ?? '-' !!}</div>
+                        <div class="markdown-body" id="currentChangelog">{!! ($currentVersion['changelog'] ?? '') ?: '-' !!}</div>
                     </div>
                 </div>
             </div>
@@ -75,7 +75,7 @@
         <div class="layui-card-header">升级进度</div>
         <div class="layui-card-body">
             <div id="progressInfo"></div>
-            <div class="layui-progress" style="margin-top:15px;">
+            <div class="layui-progress" lay-filter="upgradeProgress" style="margin-top:15px;">
                 <div class="layui-progress-bar" id="progressBar" lay-percent="0%"></div>
             </div>
             <div id="progressDetail" style="margin-top:10px;color:#999;"></div>
@@ -191,55 +191,105 @@ layui.use(['jquery', 'layer', 'element'], function(){
         });
     });
 
-    $('#btnUpgrade').on('click', function() {
-        if (!latestVersion) return;
-        layer.confirm('确定升级到 v' + latestVersion + '？升级过程中系统将暂时不可用。', {icon:3}, function(idx) {
-            layer.close(idx);
-            var loadIdx = layer.load({content: '正在启动升级...', time: 0});
-            $.post('/admin/versionmgr/api/upgrade', {target_version: latestVersion}, function(res) {
-                layer.close(loadIdx);
-                if (res.code === 0) {
-                    layer.msg('升级任务已启动', {icon: 1});
-                    $('#updateCard').hide();
-                    $('#upgradeProgressCard').show();
-                    pollUpgradeStatus();
-                } else {
-                    layer.msg(res.message, {icon: 2});
-                }
-            });
-        });
-    });
+    // 进度轮询句柄与幂等保护，避免重复启动
+    var pollTimer = null;
+    var pollRunning = false;
 
-    function pollUpgradeStatus() {
-        var timer = setInterval(function() {
+    function stopPolling() {
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+        pollRunning = false;
+    }
+
+    function startPolling() {
+        if (pollRunning) return;
+        pollRunning = true;
+
+        var maxPolls = 200; // 最多轮询200次（约10分钟），防止无限轮询
+        var pollCount = 0;
+        pollTimer = setInterval(function() {
+            pollCount++;
+            if (pollCount > maxPolls) {
+                stopPolling();
+                layer.msg('升级状态查询超时，请刷新页面查看', {icon: 2});
+                return;
+            }
             $.get('/admin/versionmgr/api/upgrade/status', function(res) {
                 if (res.code !== 0) return;
                 var data = res.data;
                 var percent = data.progress || 0;
-                element.progress('', percent + '%');
+                element.progress('upgradeProgress', percent + '%');
 
                 var detail = '状态：' + translateStatus(data.status);
                 if (data.completed_steps && data.completed_steps.length > 0) {
                     detail += '<br>已完成：v' + data.completed_steps.join(', v');
+                }
+                if (data.remaining_steps && data.remaining_steps.length > 0) {
+                    detail += '<br>待完成：v' + data.remaining_steps.join(', v');
                 }
                 if (data.error_message) {
                     detail += '<br><span style="color:red;">错误：' + data.error_message + '</span>';
                 }
                 $('#progressDetail').html(detail);
 
+                var terminalStates = ['success', 'failed', 'rolled_back', 'rollback_failed'];
                 if (data.status === 'success') {
-                    clearInterval(timer);
+                    stopPolling();
                     layer.msg('升级成功！', {icon: 1, time: 1500}, function() {
                         location.reload();
                     });
                     setTimeout(function() { location.reload(); }, 2000);
-                } else if (data.status === 'failed' || data.status === 'rolled_back' || data.status === 'rollback_failed') {
-                    clearInterval(timer);
+                } else if (terminalStates.indexOf(data.status) !== -1) {
+                    stopPolling();
                     layer.msg('升级失败：' + (data.error_message || '未知错误'), {icon: 2});
                 }
+            }).fail(function() {
+                // 单次查询失败不中断轮询，保持进度可见
             });
         }, 3000);
     }
+
+    $('#btnUpgrade').on('click', function() {
+        if (!latestVersion) return;
+        layer.confirm('确定升级到 v' + latestVersion + '？升级过程中系统将暂时不可用。', {icon:3}, function(idx) {
+            layer.close(idx);
+
+            // 立即显示进度卡片并重置进度，启动轮询
+            $('#progressInfo').html('正在升级到 v' + latestVersion + ' ...');
+            $('#progressDetail').html('状态：等待开始');
+            element.progress('upgradeProgress', '0%');
+            $('#upgradeProgressCard').show();
+            // 滚动到进度卡片，让用户看到进度
+            try { $('#upgradeProgressCard')[0].scrollIntoView({behavior:'smooth', block:'center'}); } catch(e) {}
+            startPolling();
+
+            // 升级接口同步执行所有步骤，会阻塞较长时间，最终返回终态
+            $.post('/admin/versionmgr/api/upgrade', {target_version: latestVersion}, function(res) {
+                // 同步接口返回时升级已结束，轮询通常已捕获终态；这里兜底处理
+                if (res.code === 0 && res.data.status === 'success') {
+                    stopPolling();
+                    layer.msg('升级成功！', {icon: 1, time: 1500}, function() {
+                        location.reload();
+                    });
+                    setTimeout(function() { location.reload(); }, 2000);
+                } else if (res.code === 0 && res.data.status === 'failed') {
+                    stopPolling();
+                    layer.alert('升级失败：' + (res.data.error_message || '请查看日志'), {icon: 2, title: '升级失败'});
+                } else if (res.code === 0) {
+                    // 异步任务场景（当前实现为同步，理论不会进入）
+                    layer.msg(res.message || '升级任务已启动', {icon: 1});
+                } else {
+                    stopPolling();
+                    layer.msg(res.message, {icon: 2});
+                }
+            }).fail(function() {
+                // 网络异常时不停轮询，让轮询继续探查后端真实状态
+                layer.msg('升级请求网络异常，正在继续查询进度...', {icon: 2});
+            });
+        });
+    });
 });
 </script>
 </body>

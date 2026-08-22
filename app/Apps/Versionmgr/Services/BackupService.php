@@ -117,7 +117,12 @@ class BackupService
                 );
             }
 
-            exec($command, $output, $returnCode);
+            if (!function_exists('exec')) {
+                Log::warning('exec 函数不可用，使用 Laravel 方式备份数据库');
+                return $this->backupDatabaseWithLaravel($backupDir);
+            }
+
+            \exec($command, $output, $returnCode);
 
             if ($returnCode !== 0 || !File::exists($sqlFile) || File::size($sqlFile) === 0) {
                 Log::warning('数据库备份失败，尝试使用Laravel方式备份', ['return_code' => $returnCode]);
@@ -134,35 +139,71 @@ class BackupService
     protected function backupDatabaseWithLaravel(string $backupDir): bool
     {
         try {
+            $sqlFile = $backupDir . '/db_backup.sql';
+            $fp = fopen($sqlFile, 'w');
+            if ($fp === false) {
+                Log::error('无法打开SQL备份文件进行写入', ['path' => $sqlFile]);
+                return false;
+            }
+
+            // 写入文件头
+            fwrite($fp, "-- Database Backup\n");
+            fwrite($fp, "-- Generated: " . date('Y-m-d H:i:s') . "\n");
+            fwrite($fp, "SET FOREIGN_KEY_CHECKS=0;\n\n");
+
             $tables = DB::select('SHOW TABLES');
             $dbName = config('database.connections.mysql.database');
             $key = "Tables_in_{$dbName}";
-            $sqlLines = [];
 
             foreach ($tables as $row) {
                 $tableName = $row->$key;
+
+                // 写入表结构
                 $createTable = DB::selectOne("SHOW CREATE TABLE `{$tableName}`");
                 $createKey = "Create Table";
                 if (isset($createTable->$createKey)) {
-                    $sqlLines[] = "DROP TABLE IF EXISTS `{$tableName}`;";
-                    $sqlLines[] = $createTable->$createKey . ";";
+                    fwrite($fp, "DROP TABLE IF EXISTS `{$tableName}`;\n");
+                    fwrite($fp, $createTable->$createKey . ";\n\n");
                 }
 
-                $rows = DB::table($tableName)->get();
-                if ($rows->isNotEmpty()) {
+                // 流式分批读取数据，每批 500 行
+                $total = DB::table($tableName)->count();
+                if ($total === 0) {
+                    continue;
+                }
+
+                $batchSize = 500;
+                $batches = (int) ceil($total / $batchSize);
+
+                for ($i = 0; $i < $batches; $i++) {
+                    $rows = DB::table($tableName)
+                        ->offset($i * $batchSize)
+                        ->limit($batchSize)
+                        ->get();
+
                     foreach ($rows as $row) {
                         $values = array_map(function ($val) {
                             return is_null($val) ? 'NULL' : "'" . addslashes($val) . "'";
                         }, (array) $row);
-                        $sqlLines[] = "INSERT INTO `{$tableName}` VALUES (" . implode(', ', $values) . ");";
+                        fwrite($fp, "INSERT INTO `{$tableName}` VALUES (" . implode(', ', $values) . ");\n");
                     }
+
+                    // 释放当前批次内存
+                    unset($rows);
                 }
+
+                fwrite($fp, "\n");
             }
 
-            File::put($backupDir . '/db_backup.sql', implode("\n", $sqlLines));
+            fwrite($fp, "SET FOREIGN_KEY_CHECKS=1;\n");
+            fclose($fp);
+
             return true;
         } catch (\Throwable $e) {
             Log::error('Laravel方式数据库备份失败', ['error' => $e->getMessage()]);
+            if (isset($fp) && is_resource($fp)) {
+                fclose($fp);
+            }
             return false;
         }
     }
@@ -307,7 +348,14 @@ class BackupService
                 );
             }
 
-            exec($command, $output, $returnCode);
+            if (!function_exists('exec')) {
+                Log::warning('exec 函数不可用，使用 Laravel 方式恢复数据库');
+                $sql = File::get($sqlFile);
+                DB::unprepared($sql);
+                return true;
+            }
+
+            \exec($command, $output, $returnCode);
 
             if ($returnCode !== 0) {
                 Log::warning('mysql命令恢复失败，尝试Laravel方式', ['return_code' => $returnCode]);

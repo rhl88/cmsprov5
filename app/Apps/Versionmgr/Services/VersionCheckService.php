@@ -39,11 +39,15 @@ class VersionCheckService
             ]);
         }
 
+        // 更新日志统一从版本服务器动态拉取，避免展示本地压缩包内可能乱码的内容。
+        // 服务器无对应版本记录时置空，由视图显示占位符。
+        $changelogMap = $this->fetchChangelogMap([$current->version]);
+
         return ApiResponse::success([
             'version' => $current->version,
             'build' => $current->build,
             'install_time' => $current->create_time?->format('Y-m-d H:i:s'),
-            'changelog' => $current->changelog,
+            'changelog' => $changelogMap[$current->version] ?? '',
         ]);
     }
 
@@ -165,6 +169,49 @@ class VersionCheckService
             'all_available' => empty($missingPackages),
             'missing_packages' => $missingPackages,
         ]);
+    }
+
+    /**
+     * 批量获取指定目标版本的更新日志。
+     *
+     * 从版本服务器动态拉取权威 changelog，避免展示本地压缩包内可能乱码的内容。
+     * 结果按 5 分钟缓存，降低服务器不可达时的请求开销。
+     *
+     * @param  array<int, string>  $versions  目标版本号列表
+     * @return array<string, string>  版本号 => changelog 映射，未命中的版本不包含在内
+     */
+    public function fetchChangelogMap(array $versions): array
+    {
+        $versions = array_values(array_unique(array_filter(array_map('strval', $versions))));
+
+        if (empty($versions) || !config('apps.market.enabled')) {
+            return [];
+        }
+
+        sort($versions);
+        $cacheKey = 'versionmgr_changelogs_' . md5(implode(',', $versions));
+
+        return Cache::remember($cacheKey, 300, function () use ($versions) {
+            try {
+                $response = Http::withOptions(['verify' => false])
+                    ->withHeaders(['Accept' => 'application/json'])
+                    ->get($this->getApiUrl() . '/api/versionsvr/changelogs', [
+                        'versions' => implode(',', $versions),
+                    ]);
+
+                if (!$response->successful()) {
+                    return [];
+                }
+
+                $json = $response->json();
+                $data = $json['data'] ?? [];
+
+                return is_array($data) ? $data : [];
+            } catch (\Throwable $e) {
+                Log::warning('获取更新日志失败', ['error' => $e->getMessage()]);
+                return [];
+            }
+        });
     }
 
     protected function fetchLatestVersion(): ?array

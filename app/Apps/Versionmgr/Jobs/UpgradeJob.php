@@ -31,7 +31,7 @@ class UpgradeJob implements ShouldQueue
         $task = $this->getTask();
         if (!$task) {
             Log::error('升级任务不存在', ['task_id' => $this->taskId]);
-            $this->releaseLock();
+            $this->forceClearLock();
             return;
         }
 
@@ -42,18 +42,25 @@ class UpgradeJob implements ShouldQueue
             $success = $upgradeService->executeUpgradeStep($this->taskId, $i);
 
             if (!$success) {
+                // 读取失败原因
+                $failedTask = $this->getTask();
+                $errorMsg = $failedTask['error_message'] ?? "步骤 {$i} 执行失败";
+
                 Log::error('升级步骤失败，已中止', [
                     'task_id' => $this->taskId,
                     'step' => $i,
+                    'error' => $errorMsg,
                 ]);
 
-                $this->releaseLock();
+                // 确保状态已更新为 failed
+                $this->updateTaskStatus('failed', $errorMsg);
+                $this->forceClearLock();
                 return;
             }
         }
 
         $this->updateTaskStatus('success');
-        $this->releaseLock();
+        $this->forceClearLock();
 
         Log::info('升级任务完成', ['task_id' => $this->taskId]);
     }
@@ -66,7 +73,7 @@ class UpgradeJob implements ShouldQueue
         ]);
 
         $this->updateTaskStatus('failed', $exception->getMessage());
-        $this->releaseLock();
+        $this->forceClearLock();
     }
 
     protected function getTask(): ?array
@@ -100,8 +107,22 @@ class UpgradeJob implements ShouldQueue
         file_put_contents($taskFile, json_encode($task, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
     }
 
-    protected function releaseLock(): void
+    /**
+     * 强制清除升级锁，不依赖 lock->release()
+     */
+    protected function forceClearLock(): void
     {
+        // 清缓存 key
         Cache::forget('system_upgrade');
+
+        // 直接删除 cache_locks 表记录
+        try {
+            $store = Cache::getStore();
+            if ($store instanceof \Illuminate\Cache\DatabaseStore) {
+                $store->getConnection()->table('cache_locks')->where('key', 'like', '%system_upgrade%')->delete();
+            }
+        } catch (\Throwable $e) {
+            Log::warning('强制清除升级锁失败', ['error' => $e->getMessage()]);
+        }
     }
 }

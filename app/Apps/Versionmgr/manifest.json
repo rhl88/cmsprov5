@@ -2,14 +2,16 @@
     "id": "versionmgr",
     "name": "版本管理",
     "description": "CmsPro系统版本管理应用，支持版本检查、升级、回滚全流程管理",
-    "version": "1.0.5",
+    "version": "1.0.7",
     "icon": "layui-icon layui-icon-refresh",
     "author": "CmsPro",
     "require": {
         "php": ">=8.3",
         "cmspro": ">=5.0.0"
     },
-    "providers": ["ServiceProvider"],
+    "providers": [
+        "ServiceProvider"
+    ],
     "hooks": "Hooks",
     "install": "Install",
     "menus": [
@@ -20,20 +22,65 @@
             "order": 99,
             "parent": 1,
             "children": [
-                { "title": "版本总览", "icon": "fa fa-info-circle", "path": "/admin/versionmgr", "order": 1 },
-                { "title": "升级管理", "icon": "fa fa-upload", "path": "/admin/versionmgr/packages", "order": 2 },
-                { "title": "版本修复", "icon": "fa fa-wrench", "path": "/admin/versionmgr/repair", "order": 4 },
-                { "title": "升级历史", "icon": "fa fa-history", "path": "/admin/versionmgr/history", "order": 5 }
+                {
+                    "title": "版本总览",
+                    "icon": "fa fa-info-circle",
+                    "path": "/admin/versionmgr",
+                    "code": "admin_versionmgr",
+                    "order": 1
+                },
+                {
+                    "title": "升级管理",
+                    "icon": "fa fa-upload",
+                    "path": "/admin/versionmgr/packages",
+                    "code": "admin_versionmgr_packages",
+                    "order": 2
+                },
+                {
+                    "title": "版本修复",
+                    "icon": "fa fa-wrench",
+                    "path": "/admin/versionmgr/repair",
+                    "code": "admin_versionmgr_repair",
+                    "order": 4
+                },
+                {
+                    "title": "升级历史",
+                    "icon": "fa fa-history",
+                    "path": "/admin/versionmgr/history",
+                    "code": "admin_versionmgr_history",
+                    "order": 5
+                }
             ]
         }
     ],
     "permissions": [
-        { "code": "versionmgr.manage", "name": "版本管理" },
-        { "code": "versionmgr.check", "name": "版本检查" },
-        { "code": "versionmgr.upgrade", "name": "执行升级" },
-        { "code": "versionmgr.rollback", "name": "回滚版本" },
-        { "code": "versionmgr.package.upload", "name": "上传升级包" },
-        { "code": "versionmgr.package.delete", "name": "删除升级包" },
-        { "code": "versionmgr.repair", "name": "版本修复" }
+        {
+            "code": "versionmgr.manage",
+            "name": "版本管理"
+        },
+        {
+            "code": "versionmgr.check",
+            "name": "版本检查"
+        },
+        {
+            "code": "versionmgr.upgrade",
+            "name": "执行升级"
+        },
+        {
+            "code": "versionmgr.rollback",
+            "name": "回滚版本"
+        },
+        {
+            "code": "versionmgr.package.upload",
+            "name": "上传升级包"
+        },
+        {
+            "code": "versionmgr.package.delete",
+            "name": "删除升级包"
+        },
+        {
+            "code": "versionmgr.repair",
+            "name": "版本修复"
+        }
     ]
 }
