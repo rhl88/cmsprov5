@@ -74,6 +74,14 @@ class FrontUserService
             'status' => $data['status'] ?? 1,
         ]);
 
+        // 保存扩展数据
+        if (isset($data['ext_fields']) && is_array($data['ext_fields'])) {
+            app(UserExtFieldService::class)->saveUserExtData($user->id, $data['ext_fields']);
+        }
+
+        // 前台用户创建后钩子：用于后台开户审计、欢迎资源等
+        $this->hookManager()->doAction('front_user.after_create', $user);
+
         return ApiResponse::success($user->load('group'), '创建成功');
     }
 
@@ -84,6 +92,9 @@ class FrontUserService
         if (! $user) {
             return ApiResponse::error(60204, '用户不存在');
         }
+
+        // 附加扩展数据
+        $user->ext_fields = app(UserExtFieldService::class)->getUserExtData($id);
 
         return ApiResponse::success($user);
     }
@@ -135,6 +146,14 @@ class FrontUserService
 
         $user->update($updateData);
 
+        // 保存扩展数据
+        if (isset($data['ext_fields']) && is_array($data['ext_fields'])) {
+            app(UserExtFieldService::class)->saveUserExtData($id, $data['ext_fields']);
+        }
+
+        // 前台用户更新后钩子：用于后台改资料审计
+        $this->hookManager()->doAction('front_user.after_update', $user);
+
         return ApiResponse::success($user->load('group'), '更新成功');
     }
 
@@ -145,6 +164,9 @@ class FrontUserService
         if (! $user) {
             return ApiResponse::error(60204, '用户不存在');
         }
+
+        // 前台用户删除前钩子：用于业务占用校验
+        $this->hookManager()->doAction('front_user.before_delete', $user);
 
         DB::transaction(function () use ($user) {
             $user->thirdPartyBindings()->delete();
@@ -164,6 +186,9 @@ class FrontUserService
 
         $user->update(['status' => $status]);
 
+        // 用户状态变更后钩子：用于通知、日志等扩展
+        $this->hookManager()->doAction('front_user.status_changed', $user, $status);
+
         return ApiResponse::success($user, $status === 1 ? '启用成功' : '禁用成功');
     }
 
@@ -177,18 +202,30 @@ class FrontUserService
 
         $user->update(['password' => Hash::make($password)]);
 
+        // 前台用户密码重置后钩子：用于通知用户、强制改密
+        $this->hookManager()->doAction('front_user.password_reset', $user);
+
         return ApiResponse::success(null, '重置密码成功');
     }
 
     public function batchDelete(array $ids)
     {
-        DB::transaction(function () use ($ids) {
-            $users = User::whereIn('id', $ids)->get();
+        // 批量删除前先加载所有待删用户，避免事务内 delete 后 before_delete 拿不到对象
+        $users = User::whereIn('id', $ids)->get();
+
+        DB::transaction(function () use ($users) {
             foreach ($users as $user) {
+                // 用户删除前钩子：与单条 destroy 保持一致
+                $this->hookManager()->doAction('front_user.before_delete', $user);
                 $user->thirdPartyBindings()->delete();
                 $user->delete();
             }
         });
+
+        // 用户删除后钩子：事务提交后触发，用于级联清理
+        foreach ($users as $user) {
+            $this->hookManager()->doAction('front_user.after_delete', $user);
+        }
 
         return ApiResponse::success(null, '批量删除成功');
     }
@@ -198,5 +235,16 @@ class FrontUserService
         $defaultGroup = UserGroup::default()->enabled()->first();
 
         return $defaultGroup?->id;
+    }
+
+    /**
+     * 获取 HookManager 实例
+     *
+     * 通过容器获取而非构造函数注入，保持 Service 可被 `new` 直接实例化。
+     * 未注册任何钩子回调时，applyFilter 原样返回值，doAction 空操作，绝对安全。
+     */
+    protected function hookManager(): HookManager
+    {
+        return app(HookManager::class);
     }
 }

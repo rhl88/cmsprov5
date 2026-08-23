@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/admin.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container">
@@ -24,8 +25,11 @@
     @verbatim
     <script type="text/html" id="menu-toolbar">
         <div class="layui-btn-container">
-            <button class="layui-btn layui-btn-sm" lay-event="add">
-                <i class="layui-icon layui-icon-add-1"></i> 新增顶级菜单
+            <button class="layui-btn layui-btn-sm" lay-event="add" data-permission="admin.menu.store">
+                <i class="layui-icon layui-icon-add-1"></i> 新增
+            </button>
+            <button class="layui-btn layui-btn-sm layui-btn-normal" lay-event="move" data-permission="admin.menu.update">
+                <i class="layui-icon layui-icon-transfer"></i> 移动
             </button>
             <button class="layui-btn layui-btn-sm layui-btn-warm" lay-event="setSort">
                 <i class="layui-icon layui-icon-ok-circle"></i> 保存排序
@@ -38,6 +42,9 @@
             </button>
             <button class="layui-btn layui-btn-sm layui-btn-danger" lay-event="terminal">
                 <i class="layui-icon layui-icon-app"></i> 终端管理
+            </button>
+            <button class="layui-btn layui-btn-sm" lay-event="refreshMenu" style="float:right;margin-right: 40px;">
+                <i class="layui-icon layui-icon-refresh-3"></i> 刷新菜单
             </button>
         </div>
     </script>
@@ -106,6 +113,13 @@
                         window.location.href = '/admin/login?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
                     });
                 }
+            }
+        });
+
+        // 根据权限隐藏工具栏按钮
+        $('#menu-toolbar [data-permission]').each(function() {
+            if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                $(this).hide();
             }
         });
 
@@ -214,6 +228,8 @@
                 treeTable.reload('menu-table');
             } else if (obj.event === 'add') {
                 window.add();
+            } else if (obj.event === 'move') {
+                window.batchMove();
             } else if (obj.event === 'setSort') {
                 window.saveSort();
             } else if (obj.event === 'expandAll') {
@@ -222,20 +238,30 @@
                 treeTable.expandAll('menu-table', false);
             } else if (obj.event === 'terminal') {
                 window.openTerminal();
+            } else if (obj.event === 'refreshMenu') {
+                window.refreshMenu();
             }
         });
 
         treeTable.on('tool(' + inst.config.id + ')', function(obj) {
             if (obj.event === 'more') {
+                var menuData = [
+                    { title: '新增子菜单', id: 'add', permission: 'admin.menu.store' },
+                    { title: '编辑', id: 'edit', permission: 'admin.menu.update' },
+                    { title: '删除', id: 'del', permission: 'admin.menu.destroy' }
+                ];
+                // 根据权限过滤菜单项
+                if (window.hasPermission) {
+                    menuData = menuData.filter(function(item) {
+                        return window.hasPermission(item.permission);
+                    });
+                }
+                if (menuData.length === 0) return;
                 dropdown.render({
                     elem: this,
                     show: true,
                     align: 'right',
-                    data: [
-                        { title: '新增子菜单', id: 'add' },
-                        { title: '编辑', id: 'edit' },
-                        { title: '删除', id: 'del' }
-                    ],
+                    data: menuData,
                     click: function(menudata) {
                         if (menudata.id === 'add') {
                             window.add(obj);
@@ -405,8 +431,117 @@
             });
         };
 
+        window.batchMove = function() {
+            var checkData = treeTable.checkStatus('menu-table').data;
+            if (checkData.length === 0) {
+                layer.msg('请先选择要移动的菜单', { icon: 3, time: 1500 });
+                return;
+            }
+            var ids = checkData.map(function(item) { return item.id; });
+
+            // 获取当前终端的所有菜单树，构建父级选择器
+            var url = '/api/admin/menus/tree';
+            if (currentTerminal && currentTerminal !== '') {
+                url += '?terminal_type=' + encodeURIComponent(currentTerminal);
+            }
+            $.ajax({
+                url: url,
+                type: 'GET',
+                dataType: 'json',
+                success: function(res) {
+                    if (res.code !== 0 || !res.data) {
+                        layer.msg('加载菜单树失败', { icon: 2, time: 1500 });
+                        return;
+                    }
+                    var options = '<option value="0">顶级菜单</option>';
+                    function buildOptions(items, level) {
+                        if (!items || !items.length) return;
+                        items.forEach(function(item) {
+                            // 排除已选中的菜单（不能移动到自身下）
+                            if (ids.indexOf(item.id) !== -1) return;
+                            var prefix = '';
+                            for (var i = 0; i < level; i++) prefix += '├─ ';
+                            options += '<option value="' + item.id + '">' + prefix + item.name + '</option>';
+                            if (item.children && item.children.length) {
+                                buildOptions(item.children, level + 1);
+                            }
+                        });
+                    }
+                    buildOptions(res.data, 0);
+
+                    layer.open({
+                        type: 1,
+                        title: '批量移动菜单（已选' + ids.length + '个）',
+                        shade: [0.5, '#000'],
+                        shadeClose: 0,
+                        closeBtn: 1,
+                        area: ['400px', '280px'],
+                        content: '<form class="layui-form" style="padding:20px;" lay-filter="moveMenuForm">'
+                            + '<div class="layui-form-item">'
+                            + '<label class="layui-form-label" style="width:80px;">目标父级</label>'
+                            + '<div class="layui-input-block" style="margin-left:110px;">'
+                            + '<select name="parent_id" lay-ignore style="width:100%;height:38px;border:1px solid #e6e6e6;border-radius:2px;padding:0 10px;">'
+                            + options
+                            + '</select></div></div>'
+                            + '<div class="layui-form-item" style="text-align:center;margin-top:30px;">'
+                            + '<button class="layui-btn layui-btn-normal" id="moveConfirmBtn">确定移动</button>'
+                            + '<button class="layui-btn layui-btn-primary" id="moveCancelBtn">取消</button>'
+                            + '</div></form>',
+                        success: function(layero) {
+                            layero.find('#moveConfirmBtn').on('click', function() {
+                                var parentId = layero.find('select[name="parent_id"]').val() || '0';
+                                var load = layer.load(2);
+                                $.ajax({
+                                    url: '/api/admin/menus/move',
+                                    type: 'PUT',
+                                    dataType: 'json',
+                                    contentType: 'application/json',
+                                    data: JSON.stringify({ ids: ids, parent_id: parseInt(parentId) }),
+                                    success: function(res) {
+                                        layer.close(load);
+                                        if (res.code === 0) {
+                                            layer.msg('移动成功', { icon: 1, time: 1000 }, function() {
+                                                layer.closeAll();
+                                                treeTable.reload('menu-table');
+                                            });
+                                        } else {
+                                            layer.msg(res.message || '移动失败', { icon: 2, time: 2000 });
+                                        }
+                                    },
+                                    error: function() {
+                                        layer.close(load);
+                                        layer.msg('请求失败', { icon: 2, time: 2000 });
+                                    }
+                                });
+                            });
+                            layero.find('#moveCancelBtn').on('click', function() {
+                                layer.closeAll();
+                            });
+                        }
+                    });
+                },
+                error: function() {
+                    layer.msg('请求失败', { icon: 2, time: 2000 });
+                }
+            });
+        };
+
         window.refresh = function() {
             treeTable.reload('menu-table');
+        };
+
+        /**
+         * 刷新菜单：无刷新更新侧边栏菜单
+         *
+         * 与应用中心启用/禁用应用后的刷新菜单行为保持一致，
+         * 调用父框架 PearAdmin 的 refreshMenu 方法。
+         */
+        window.refreshMenu = function() {
+            if (top.PearAdmin && top.PearAdmin.refreshMenu) {
+                top.PearAdmin.refreshMenu();
+            } else {
+                layer.msg('刷新菜单失败：未找到 PearAdmin 实例', { icon: 2, time: 2000 });
+            }
         };
     });
 </script>

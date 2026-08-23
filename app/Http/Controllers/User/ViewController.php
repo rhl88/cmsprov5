@@ -67,7 +67,7 @@ class ViewController extends Controller
     public function logout(Request $request)
     {
         Auth::guard('web')->logout();
-        $request->session()->invalidate();
+        // 仅刷新 CSRF Token，不销毁整个 Session，避免影响后台 admin 端的登录状态
         $request->session()->regenerateToken();
 
         return redirect('/user/login');

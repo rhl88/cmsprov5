@@ -26,6 +26,7 @@ class Attachment extends BaseModel
         'disk',
         'category',
         'group_id',
+        'app_id',
         'status',
     ];
 

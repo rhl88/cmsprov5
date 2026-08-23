@@ -116,7 +116,7 @@ class AttachmentService
         return ApiResponse::paginate($paginator);
     }
 
-    public function upload(UploadedFile $file, ?int $groupId = null): array
+    public function upload(UploadedFile $file, ?int $groupId = null, ?string $appId = null): array
     {
         $extension = strtolower($file->getClientOriginalExtension());
         $category = $this->getCategoryByExtension($extension);
@@ -127,6 +127,9 @@ class AttachmentService
         }
 
         $config = $this->getUploadConfig();
+
+        // 附件上传前钩子：允许应用改写上传文件或读取上传配置
+        $file = $this->hookManager()->applyFilter('attachment.before_upload', $file, $config);
 
         if ($config['hash_check']) {
             $hash = md5_file($file->getRealPath());
@@ -140,7 +143,9 @@ class AttachmentService
 
         $datePath = date('Y/m/d');
         $fileName = Str::random(40).'.'.$extension;
-        $path = $file->storeAs($datePath, $fileName, 'public_uploads');
+        // 附带应用ID时按应用隔离目录：public/uploads/{appId}/{Y/m/d}/；未附带时保持旧路径 public/uploads/{Y/m/d}/
+        $storePath = $appId ? $appId.'/'.$datePath : $datePath;
+        $path = $file->storeAs($storePath, $fileName, 'public_uploads');
 
         $attachment = Attachment::create([
             'user_id' => (auth('admin')->check() ? auth('admin')->id() : (auth('developer')->check() ? auth('developer')->id() : null)),
@@ -154,8 +159,12 @@ class AttachmentService
             'disk' => 'public_uploads',
             'category' => $category,
             'group_id' => $groupId,
+            'app_id' => $appId,
             'status' => 1,
         ]);
+
+        // 附件上传后钩子：用于记录日志、生成缩略图等扩展处理
+        $this->hookManager()->doAction('attachment.after_upload', $attachment);
 
         return ApiResponse::success($attachment->load(['user:id,username,name', 'attachmentGroup:id,name']), '上传成功');
     }
@@ -181,12 +190,19 @@ class AttachmentService
 
         DB::transaction(function () use ($attachments) {
             foreach ($attachments as $attachment) {
+                // 附件删除前钩子：允许应用做关联校验或备份
+                $this->hookManager()->doAction('attachment.before_delete', $attachment);
                 if (Storage::disk($attachment->disk)->exists($attachment->path)) {
                     Storage::disk($attachment->disk)->delete($attachment->path);
                 }
                 $attachment->delete();
             }
         });
+
+        // 附件删除后钩子：事务提交后触发，用于级联清理
+        foreach ($attachments as $attachment) {
+            $this->hookManager()->doAction('attachment.after_delete', $attachment);
+        }
 
         return ApiResponse::success(null, '删除成功');
     }
@@ -245,5 +261,16 @@ class AttachmentService
         }
 
         return null;
+    }
+
+    /**
+     * 获取 HookManager 实例
+     *
+     * 通过容器获取而非构造函数注入，保持 Service 可被 `new` 直接实例化。
+     * 未注册任何钩子回调时，applyFilter 原样返回值，doAction 空操作，绝对安全。
+     */
+    protected function hookManager(): HookManager
+    {
+        return app(HookManager::class);
     }
 }

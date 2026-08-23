@@ -48,6 +48,7 @@
 .type-tag.password { background: #efebe9; color: #795548; }
     .empty-tip { text-align: center; color: #999; padding: 60px 0; font-size: 14px; }
 </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container" style="padding: 12px;">
@@ -165,6 +166,16 @@
             }
             $('#groupList').html(html);
             bindGroupEvents();
+            // 根据权限隐藏操作元素
+            if (window.hasPermission && !window.hasPermission('admin.config-group.update')) {
+                $('.group-ops i[data-action=edit]').hide();
+            }
+            if (window.hasPermission && !window.hasPermission('admin.config-group.destroy')) {
+                $('.group-ops i[data-action=del]').hide();
+            }
+            if (window.hasPermission && !window.hasPermission('admin.config-group.store')) {
+                $('#addGroupBtn').hide();
+            }
         }
 
         function bindGroupEvents() {
@@ -180,8 +191,16 @@
                 var action = $(this).data('action');
                 var id = $(this).data('id');
                 if (action === 'edit') {
+                    if (!window.hasPermission || !window.hasPermission('admin.config-group.update')) {
+                        layer.msg('无操作权限', { icon: 2, time: 1000 });
+                        return;
+                    }
                     openGroupForm(id, $(this).data('name'), $(this).data('code'), $(this).data('sort'));
                 } else {
+                    if (!window.hasPermission || !window.hasPermission('admin.config-group.destroy')) {
+                        layer.msg('无操作权限', { icon: 2, time: 1000 });
+                        return;
+                    }
                     confirmDelete('确定删除分组"' + $(this).data('name') + '"？分组下的所有配置项将一并删除！',
                         API.groups + '/' + id, function() {
                             if (currentGroupId == id) currentGroupId = null;
@@ -191,7 +210,13 @@
             });
         }
 
-        $('#addGroupBtn').on('click', function() { openGroupForm(null, '', '', 0); });
+        $('#addGroupBtn').on('click', function() {
+            if (!window.hasPermission || !window.hasPermission('admin.config-group.store')) {
+                layer.msg('无操作权限', { icon: 2, time: 1000 });
+                return;
+            }
+            openGroupForm(null, '', '', 0);
+        });
 
         function openGroupForm(id, name, code, sort) {
             var isEdit = !!id;
@@ -241,6 +266,14 @@
             $('#saveConfigBtn').on('click', saveConfig);
             $('#resetConfigBtn').on('click', function() { renderContent(); });
             $('#addItemBtn').on('click', function() { openItemForm(null); });
+
+            // 根据权限隐藏操作元素
+            if (window.hasPermission && !window.hasPermission('admin.config-item.batch')) {
+                $('#saveConfigBtn').hide();
+            }
+            if (window.hasPermission && !window.hasPermission('admin.config-item.store')) {
+                $('#addItemBtn').hide();
+            }
         }
 
         function findGroup(id) {
@@ -345,6 +378,10 @@
         }
 
         function saveConfig() {
+            if (!window.hasPermission || !window.hasPermission('admin.config-item.batch')) {
+                layer.msg('无操作权限', { icon: 2, time: 1000 });
+                return;
+            }
             var items = [];
             $('#contentPanel').find('[data-id]').each(function() {
                 var id = $(this).data('id');
@@ -369,11 +406,26 @@
         window.editItem = function(id) { openItemForm(id); };
 
         window.deleteItem = function(id, name) {
+            if (!window.hasPermission || !window.hasPermission('admin.config-item.destroy')) {
+                layer.msg('无操作权限', { icon: 2, time: 1000 });
+                return;
+            }
             confirmDelete('确定删除配置项"' + name + '"？', API.items + '/' + id, function() { loadGroups(); });
         };
 
         function openItemForm(id) {
             var isEdit = !!id;
+            if (isEdit) {
+                if (!window.hasPermission || !window.hasPermission('admin.config-item.update')) {
+                    layer.msg('无操作权限', { icon: 2, time: 1000 });
+                    return;
+                }
+            } else {
+                if (!window.hasPermission || !window.hasPermission('admin.config-item.store')) {
+                    layer.msg('无操作权限', { icon: 2, time: 1000 });
+                    return;
+                }
+            }
             var item = isEdit ? findItem(id) : null;
 
             var typeOptions = ['text', 'number', 'switch', 'select', 'textarea', 'image', 'password'];

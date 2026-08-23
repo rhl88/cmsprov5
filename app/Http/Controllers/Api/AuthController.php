@@ -32,9 +32,8 @@ class AuthController extends Controller
     {
         $user = $request->user();
 
-        // 清除 Session 认证（管理后台使用 auth:admin 中间件，基于 Session）
+        // 仅注销 admin guard 认证，不销毁整个 Session，避免影响前台 web 端的登录状态
         Auth::guard('admin')->logout();
-        $request->session()->invalidate();
         $request->session()->regenerateToken();
 
         return response()->json(

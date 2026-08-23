@@ -26,6 +26,7 @@
         border-radius: 50%;
     }
 </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container" style="padding: 10px;">

@@ -34,6 +34,9 @@ class ContentService
             $query->where('status', $params['status']);
         }
 
+        // 内容列表查询钩子：允许应用过滤查询条件
+        $query = $this->hookManager()->applyFilter('content.list.query', $query);
+
         $perPage = $params['per_page'] ?? 15;
         $paginator = $query->paginate($perPage);
 
@@ -53,6 +56,9 @@ class ContentService
         if (! $modelId) {
             return ApiResponse::error(40401, '该分类未绑定模型');
         }
+
+        // 内容创建前钩子：允许应用改写入库数据
+        $data = $this->hookManager()->applyFilter('content.before_create', $data);
 
         $content = DB::transaction(function () use ($data, $modelId) {
             $content = Content::create([
@@ -74,6 +80,9 @@ class ContentService
 
             return $content;
         });
+
+        // 内容创建后钩子：事务提交后触发，避免副作用被回滚
+        $this->hookManager()->doAction('content.after_create', $content);
 
         return ApiResponse::success($content, '创建成功');
     }
@@ -102,6 +111,9 @@ class ContentService
             return ApiResponse::error(40302, '内容不存在');
         }
 
+        // 内容更新前钩子：允许应用改写更新数据
+        $data = $this->hookManager()->applyFilter('content.before_update', $data, $content);
+
         DB::transaction(function () use ($content, $data) {
             $content->update([
                 'category_id' => $data['category_id'] ?? $content->category_id,
@@ -119,6 +131,9 @@ class ContentService
             $this->updateExtensionData($content, $data);
         });
 
+        // 内容更新后钩子：事务提交后触发
+        $this->hookManager()->doAction('content.after_update', $content);
+
         return ApiResponse::success($content, '更新成功');
     }
 
@@ -130,25 +145,38 @@ class ContentService
             return ApiResponse::error(40302, '内容不存在');
         }
 
+        // 内容删除前钩子：允许应用做关联校验或备份
+        $this->hookManager()->doAction('content.before_delete', $content);
+
         DB::transaction(function () use ($content) {
             $this->deleteExtensionData($content);
             $content->delete();
         });
+
+        // 内容删除后钩子：事务提交后触发，用于级联清理
+        $this->hookManager()->doAction('content.after_delete', $content);
 
         return ApiResponse::success(null, '删除成功');
     }
 
     public function batchDelete(array $ids): array
     {
-        DB::transaction(function () use ($ids) {
-            foreach ($ids as $id) {
-                $content = Content::find($id);
-                if ($content) {
-                    $this->deleteExtensionData($content);
-                    $content->delete();
-                }
+        // 批量删除前先加载所有待删内容，避免事务内 delete 后 before_delete 拿不到对象
+        $contents = Content::whereIn('id', $ids)->get();
+
+        DB::transaction(function () use ($contents) {
+            foreach ($contents as $content) {
+                // 内容删除前钩子：与单条 destroy 保持一致
+                $this->hookManager()->doAction('content.before_delete', $content);
+                $this->deleteExtensionData($content);
+                $content->delete();
             }
         });
+
+        // 内容删除后钩子：事务提交后触发，用于级联清理
+        foreach ($contents as $content) {
+            $this->hookManager()->doAction('content.after_delete', $content);
+        }
 
         return ApiResponse::success(null, '批量删除成功');
     }
@@ -161,6 +189,9 @@ class ContentService
             return ApiResponse::error(40302, '内容不存在');
         }
 
+        // 内容状态变更前钩子：允许应用拦截发布（如敏感词审核）
+        $status = $this->hookManager()->applyFilter('content.before_update_status', $status, $content);
+
         $updateData = ['status' => $status];
 
         if ($status === ContentStatus::PUBLISHED->value && ! $content->publish_at) {
@@ -168,6 +199,9 @@ class ContentService
         }
 
         $content->update($updateData);
+
+        // 内容状态变更后钩子：用于发布事件、订阅推送
+        $this->hookManager()->doAction('content.after_update_status', $content, $status);
 
         return ApiResponse::success($content, '操作成功');
     }
@@ -271,5 +305,17 @@ class ContentService
         }
 
         DB::table($model->table_name)->where('id', $content->id)->delete();
+    }
+
+    /**
+     * 获取 HookManager 实例
+     *
+     * 通过容器获取而非构造函数注入，保持 Service 可被 `new` 直接实例化，
+     * 避免破坏现有测试（ContentServiceTest::setUp 使用 `new ContentService`）。
+     * 未注册任何钩子回调时，applyFilter 原样返回值，doAction 空操作，绝对安全。
+     */
+    protected function hookManager(): HookManager
+    {
+        return app(HookManager::class);
     }
 }

@@ -105,6 +105,19 @@ class MenuController extends Controller
         return response()->json($result);
     }
 
+    public function batchMove(Request $request)
+    {
+        $request->validate([
+            'ids' => 'required|array|min:1',
+            'ids.*' => 'integer',
+            'parent_id' => 'required|integer|min:0',
+        ]);
+
+        $result = $this->menuService->batchMove($request->ids, (int) $request->parent_id);
+
+        return response()->json($result);
+    }
+
     public function terminals(Request $request)
     {
         $query = AdminMenuTerminal::query();

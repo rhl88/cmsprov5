@@ -51,6 +51,9 @@ class UserGroupService
             $this->resetOtherDefaults($group->id);
         }
 
+        // 用户组创建后钩子：用于扩展默认角色、权限分配等
+        $this->hookManager()->doAction('user_group.after_create', $group);
+
         return ApiResponse::success($group, '创建成功');
     }
 
@@ -100,6 +103,9 @@ class UserGroupService
             $this->resetOtherDefaults($group->id);
         }
 
+        // 用户组更新后钩子：用于同步关联数据、刷新缓存等
+        $this->hookManager()->doAction('user_group.after_update', $group);
+
         return ApiResponse::success($group, '更新成功');
     }
 
@@ -117,6 +123,9 @@ class UserGroupService
 
         $group->delete();
 
+        // 用户组删除后钩子：用于级联清理关联数据
+        $this->hookManager()->doAction('user_group.after_delete', $group);
+
         return ApiResponse::success(null, '删除成功');
     }
 
@@ -125,7 +134,7 @@ class UserGroupService
         $groups = UserGroup::enabled()
             ->orderBy('sort', 'asc')
             ->orderBy('id', 'desc')
-            ->get(['id', 'name', 'code', 'color']);
+            ->get(['id', 'name', 'code', 'color', 'is_default']);
 
         return ApiResponse::success($groups);
     }
@@ -135,5 +144,16 @@ class UserGroupService
         UserGroup::where('id', '!=', $excludeId)
             ->where('is_default', 1)
             ->update(['is_default' => 0]);
+    }
+
+    /**
+     * 获取 HookManager 实例
+     *
+     * 通过容器获取而非构造函数注入，保持 Service 可被 `new` 直接实例化。
+     * 未注册任何钩子回调时，applyFilter 原样返回值，doAction 空操作，绝对安全。
+     */
+    protected function hookManager(): HookManager
+    {
+        return app(HookManager::class);
     }
 }

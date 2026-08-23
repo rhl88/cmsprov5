@@ -56,6 +56,7 @@
     .upload-config-bar .hash-status.on { background: #e8f5e9; color: #4caf50; }
     .upload-config-bar .hash-status.off { background: #f5f5f5; color: #999; }
 </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container" style="padding: 12px;">
@@ -129,13 +130,13 @@
     </div>
 
     <script type="text/html" id="att-toolbar">
-        <button class="layui-btn layui-btn-sm" lay-event="upload">
+        <button class="layui-btn layui-btn-sm" lay-event="upload" data-permission="admin.attachment.upload">
             <i class="layui-icon layui-icon-upload"></i> 上传附件
         </button>
         <button class="layui-btn layui-btn-sm layui-btn-warm" lay-event="moveGroup">
             <i class="fa fa-folder-open"></i> 移动分组
         </button>
-        <button class="layui-btn layui-btn-danger layui-btn-sm" lay-event="batchRemove">
+        <button class="layui-btn layui-btn-danger layui-btn-sm" lay-event="batchRemove" data-permission="admin.attachment.batch-delete">
             <i class="layui-icon layui-icon-delete"></i> 批量删除
         </button>
     </script>
@@ -181,7 +182,7 @@
             <a class="layui-btn layui-btn-xs" lay-event="preview">预览</a>
             <a class="layui-btn layui-btn-xs layui-btn-normal" lay-event="download">下载</a>
             <a class="layui-btn layui-btn-xs layui-btn-warm" lay-event="copyUrl">复制</a>
-            <a class="layui-btn layui-btn-xs layui-btn-danger" lay-event="del">删除</a>
+            <a class="layui-btn layui-btn-xs layui-btn-danger" lay-event="del" data-permission="admin.attachment.destroy">删除</a>
         </div>
     </script>
     @endverbatim
@@ -204,6 +205,13 @@
                         window.location.href = '/admin/login?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
                     });
                 }
+            }
+        });
+
+        // 根据权限隐藏工具栏按钮
+        $('#att-toolbar [data-permission]').each(function() {
+            if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                $(this).hide();
             }
         });
 
@@ -363,6 +371,12 @@
                 if (isPickerMode) {
                     $('.picker-select-btn').show();
                 }
+                // 根据权限隐藏行内操作按钮
+                $('td [data-permission]').each(function() {
+                    if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                        $(this).hide();
+                    }
+                });
             }
         });
 

@@ -34,6 +34,42 @@ class CanonicalRequestBuilderTest extends TestCase
         $this->assertSame(0.7, $result['temperature']);
     }
 
+    /**
+     * 入站协议必须完整解析 tools/tool_choice 等标准 OpenAI 参数
+     * 缺失 tools 转发会导致上游模型退化为在 content 中输出 DSML/XML 工具调用标签
+     */
+    public function test_from_openai_preserves_tools_and_tool_choice_and_other_params(): void
+    {
+        $builder = new CanonicalRequestBuilder();
+
+        $tools = [
+            [
+                'type' => 'function',
+                'function' => [
+                    'name' => 'get_weather',
+                    'description' => '获取天气',
+                    'parameters' => ['type' => 'object', 'properties' => []],
+                ],
+            ],
+        ];
+
+        $result = $builder->fromOpenAI([
+            'model' => 'gpt-4o',
+            'messages' => [['role' => 'user', 'content' => '天气如何']],
+            'tools' => $tools,
+            'tool_choice' => 'auto',
+            'max_tokens' => 1024,
+            'top_p' => 0.9,
+            'stop' => ['<end>'],
+        ]);
+
+        $this->assertSame($tools, $result['tools']);
+        $this->assertSame('auto', $result['tool_choice']);
+        $this->assertSame(1024, $result['max_tokens']);
+        $this->assertSame(0.9, $result['top_p']);
+        $this->assertSame(['<end>'], $result['stop']);
+    }
+
     public function test_resolve_upstream_protocol_prefers_channel_upstream_protocol_field(): void
     {
         $service = new ProtocolResolverService();

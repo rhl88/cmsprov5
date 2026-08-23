@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Responses\ApiResponse;
 use App\Models\ConfigGroup;
 use App\Models\ConfigItem;
+use App\Services\HookManager;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -64,6 +65,9 @@ class ConfigItemController extends Controller
                 'status' => 1,
             ]);
 
+            // 配置项创建后触发钩子
+            app(HookManager::class)->doAction('config.after_create', $item);
+
             return response()->json(ApiResponse::success($item, '创建配置项成功'));
         } catch (\Exception $e) {
             return response()->json(ApiResponse::error(50001, '创建配置项失败：'.$e->getMessage()));
@@ -117,6 +121,9 @@ class ConfigItemController extends Controller
 
             $item->update($updateData);
 
+            // 配置项更新后触发钩子
+            app(HookManager::class)->doAction('config.after_update', $item);
+
             return response()->json(ApiResponse::success($item, '更新配置项成功'));
         } catch (\Exception $e) {
             return response()->json(ApiResponse::error(50001, '更新配置项失败：'.$e->getMessage()));
@@ -169,6 +176,9 @@ class ConfigItemController extends Controller
             DB::commit();
 
             Artisan::call('config:clear');
+
+            // 批量更新配置后触发钩子
+            app(HookManager::class)->doAction('config.after_batch_update', $items);
 
             return response()->json(ApiResponse::success(null, '保存配置成功'));
         } catch (\Exception $e) {

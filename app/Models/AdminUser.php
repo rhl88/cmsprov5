@@ -6,6 +6,7 @@ use App\Enums\Status;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
@@ -51,6 +52,14 @@ class AdminUser extends Authenticatable
     public function roles(): BelongsToMany
     {
         return $this->belongsToMany(AdminRole::class, 'admin_user_roles', 'user_id', 'role_id');
+    }
+
+    /**
+     * 扩展数据（动态字段值）
+     */
+    public function extData(): HasMany
+    {
+        return $this->hasMany(AdminUserExtData::class, 'admin_user_id');
     }
 
     public function isSuperAdmin(): bool

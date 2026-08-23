@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 
 class ServerInfoService
 {
@@ -48,6 +49,10 @@ class ServerInfoService
 
     public function getSystemInfo(): array
     {
+        $rawKey = (string) config('apps.site_key', '');
+        $maskedKey = $rawKey ? substr($rawKey, 0, 4) . str_repeat('*', max(0, strlen($rawKey) - 8)) . substr($rawKey, -4) : '';
+        $host = $_SERVER['HTTP_HOST'] ?? '';
+
         return [
             'system_name' => 'CmsPro 内容管理系统',
             'system_version' => system_version(),
@@ -57,7 +62,9 @@ class ServerInfoService
             'php_sapi' => php_sapi_name(),
             'timezone' => date_default_timezone_get(),
             'server_time' => date('Y-m-d H:i:s'),
-            'host' => $_SERVER['HTTP_HOST'] ?? '-',
+            'host' => $host,
+            'site_key' => $rawKey,
+            'site_key_masked' => $maskedKey ?: '-',
         ];
     }
 
@@ -93,6 +100,65 @@ class ServerInfoService
             'disabled_functions' => array_values($disabledFunctions),
             'all_required_loaded' => collect($required)->every(fn ($e) => $e['loaded']),
         ];
+    }
+
+    /**
+     * 检测与中心服务器（v5.cmspro.cn）的通讯状态，同时返回当前域名的授权版本
+     *
+     * 客户端主动向中心服务器 /api/market/site/check 上报 site_key 和 domain，
+     * 若中心服务器识别该站点则返回 registered: true，证明与服务端通讯正常。
+     */
+    public function checkServerCommunication(): array
+    {
+        $siteKey = (string) config('apps.site_key', '');
+        $domain = $_SERVER['HTTP_HOST'] ?? '';
+
+        // 本地查询当前域名的授权版本
+        $licenseType = '免费版';
+        if ($domain) {
+            try {
+                $license = \App\Apps\Cmsprohome\Models\License::byDomain($domain)->valid()->first();
+                if ($license && $license->license_type) {
+                    $licenseType = $license->license_type;
+                }
+            } catch (\Throwable) {
+                // 授权表不存在或查询失败时静默降级
+            }
+        }
+
+        $result = [
+            'connected' => false,
+            'message' => '缺少 site_key 或域名',
+            'license_type' => $licenseType,
+        ];
+
+        if (!$siteKey || !$domain) {
+            return $result;
+        }
+
+        try {
+            $response = Http::timeout(8)->get('https://v5.cmspro.cn/api/market/site/check', [
+                'site_key' => $siteKey,
+                'domain' => $domain,
+            ]);
+
+            if ($response->successful()) {
+                $data = $response->json();
+                $registered = !empty($data['data']['registered']);
+                $result['connected'] = $registered;
+                $result['message'] = $registered ? '已连接' : '未注册';
+                // 如果中心服务器返回了授权版本信息，优先使用
+                if ($registered && !empty($data['data']['license_type'])) {
+                    $result['license_type'] = $data['data']['license_type'];
+                }
+            } else {
+                $result['message'] = '中心服务器未响应';
+            }
+        } catch (\Throwable $e) {
+            $result['message'] = '连接失败: ' . $e->getMessage();
+        }
+
+        return $result;
     }
 
     protected function getDatabaseInfo(): array

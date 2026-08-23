@@ -164,3 +164,76 @@ function app_id_to_route_prefix(string $appId): string
 {
     return str_replace('.', '/', $appId);
 }
+
+if (!function_exists('resolve_app_id_from_path')) {
+    /**
+     * 从请求路径反推应用 ID（兼容新旧格式）
+     *
+     * 支持旧格式（onlinepay）和新格式（cmspro.qrlink、niuren.distributor）。
+     * 从路径第 2 段起，逐段累加为 app_id 候选（用 . 连接），
+     * 从最长候选开始匹配数据库，避免短 app_id 误匹配长路径。
+     *
+     * 示例：
+     *   admin/cmspro/qrlink            → cmspro.qrlink
+     *   user/niuren/distributor/products → niuren.distributor
+     *   admin/onlinepay                → onlinepay
+     *
+     * @param string $path 请求路径（如 admin/cmspro/qrlink）
+     * @return string|null 匹配到的 app_id，未匹配返回 null
+     */
+    function resolve_app_id_from_path(string $path): ?string
+    {
+        $path = trim($path, '/');
+        $segments = explode('/', $path);
+
+        // 至少需要 终端(admin/user) + appId 两段
+        if (count($segments) < 2) {
+            return null;
+        }
+
+        // 从最长候选开始匹配，避免短 app_id 误匹配长路径
+        for ($i = count($segments); $i >= 2; $i--) {
+            $candidate = implode('.', array_slice($segments, 1, $i - 1));
+            if (\App\Models\AppModel::where('app_id', $candidate)->exists()) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+}
+
+if (!function_exists('resolve_app_id_from_domain')) {
+    /**
+     * 从请求域名反推应用 ID（用于子域名绑定模式，兼容新旧格式）
+     *
+     * 遍历所有 *_access_domain 配置，匹配当前请求域名，
+     * 返回对应的 app_id（如 cmspro.qrlink、niuren.distributor）。
+     *
+     * @param string $host 请求域名（如 shop.example.com）
+     * @return string|null 匹配到的 app_id，未匹配返回 null
+     */
+    function resolve_app_id_from_domain(string $host): ?string
+    {
+        try {
+            $configs = \App\Models\ConfigItem::where('code', 'like', '%_access_domain')
+                ->where('value', '!=', '')
+                ->whereNotNull('value')
+                ->get(['code', 'value']);
+
+            foreach ($configs as $config) {
+                $domains = array_filter(array_map('trim', explode(',', $config->value)));
+                if (!in_array($host, $domains, true)) {
+                    continue;
+                }
+
+                if (preg_match('/^app_(.+)_access_domain$/', $config->code, $matches)) {
+                    return str_replace('_', '.', $matches[1]);
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        return null;
+    }
+}

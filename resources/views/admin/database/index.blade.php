@@ -14,6 +14,7 @@
     .empty-placeholder { text-align: center; padding: 60px 0; color: #999; }
     .empty-placeholder i { font-size: 60px; color: #dce0e6; display: block; margin-bottom: 10px; }
 </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container">
@@ -46,31 +47,31 @@
 
     @verbatim
     <script type="text/html" id="table-toolbar">
-        <button class="layui-btn layui-btn-sm" lay-event="Add">
+        <button class="layui-btn layui-btn-sm" lay-event="Add" data-permission="admin.database.add-table">
             <i class="layui-icon layui-icon-add-1"></i> 创建表
         </button>
-        <button class="layui-btn layui-btn-sm" lay-event="Backup" style="position:absolute!important;right:200px;top:10px;">
+        <button class="layui-btn layui-btn-sm" lay-event="Backup" data-permission="admin.database.backup" style="position:absolute!important;right:200px;top:10px;">
             <i class="fa fa-cubes"></i> 备份
         </button>
-        <button class="layui-btn layui-btn-sm" lay-event="Recover" style="position:absolute!important;right:100px;top:10px;">
+        <button class="layui-btn layui-btn-sm" lay-event="Recover" data-permission="admin.database.recover" style="position:absolute!important;right:100px;top:10px;">
             <i class="fa fa-cube"></i> 恢复
         </button>
     </script>
 
     <script type="text/html" id="table-row-bar">
-        <button class="layui-btn layui-btn-xs" lay-event="details"><i class="fa fa-table"></i></button>
-        <button class="layui-btn layui-btn-xs" lay-event="datalist"><i class="fa fa-database"></i></button>
+        <button class="layui-btn layui-btn-xs" lay-event="details" data-permission="admin.database.structure"><i class="fa fa-table"></i></button>
+        <button class="layui-btn layui-btn-xs" lay-event="datalist" data-permission="admin.database.check"><i class="fa fa-database"></i></button>
         <a class="layui-btn layui-btn-xs" lay-event="more">操作 <i class="layui-icon layui-icon-down"></i></a>
     </script>
 
     <script type="text/html" id="structure-toolbar">
-        <button class="layui-btn layui-btn-xs" lay-event="AddField">
+        <button class="layui-btn layui-btn-xs" lay-event="AddField" data-permission="admin.database.add-fields">
             <i class="layui-icon layui-icon-add-1"></i> 添加字段
         </button>
-        <button class="layui-btn layui-btn-danger layui-btn-xs" lay-event="DeleteFields">
+        <button class="layui-btn layui-btn-danger layui-btn-xs" lay-event="DeleteFields" data-permission="admin.database.delete-field">
             <i class="layui-icon layui-icon-delete"></i> 删除
         </button>
-        <button class="layui-btn layui-btn-xs" lay-event="ViewTableData">
+        <button class="layui-btn layui-btn-xs" lay-event="ViewTableData" data-permission="admin.database.check">
             <i class="fa fa-database"></i> 查看数据
         </button>
     </script>
@@ -102,6 +103,16 @@
             }
         });
 
+        // 根据权限隐藏工具栏按钮
+        var hidePermButtons = function() {
+            $('button[data-permission]').each(function() {
+                if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                    $(this).hide();
+                }
+            });
+        };
+        hidePermButtons();
+
         var API = '/api/admin/database';
         var currentTable = '';
 
@@ -122,6 +133,9 @@
             defaultToolbar: [{ title: '刷新', layEvent: 'Refresh', icon: 'layui-icon-refresh' }, 'filter'],
             parseData: function(res) {
                 return { "code": res.code, "msg": res.message, "data": res.data || [] };
+            },
+            done: function() {
+                hidePermButtons();
             }
         });
 
@@ -141,16 +155,18 @@
                     show: true,
                     align: 'right',
                     data: [
-                        { title: '编辑', id: 'Edit' },
-                        { title: '复制', id: 'Copy' },
-                        { title: '查看数据', id: 'Check' },
-                        { title: '表结构', id: 'Structure' },
-                        { title: '优化', id: 'Optimize' },
-                        { title: '修复', id: 'Repair' },
-                        { title: '备份', id: 'Backup' },
-                        { title: '恢复', id: 'Recover' },
-                        { title: '删除', id: 'Delete' }
-                    ],
+                        { title: '编辑', id: 'Edit', permission: 'admin.database.edit-table' },
+                        { title: '复制', id: 'Copy', permission: 'admin.database.copy-table' },
+                        { title: '查看数据', id: 'Check', permission: 'admin.database.check' },
+                        { title: '表结构', id: 'Structure', permission: 'admin.database.structure' },
+                        { title: '优化', id: 'Optimize', permission: 'admin.database.optimize' },
+                        { title: '修复', id: 'Repair', permission: 'admin.database.repair' },
+                        { title: '备份', id: 'Backup', permission: 'admin.database.backup' },
+                        { title: '恢复', id: 'Recover', permission: 'admin.database.recover' },
+                        { title: '删除', id: 'Delete', permission: 'admin.database.delete-table' }
+                    ].filter(function(item) {
+                        return !item.permission || !window.hasPermission || window.hasPermission(item.permission);
+                    }),
                     click: function(menuData) {
                         switch(menuData.id) {
                             case 'Edit': editTable(obj); break;
@@ -209,10 +225,12 @@
                     show: true,
                     align: 'right',
                     data: [
-                        { title: '编辑', id: 'Edit' },
-                        { title: '添加索引', id: 'FieldIndex' },
-                        { title: '删除', id: 'Delete' }
-                    ],
+                        { title: '编辑', id: 'Edit', permission: 'admin.database.edit-field' },
+                        { title: '添加索引', id: 'FieldIndex', permission: 'admin.database.field-index' },
+                        { title: '删除', id: 'Delete', permission: 'admin.database.delete-field' }
+                    ].filter(function(item) {
+                        return !item.permission || !window.hasPermission || window.hasPermission(item.permission);
+                    }),
                     click: function(menuData) {
                         if (menuData.id === 'Edit') { editField(obj); }
                         else if (menuData.id === 'FieldIndex') { fieldIndex(obj); }

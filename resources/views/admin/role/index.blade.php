@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/admin.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container">
@@ -48,7 +49,7 @@
     </div>
 
     <script type="text/html" id="role-toolbar">
-        <button class="layui-btn layui-btn-sm" lay-event="add">
+        <button class="layui-btn layui-btn-sm" lay-event="add" data-permission="admin.role.store">
             <i class="layui-icon layui-icon-add-1"></i> 新增
         </button>
     </script>
@@ -100,6 +101,13 @@
                         window.location.href = '/admin/login?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
                     });
                 }
+            }
+        });
+
+        // 根据权限隐藏工具栏按钮
+        $('#role-toolbar [data-permission]').each(function() {
+            if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                $(this).hide();
             }
         });
 
@@ -182,16 +190,24 @@
 
         table.on('tool(' + inst.config.id + ')', function(obj) {
             if (obj.event === 'more') {
+                var menuData = [
+                    { title: '编辑', id: 'edit', permission: 'admin.role.update' },
+                    { title: '分配权限', id: 'permission', permission: 'admin.role.permissions.update' },
+                    { title: '分配菜单', id: 'menu', permission: 'admin.role.menus.update' },
+                    { title: '删除', id: 'del', permission: 'admin.role.destroy' }
+                ];
+                // 根据权限过滤菜单项
+                if (window.hasPermission) {
+                    menuData = menuData.filter(function(item) {
+                        return window.hasPermission(item.permission);
+                    });
+                }
+                if (menuData.length === 0) return;
                 dropdown.render({
                     elem: this,
                     show: true,
                     align: 'right',
-                    data: [
-                        { title: '编辑', id: 'edit' },
-                        { title: '分配权限', id: 'permission' },
-                        { title: '分配菜单', id: 'menu' },
-                        { title: '删除', id: 'del' }
-                    ],
+                    data: menuData,
                     click: function(menudata) {
                         if (menudata.id === 'edit') {
                             window.edit(obj);

@@ -21,8 +21,10 @@ class UpdateUserRequest extends FormRequest
             'phone' => 'nullable|string|max:20',
             'avatar' => 'nullable|string|max:255',
             'password' => 'nullable|string|min:6|max:20',
+            'role_id' => 'nullable|integer|exists:admin_roles,id',
             'role_ids' => 'nullable|array',
             'role_ids.*' => 'exists:admin_roles,id',
+            'ext_fields' => 'nullable|array',
         ];
     }
 
@@ -35,6 +37,22 @@ class UpdateUserRequest extends FormRequest
             'avatar' => '头像',
             'password' => '密码',
             'role_ids' => '角色',
+        ];
+    }
+
+    public function messages()
+    {
+        return [
+            'name.required' => ':attribute不能为空',
+            'name.max' => ':attribute不能超过:max个字符',
+            'email.email' => ':attribute格式不正确',
+            'email.unique' => ':attribute已存在，请更换',
+            'email.max' => ':attribute不能超过:max个字符',
+            'phone.max' => ':attribute不能超过:max个字符',
+            'password.min' => ':attribute不能少于:min个字符',
+            'password.max' => ':attribute不能超过:max个字符',
+            'role_id.exists' => '所选:attribute不存在',
+            'role_ids.*.exists' => '所选:attribute不存在',
         ];
     }
 }

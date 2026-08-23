@@ -20,7 +20,7 @@ class RoleController extends Controller
 
     public function index(Request $request)
     {
-        $result = $this->roleService->index($request->all());
+        $result = $this->roleService->index($request->all(), $request->user('admin'));
 
         if (isset($result['code']) && $result['code'] !== 0) {
             return response()->json($result);
@@ -31,16 +31,16 @@ class RoleController extends Controller
         return response()->json($result);
     }
 
-    public function tree()
+    public function tree(Request $request)
     {
-        $result = $this->roleService->tree();
+        $result = $this->roleService->tree($request->user('admin'));
 
         return response()->json($result);
     }
 
     public function store(StoreRoleRequest $request)
     {
-        $result = $this->roleService->store($request->validated());
+        $result = $this->roleService->store($request->validated(), $request->user());
 
         if (isset($result['code']) && $result['code'] !== 0) {
             return response()->json($result);
@@ -84,9 +84,9 @@ class RoleController extends Controller
         return response()->json($result);
     }
 
-    public function getPermissions($id)
+    public function getPermissions(Request $request, $id)
     {
-        $result = $this->roleService->getPermissions($id);
+        $result = $this->roleService->getPermissions($id, $request->user('admin'));
 
         return response()->json($result);
     }
@@ -98,14 +98,14 @@ class RoleController extends Controller
             'permission_ids.*' => 'exists:admin_permissions,id',
         ]);
 
-        $result = $this->roleService->updatePermissions($id, $request->permission_ids);
+        $result = $this->roleService->updatePermissions($id, $request->permission_ids, $request->user('admin'));
 
         return response()->json($result);
     }
 
-    public function getMenus($id)
+    public function getMenus(Request $request, $id)
     {
-        $result = $this->roleService->getMenus($id);
+        $result = $this->roleService->getMenus($id, $request->user('admin'));
 
         return response()->json($result);
     }
@@ -117,14 +117,14 @@ class RoleController extends Controller
             'menu_ids.*' => 'exists:admin_menus,id',
         ]);
 
-        $result = $this->roleService->updateMenus($id, $request->menu_ids);
+        $result = $this->roleService->updateMenus($id, $request->menu_ids, $request->user('admin'));
 
         return response()->json($result);
     }
 
-    public function all()
+    public function all(Request $request)
     {
-        $result = $this->roleService->all();
+        $result = $this->roleService->all($request->user('admin'));
 
         return response()->json($result);
     }

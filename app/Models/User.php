@@ -70,6 +70,14 @@ class User extends Authenticatable
         return $this->hasMany(UserThirdParty::class, 'user_id');
     }
 
+    /**
+     * 扩展数据（动态字段值）
+     */
+    public function extData(): HasMany
+    {
+        return $this->hasMany(UserExtData::class, 'user_id');
+    }
+
     public function isEmailVerified(): bool
     {
         return $this->email_verified_at !== null;

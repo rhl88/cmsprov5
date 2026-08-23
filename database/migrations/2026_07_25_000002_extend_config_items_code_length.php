@@ -26,20 +26,53 @@ return new class extends Migration
 {
     public function up(): void
     {
-        $column = DB::selectOne("SHOW COLUMNS FROM `config_items` WHERE Field = 'code'");
-        if (!$column) {
+        // SQLite 是动态类型，不需要修改字段长度
+        if (DB::getDriverName() === 'sqlite') {
             return;
         }
 
-        // 解析 varchar(N) 中的 N
-        $currentLength = 50;
-        if (preg_match('/varchar\((\d+)\)/', $column->Type, $matches)) {
-            $currentLength = (int) $matches[1];
-        }
+        $currentLength = $this->getConfigItemCodeColumnLength();
 
-        if ($currentLength < 150) {
+        if ($currentLength > 0 && $currentLength < 150) {
             DB::statement("ALTER TABLE `config_items` MODIFY COLUMN `code` VARCHAR(150) NOT NULL");
         }
+    }
+
+    /**
+     * 获取 config_items.code 字段的当前长度。
+     *
+     * 兼容 MySQL（SHOW COLUMNS）和 SQLite（PRAGMA table_info）。
+     * 返回 0 表示字段不存在或无法解析。
+     */
+    private function getConfigItemCodeColumnLength(): int
+    {
+        // MySQL: SHOW COLUMNS
+        try {
+            $column = DB::selectOne("SHOW COLUMNS FROM `config_items` WHERE Field = 'code'");
+            if ($column && preg_match('/varchar\((\d+)\)/', $column->Type ?? '', $matches)) {
+                return (int) $matches[1];
+            }
+        } catch (\Throwable) {
+            // SQLite 不支持 SHOW COLUMNS，继续尝试 PRAGMA
+        }
+
+        // SQLite: PRAGMA table_info
+        try {
+            $columns = DB::select("PRAGMA table_info(`config_items`)");
+            foreach ($columns as $col) {
+                if (($col->name ?? null) === 'code') {
+                    // SQLite 的 type 字段格式如 "varchar(150)" 或 "VARCHAR(150)"
+                    if (preg_match('/varchar\((\d+)\)/i', $col->type ?? '', $matches)) {
+                        return (int) $matches[1];
+                    }
+                    return 100; // 默认长度
+                }
+            }
+        } catch (\Throwable) {
+            // 忽略
+        }
+
+        return 0;
     }
 
     public function down(): void

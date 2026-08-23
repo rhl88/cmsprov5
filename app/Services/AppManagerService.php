@@ -39,6 +39,11 @@ class AppManagerService
                     $manifest = $app->manifest ?? [];
                     $appArray['author'] = $manifest['author'] ?? null;
                 }
+                // 应用文档链接：优先读 apps.forum_url，为空时从 manifest 兜底
+                if (empty($appArray['forum_url'])) {
+                    $manifest = $app->manifest ?? [];
+                    $appArray['forum_url'] = $manifest['forum_url'] ?? null;
+                }
                 if (empty($appArray['icon'])) {
                     $remoteIcon = $this->fetchRemoteIcon($app->app_id);
                     if ($remoteIcon) {
@@ -142,6 +147,11 @@ class AppManagerService
         if (empty($appArray['author'])) {
             $manifest = $app->manifest ?? [];
             $appArray['author'] = $manifest['author'] ?? null;
+        }
+        // 应用文档链接：优先读 apps.forum_url，为空时从 manifest 兜底
+        if (empty($appArray['forum_url'])) {
+            $manifest = $app->manifest ?? [];
+            $appArray['forum_url'] = $manifest['forum_url'] ?? null;
         }
 
         return ApiResponse::success($appArray);

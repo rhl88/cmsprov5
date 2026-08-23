@@ -16,8 +16,8 @@ return new class extends Migration
                 'description' => '前台用户管理终端',
                 'sort' => 2,
                 'status' => 1,
-                'created_at' => now(),
-                'updated_at' => now(),
+                'create_time' => now(),
+                'update_time' => now(),
             ]);
         }
 

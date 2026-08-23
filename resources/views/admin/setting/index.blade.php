@@ -21,6 +21,7 @@
     .image-input-wrap { display: flex; align-items: center; gap: 8px; }
     .image-input-wrap .layui-input { flex: 1; }
 </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container" style="padding: 12px;">

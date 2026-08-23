@@ -33,6 +33,23 @@ class AppController extends Controller
         $this->backupService = $backupService;
     }
 
+    /**
+     * 清理输出缓冲区并返回 JSON 响应
+     *
+     * 应用安装/卸载过程中会直接 require 迁移文件等 PHP 文件，
+     * 若这些文件开头带有 UTF-8 BOM 或其他意外输出，会导致 JSON 响应体前混入
+     * 非 JSON 字符，使前端 jQuery 解析失败进入 error 回调。
+     * 此方法在返回 JSON 前清理所有输出层，确保响应体是纯 JSON。
+     */
+    protected function cleanJsonResponse(array $data): \Illuminate\Http\JsonResponse
+    {
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+
+        return response()->json($data);
+    }
+
     public function index()
     {
         $result = $this->managerService->getInstalledApps();
@@ -69,35 +86,35 @@ class AppController extends Controller
 
         $result = $this->installerService->uploadAndInstall($file, $targetAppId);
 
-        return response()->json($result);
+        return $this->cleanJsonResponse($result);
     }
 
     public function install(string $appId)
     {
         $result = $this->installerService->installFromMarket($appId);
 
-        return response()->json($result);
+        return $this->cleanJsonResponse($result);
     }
 
     public function localInstall(string $appId)
     {
         $result = $this->installerService->installFromLocal($appId);
 
-        return response()->json($result);
+        return $this->cleanJsonResponse($result);
     }
 
     public function uninstall(string $appId)
     {
         $result = $this->installerService->uninstall($appId);
 
-        return response()->json($result);
+        return $this->cleanJsonResponse($result);
     }
 
     public function delete(string $appId)
     {
         $result = $this->installerService->deleteAppFiles($appId);
 
-        return response()->json($result);
+        return $this->cleanJsonResponse($result);
     }
 
     public function icon(string $appId)
@@ -161,7 +178,7 @@ class AppController extends Controller
         $targetVersion = (string) $request->query('version', '');
         $result = $this->installerService->upgrade($appId, $targetVersion);
 
-        return response()->json($result);
+        return $this->cleanJsonResponse($result);
     }
 
     public function export(string $appId)
@@ -421,7 +438,7 @@ class AppController extends Controller
             $result = ApiResponse::error(50013, $e->getMessage());
         }
 
-        return response()->json($result);
+        return $this->cleanJsonResponse($result);
     }
 
     public function logs(Request $request)
@@ -429,6 +446,174 @@ class AppController extends Controller
         $result = $this->managerService->getOperationLogs($request->all());
 
         return response()->json($result);
+    }
+
+    /**
+     * 根据应用 ID 定位应用目录
+     *
+     * 遍历 app/Apps 下各目录的 manifest.json，匹配 id 后返回应用目录绝对路径。
+     */
+    protected function findAppDir(string $appId): ?string
+    {
+        $appsPath = app_path('Apps');
+        if (! is_dir($appsPath)) {
+            return null;
+        }
+
+        foreach (scandir($appsPath) as $dir) {
+            if ($dir === '.' || $dir === '..') {
+                continue;
+            }
+
+            $manifestPath = $appsPath . DIRECTORY_SEPARATOR . $dir . DIRECTORY_SEPARATOR . 'manifest.json';
+            if (! file_exists($manifestPath)) {
+                continue;
+            }
+
+            $manifest = json_decode((string) file_get_contents($manifestPath), true);
+            if (($manifest['id'] ?? '') === $appId) {
+                return $appsPath . DIRECTORY_SEPARATOR . $dir;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 获取应用 doc 目录下的文档列表（目录树）
+     */
+    public function appDocs(string $appId)
+    {
+        $appDir = $this->findAppDir($appId);
+        if (! $appDir) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(50006, '应用不存在'));
+        }
+
+        $docDir = $appDir . DIRECTORY_SEPARATOR . 'doc';
+        if (! is_dir($docDir)) {
+            return response()->json(\App\Http\Responses\ApiResponse::success(['tree' => [], 'has_doc' => false]));
+        }
+
+        return response()->json(\App\Http\Responses\ApiResponse::success([
+            'tree' => $this->scanDocTree($docDir),
+            'has_doc' => true,
+        ]));
+    }
+
+    /**
+     * 递归扫描 doc 目录，返回目录树（仅 .md 文件）
+     */
+    protected function scanDocTree(string $dir): array
+    {
+        $items = [];
+
+        foreach (scandir($dir) as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+
+            $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
+
+            if (is_dir($fullPath)) {
+                $children = $this->scanDocTree($fullPath);
+                if (! empty($children)) {
+                    $items[] = [
+                        'type' => 'directory',
+                        'name' => $entry,
+                        'children' => $children,
+                    ];
+                }
+            } elseif (is_file($fullPath) && strtolower(pathinfo($entry, PATHINFO_EXTENSION)) === 'md') {
+                $items[] = [
+                    'type' => 'file',
+                    'name' => $entry,
+                    'path' => $this->relativeDocPath($dir, $fullPath),
+                ];
+            }
+        }
+
+        // 目录在前、文件在后，文件按名称排序
+        usort($items, function ($a, $b) {
+            if ($a['type'] !== $b['type']) {
+                return $a['type'] === 'directory' ? -1 : 1;
+            }
+            return strcmp($a['name'], $b['name']);
+        });
+
+        return $items;
+    }
+
+    /**
+     * 计算文件相对 doc 目录的路径（使用 / 分隔）
+     */
+    protected function relativeDocPath(string $docDir, string $fullPath): string
+    {
+        return str_replace('\\', '/', ltrim(substr($fullPath, strlen($docDir)), '/\\'));
+    }
+
+    /**
+     * 读取应用 doc 目录下指定文档内容
+     */
+    public function appDocContent(string $appId, Request $request)
+    {
+        $appDir = $this->findAppDir($appId);
+        if (! $appDir) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(50006, '应用不存在'));
+        }
+
+        $path = (string) $request->input('path', '');
+        $docDir = $appDir . DIRECTORY_SEPARATOR . 'doc';
+
+        // 安全检查：禁止路径穿越，仅允许 .md 文件
+        if ($path === '' || str_contains($path, '..') || str_starts_with($path, '/') || str_contains($path, '\\')) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, '文档路径不合法'));
+        }
+        if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'md') {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, '仅支持 .md 文档'));
+        }
+
+        $fullPath = $docDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path);
+        if (! is_file($fullPath)) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(50006, '文档不存在'));
+        }
+
+        $content = (string) file_get_contents($fullPath);
+
+        return response()->json(\App\Http\Responses\ApiResponse::success([
+            'path' => $path,
+            'name' => basename($path),
+            'content' => $content,
+        ]));
+    }
+
+    /**
+     * 下载应用 doc 目录下指定文档（返回原始 MD 文件）
+     */
+    public function appDocDownload(string $appId, Request $request)
+    {
+        $appDir = $this->findAppDir($appId);
+        if (! $appDir) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(50006, '应用不存在'));
+        }
+
+        $path = (string) $request->input('path', '');
+        $docDir = $appDir . DIRECTORY_SEPARATOR . 'doc';
+
+        if ($path === '' || str_contains($path, '..') || str_starts_with($path, '/') || str_contains($path, '\\')) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, '文档路径不合法'));
+        }
+        if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'md') {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, '仅支持 .md 文档'));
+        }
+
+        $fullPath = $docDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $path);
+        if (! is_file($fullPath)) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(50006, '文档不存在'));
+        }
+
+        return response()->download($fullPath, basename($path), [
+            'Content-Type' => 'text/markdown; charset=utf-8',
+        ]);
     }
 
     public function backupList(string $appId)
@@ -461,7 +646,7 @@ class AppController extends Controller
     }
 
     /**
-     * 备份 - 第二步：备份单表
+     * 备份 - 第二步：备份单表（支持分页）
      */
     public function backupTable(string $appId, Request $request): \Illuminate\Http\JsonResponse
     {
@@ -469,12 +654,19 @@ class AppController extends Controller
         $table = $request->input('table');
         $volumeSize = (int) $request->input('volume_size', 2);
         $volumeSize = max(1, min(100, $volumeSize));
+        $lastIdInput = $request->input('last_id');
 
         if (empty($sessionId) || empty($table)) {
             return response()->json(\App\Http\Responses\ApiResponse::error(40001, 'session_id 和 table 不能为空'));
         }
 
-        $result = $this->backupService->backupTable($appId, $sessionId, $table, $volumeSize);
+        // last_id 为空字符串或 null 时表示第一页
+        $lastId = null;
+        if ($lastIdInput !== null && $lastIdInput !== '' && $lastIdInput !== 'null') {
+            $lastId = (int) $lastIdInput;
+        }
+
+        $result = $this->backupService->backupTable($appId, $sessionId, $table, $volumeSize, $lastId);
 
         return response()->json($result);
     }
@@ -534,6 +726,96 @@ class AppController extends Controller
         }
 
         $result = $this->backupService->importBackup($appId, $file);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 列出服务器本地备份目录中的文件
+     */
+    public function backupLocalFiles(string $appId)
+    {
+        $result = $this->backupService->listLocalBackupFiles($appId);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 上传统份文件到服务器（仅保存，不恢复）
+     */
+    public function backupUploadFile(Request $request, string $appId)
+    {
+        $request->validate([
+            'package' => 'required|file|max:512000',
+        ]);
+
+        $file = $request->file('package');
+        if (strtolower($file->getClientOriginalExtension()) !== 'zip') {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, '仅支持 .zip 格式的备份包'));
+        }
+
+        $result = $this->backupService->uploadBackupFile($appId, $file);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 从服务器本地备份文件恢复应用
+     */
+    public function backupImportLocal(Request $request, string $appId)
+    {
+        $request->validate([
+            'file_name' => 'required|string|max:255',
+        ]);
+
+        $fileName = $request->input('file_name');
+        $result = $this->backupService->importLocalBackup($appId, $fileName);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 分步恢复 - 第一步：准备
+     */
+    public function restorePrepare(Request $request, string $appId)
+    {
+        $backupId = $request->input('backup_id') ? (int) $request->input('backup_id') : null;
+        $localFileName = $request->input('local_file_name');
+
+        $result = $this->backupService->prepareRestore($appId, $backupId, $localFileName);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 分步恢复 - 第二步：恢复单表
+     */
+    public function restoreTableStep(Request $request, string $appId)
+    {
+        $sessionId = $request->input('session_id');
+        $table = $request->input('table');
+        $offset = (int) ($request->input('offset', 0));
+
+        if (empty($sessionId) || empty($table)) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, 'session_id 和 table 不能为空'));
+        }
+
+        $result = $this->backupService->restoreTableStep($appId, $sessionId, $table, $offset);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 分步恢复 - 第三步：完成
+     */
+    public function restoreFinish(Request $request, string $appId)
+    {
+        $sessionId = $request->input('session_id');
+        if (empty($sessionId)) {
+            return response()->json(\App\Http\Responses\ApiResponse::error(40001, 'session_id 不能为空'));
+        }
+
+        $result = $this->backupService->finishRestore($appId, $sessionId);
 
         return response()->json($result);
     }

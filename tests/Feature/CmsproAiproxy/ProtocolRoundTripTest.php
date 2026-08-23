@@ -31,6 +31,61 @@ class ProtocolRoundTripTest extends TestCase
     }
 
     /**
+     * OpenAI 出站：必须完整转发 tools/tool_choice，否则上游模型退化为输出 DSML/XML 标签
+     */
+    public function test_openai_outbound_forwards_tools_and_tool_choice()
+    {
+        $channel = $this->makeChannel('openai_compatible');
+        $protocol = new OpenAICompatibleOutboundProtocol($channel);
+
+        $tools = [
+            [
+                'type' => 'function',
+                'function' => [
+                    'name' => 'get_weather',
+                    'description' => '获取天气',
+                    'parameters' => ['type' => 'object', 'properties' => []],
+                ],
+            ],
+        ];
+
+        $canonical = $this->makeCanonicalRequest('gpt-4o');
+        $canonical['tools'] = $tools;
+        $canonical['tool_choice'] = 'auto';
+
+        $payload = $protocol->buildPayload($canonical);
+
+        $this->assertSame($tools, $payload['tools']);
+        $this->assertSame('auto', $payload['tool_choice']);
+    }
+
+    /**
+     * Anthropic 出站：必须完整转发 tools/tool_choice，否则模型退化为输出 XML 标签
+     */
+    public function test_anthropic_outbound_forwards_tools_and_tool_choice()
+    {
+        $channel = $this->makeChannel('anthropic');
+        $protocol = new AnthropicOutboundProtocol($channel);
+
+        $tools = [
+            [
+                'name' => 'get_weather',
+                'description' => '获取天气',
+                'input_schema' => ['type' => 'object', 'properties' => []],
+            ],
+        ];
+
+        $canonical = $this->makeCanonicalRequest('claude-3-opus-20240229');
+        $canonical['tools'] = $tools;
+        $canonical['tool_choice'] = ['type' => 'auto'];
+
+        $payload = $protocol->buildPayload($canonical);
+
+        $this->assertSame($tools, $payload['tools']);
+        $this->assertSame(['type' => 'auto'], $payload['tool_choice']);
+    }
+
+    /**
      * Gemini 出站：标准请求正确转 Gemini contents
      */
     public function test_gemini_outbound_converts_canonical_request()
@@ -79,11 +134,13 @@ class ProtocolRoundTripTest extends TestCase
 
         $lines = iterator_to_array($formatter->toOpenAI($events));
 
-        $this->assertCount(4, $lines);
+        // OpenAI 协议：role chunk + delta chunks + finish_reason chunk + [DONE]
+        $this->assertCount(5, $lines);
         $this->assertStringContainsString('"role":"assistant"', $lines[0]);
         $this->assertStringContainsString('Hello', $lines[1]);
         $this->assertStringContainsString('World', $lines[2]);
-        $this->assertEquals("data: [DONE]\n\n", $lines[3]);
+        $this->assertStringContainsString('"finish_reason":"stop"', $lines[3]);
+        $this->assertEquals("data: [DONE]\n\n", $lines[4]);
     }
 
     /**
@@ -143,6 +200,55 @@ class ProtocolRoundTripTest extends TestCase
         // Anthropic error format
         $lines = iterator_to_array($formatter->toAnthropic($events));
         $this->assertStringContainsString('event: error', $lines[0]);
+    }
+
+    /**
+     * 工具调用消息往返：入站→canonical→出站必须保留 tool_calls / tool_call_id / name
+     * 缺失 tool_call_id 会被上游严格校验拒绝（400 missing field `tool_call_id`）
+     */
+    public function test_tool_call_messages_round_trip_preserved()
+    {
+        $builder = new \App\Apps\CmsproAiproxy\Support\Canonical\CanonicalRequestBuilder();
+
+        $payload = [
+            'model' => 'gpt-4o',
+            'messages' => [
+                ['role' => 'user', 'content' => '北京天气怎么样'],
+                [
+                    'role' => 'assistant',
+                    'content' => null,
+                    'tool_calls' => [
+                        [
+                            'id' => 'call_abc123',
+                            'type' => 'function',
+                            'function' => ['name' => 'get_weather', 'arguments' => '{"city":"北京"}'],
+                        ],
+                    ],
+                ],
+                ['role' => 'tool', 'tool_call_id' => 'call_abc123', 'name' => 'get_weather', 'content' => '晴，25度'],
+            ],
+        ];
+
+        $canonical = $builder->fromOpenAI($payload);
+
+        $channel = $this->makeChannel('openai_compatible');
+        $protocol = new OpenAICompatibleOutboundProtocol($channel);
+        $out = $protocol->buildPayload($canonical);
+
+        $msgs = $out['messages'];
+        $this->assertCount(3, $msgs);
+
+        // assistant 消息保留 tool_calls
+        $this->assertSame('assistant', $msgs[1]['role']);
+        $this->assertSame('call_abc123', $msgs[1]['tool_calls'][0]['id']);
+        $this->assertSame('get_weather', $msgs[1]['tool_calls'][0]['function']['name']);
+        $this->assertSame('{"city":"北京"}', $msgs[1]['tool_calls'][0]['function']['arguments']);
+
+        // tool 消息保留 tool_call_id 和 name
+        $this->assertSame('tool', $msgs[2]['role']);
+        $this->assertSame('call_abc123', $msgs[2]['tool_call_id']);
+        $this->assertSame('get_weather', $msgs[2]['name']);
+        $this->assertSame('晴，25度', $msgs[2]['content']);
     }
 
     protected function makeCanonicalRequest(string $model): array

@@ -19,12 +19,35 @@ class AppMarketService
         return config('apps.market.api_key', '');
     }
 
+    protected function getCmsproVersion(): string
+    {
+        // 优先使用数据库中的系统版本记录（升级后自动更新）
+        $version = system_version();
+        if ($version) {
+            return $version;
+        }
+        // 兜底使用 APP_VERSION 环境变量
+        return (string) config('app.version', '');
+    }
+
     protected function getCacheTtl(): int
     {
         return config('apps.market.cache_ttl', 3600);
     }
 
-    // 核心：给请求加上关闭 SSL 验证的方法
+    protected function getHeaders(): array
+    {
+        $headers = [
+            'Accept' => 'application/json',
+        ];
+
+        if ($this->getApiKey()) {
+            $headers['Authorization'] = 'Bearer ' . $this->getApiKey();
+        }
+
+        return $headers;
+    }
+
     protected function httpClient()
     {
         return Http::withHeaders($this->getHeaders())
@@ -32,6 +55,14 @@ class AppMarketService
                 // 关闭 SSL 证书验证（本地调试用，生产环境请删除这两行）
                 'verify' => false,
             ]);
+    }
+
+    /**
+     * 去除域名 www. 前缀，用于兼容 www 子域名比较
+     */
+    protected function normalizeDomain(string $domain): string
+    {
+        return preg_replace('/^www\./i', '', $domain);
     }
 
     public function getApps(array $params = []): array
@@ -268,19 +299,6 @@ class AppMarketService
         }
     }
 
-    protected function getHeaders(): array
-    {
-        $headers = [
-            'Accept' => 'application/json',
-        ];
-
-        if ($this->getApiKey()) {
-            $headers['Authorization'] = 'Bearer ' . $this->getApiKey();
-        }
-
-        return $headers;
-    }
-
     /**
      * 获取当前站点 site_key
      */
@@ -321,13 +339,14 @@ class AppMarketService
                     ->get($this->getApiUrl() . '/api/market/site/check', [
                         'site_key' => $siteKey,
                         'domain' => $domain,
+                        'cmspro_version' => $this->getCmsproVersion(),
                     ]);
 
                 $result = $response->json();
 
                 if (isset($result['code']) && $result['code'] === 0 && isset($result['data'])) {
                     $data['remote_domain'] = $result['data']['domain'] ?? '';
-                    $data['domain_match'] = ($result['data']['domain'] ?? '') === $domain;
+                    $data['domain_match'] = $this->normalizeDomain($result['data']['domain'] ?? '') === $this->normalizeDomain($domain);
                     $data['remote_registered'] = $result['data']['registered'] ?? false;
                 }
             } catch (\Throwable $e) {
@@ -368,6 +387,7 @@ class AppMarketService
             $params = [
                 'domain' => $domain,
                 'site_key' => $siteKey,
+                'cmspro_version' => $this->getCmsproVersion(),
             ];
             if ($force) {
                 $params['force'] = true;
@@ -435,6 +455,7 @@ class AppMarketService
                 ->post($this->getApiUrl() . '/api/market/site/register', [
                     'domain' => $domain,
                     'site_key' => $siteKey,
+                    'cmspro_version' => $this->getCmsproVersion(),
                 ]);
 
             $result = $response->json();

@@ -14,7 +14,8 @@ class BuildUpgrade extends Command
                             {--desc= : 版本描述}
                             {--from-commit= : 从指定 git commit 开始收集变更}
                             {--dry-run : 仅输出变更清单，不生成文件}
-                            {--force : 跳过交互确认，已存在时自动覆盖}';
+                            {--force : 跳过交互确认，已存在时自动覆盖}
+                            {--no-baseline : 不更新 baseline.json（测试构建时使用）}';
 
     protected $description = '生成代码升级包（cmspro格式），与VersionManager应用对齐';
 
@@ -24,11 +25,19 @@ class BuildUpgrade extends Command
     private array $excludePatterns = [
         '.env', '.env.*',
         'vendor/', 'node_modules/',
-        'storage/logs/', 'storage/framework/cache/', 'storage/framework/sessions/',
+        'storage/',
+        // Laravel 运行时缓存：由 package:discover / config:cache 依据部署环境实际安装的
+        // Composer 包自动生成。若打包分发，会把开发环境的 ServiceProvider 清单覆盖到
+        // 目标服务器，导致目标环境缺失对应扩展包时容器启动失败（全站 500）。
+        'bootstrap/cache/',
         'public/Uploads/',
+        'public/apps/',
+        'public/uploads/',
+        'tests/',
         '*.log', '.git/',
-        'storage/upgrades/',
+        '.phpunit.result.cache',
         'composer.lock',
+        'app/Apps/',
     ];
 
     private array $protectedFiles = [
@@ -121,6 +130,15 @@ class BuildUpgrade extends Command
 
         $this->finalValidation($packageDir, $changes);
 
+        // 发布完成后更新 baseline.json，作为下次发布的基线
+        // dry-run 模式已在前面 return，不会走到这里
+        // --no-baseline 选项跳过更新（测试构建时使用，避免污染基线）
+        if (!$this->option('no-baseline')) {
+            $this->updateBaseline($toVersion);
+        } else {
+            $this->info('已跳过 baseline.json 更新（--no-baseline）');
+        }
+
         $this->info("升级包构建完成：{$packageName}.zip");
 
         return self::SUCCESS;
@@ -153,45 +171,414 @@ class BuildUpgrade extends Command
 
     private function collectChanges(?string $fromCommit): array
     {
+        // 显式指定 --from-commit 时，强制走 git 模式
+        if ($fromCommit) {
+            $this->info("使用 git 模式收集变更（基线 commit: {$fromCommit}）");
+            $changes = $this->collectChangesByGit($fromCommit);
+        } elseif (File::exists($this->upgradeRoot . '/baseline.json')) {
+            // 默认走 baseline 模式（基于上次发布时的文件快照对比）
+            $this->info('使用 baseline 模式收集变更（基于上次发布的文件快照）');
+            $changes = $this->collectChangesByBaseline();
+        } else {
+            // 无 baseline.json，fallback 到 git 模式（合并 HEAD~1 diff 与工作区状态）
+            $this->warn('未检测到 baseline.json，本次使用 git 模式（HEAD~1 diff + 工作区 status）。');
+            $this->warn('发布完成后将自动建立 baseline.json，后续发布会基于此基线对比。');
+            $changes = $this->collectChangesByGit(null);
+        }
+
+        // 自动检测依赖文件：扫描变更文件中的类引用，将缺失的依赖加入 modify 列表
+        $changes = $this->resolveDependencies($changes);
+
+        return $changes;
+    }
+
+    /**
+     * baseline 模式：扫描当前所有非排除文件，与 baseline.json 中记录的文件清单+sha256 对比
+     */
+    private function collectChangesByBaseline(): array
+    {
+        $baselinePath = $this->upgradeRoot . '/baseline.json';
+        $baseline = json_decode(File::get($baselinePath), true);
+        $baselineFiles = $baseline['files'] ?? [];
+
+        $currentFiles = $this->scanCurrentFiles();
+
         $changes = ['added' => [], 'modified' => [], 'deleted' => []];
 
-        if ($fromCommit) {
-            $output = $this->execGitCommand("git diff --name-status {$fromCommit} HEAD");
-        } else {
-            $output = $this->execGitCommand('git diff --name-status HEAD~1 HEAD');
-            if (empty(trim($output))) {
-                $output = $this->execGitCommand('git status --short');
+        foreach ($currentFiles as $path => $hash) {
+            if (!isset($baselineFiles[$path])) {
+                $changes['added'][] = $path;
+            } elseif ($baselineFiles[$path] !== $hash) {
+                $changes['modified'][] = $path;
             }
         }
 
-        if (empty(trim($output))) {
+        foreach ($baselineFiles as $path => $hash) {
+            // 跳过被排除的路径（如 storage/、vendor/、app/Apps/ 等）
+            // 旧 baseline.json 可能包含这些路径的历史快照，不应将其误判为删除
+            if ($this->shouldExclude($path)) continue;
+            if (!isset($currentFiles[$path])) {
+                $changes['deleted'][] = $path;
+            }
+        }
+
+        sort($changes['added']);
+        sort($changes['modified']);
+        sort($changes['deleted']);
+
+        return $changes;
+    }
+
+    /**
+     * 扫描 code/ 目录下所有非排除文件，返回 path => sha256 映射
+     */
+    private function scanCurrentFiles(): array
+    {
+        $result = [];
+        $codeRootLength = strlen($this->codeRoot);
+
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($this->codeRoot, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::LEAVES_ONLY
+        );
+
+        foreach ($iterator as $file) {
+            if (!$file->isFile()) continue;
+
+            $relativePath = str_replace('\\', '/', substr($file->getPathname(), $codeRootLength + 1));
+
+            if ($this->shouldExclude($relativePath)) continue;
+
+            $result[$relativePath] = 'sha256:' . hash_file('sha256', $file->getPathname());
+        }
+
+        ksort($result);
+        return $result;
+    }
+
+    /**
+     * git 模式：合并 git diff（已提交变更）+ git status --short（工作区未提交变更），去重
+     */
+    private function collectChangesByGit(?string $fromCommit): array
+    {
+        // path => 'added' | 'modified' | 'deleted'
+        $classified = [];
+
+        // 第一来源：git diff（已提交变更）
+        if ($fromCommit) {
+            $diffOutput = $this->execGitCommand("git diff --name-status {$fromCommit} HEAD");
+        } else {
+            $diffOutput = $this->execGitCommand('git diff --name-status HEAD~1 HEAD');
+        }
+        $this->parseGitNameStatus($diffOutput, $classified);
+
+        // 第二来源：git status --short（工作区未提交变更，优先级更高，会覆盖 git diff 的分类）
+        $statusOutput = $this->execGitCommand('git status --short');
+        $this->parseGitStatusShort($statusOutput, $classified);
+
+        $changes = ['added' => [], 'modified' => [], 'deleted' => []];
+        foreach ($classified as $path => $type) {
+            $changes[$type][] = $path;
+        }
+
+        sort($changes['added']);
+        sort($changes['modified']);
+        sort($changes['deleted']);
+
+        return $changes;
+    }
+
+    /**
+     * 解析 git diff --name-status 输出
+     * 格式：STATUS<tab>path 或 STATUS<tab>old_path<tab>new_path（R/C 重命名/复制）
+     */
+    private function parseGitNameStatus(string $output, array &$classified): void
+    {
+        if (empty(trim($output))) return;
+
+        foreach (explode("\n", trim($output)) as $line) {
+            $line = trim($line);
+            if (empty($line)) continue;
+
+            $parts = preg_split('/\s+/', $line, 3);
+            if (count($parts) < 2) continue;
+
+            $status = strtoupper($parts[0]);
+            $path = null;
+            $type = null;
+
+            if (in_array($status, ['R', 'C']) && count($parts) >= 3) {
+                // 重命名/复制：取新路径，视为新增
+                $path = $parts[2];
+                $type = 'added';
+            } elseif ($status === 'A') {
+                $path = $parts[1];
+                $type = 'added';
+            } elseif ($status === 'M' || $status === 'T') {
+                $path = $parts[1];
+                $type = 'modified';
+            } elseif ($status === 'D') {
+                $path = $parts[1];
+                $type = 'deleted';
+            } else {
+                $path = $parts[1];
+                $type = 'modified';
+            }
+
+            $relativePath = $this->normalizePath($path);
+            if ($this->shouldExclude($relativePath)) continue;
+
+            $classified[$relativePath] = $type;
+        }
+    }
+
+    /**
+     * 解析 git status --short 输出
+     * 格式：XY<space>path 或 XY<space>old_path -> new_path（R/C 重命名/复制）
+     * X = staged 状态，Y = 工作区状态
+     */
+    private function parseGitStatusShort(string $output, array &$classified): void
+    {
+        if (empty(trim($output))) return;
+
+        foreach (explode("\n", trim($output)) as $line) {
+            $line = rtrim($line);
+            if (empty($line) || strlen($line) < 3) continue;
+
+            $xy = substr($line, 0, 2);
+            $rest = ltrim(substr($line, 2));
+
+            $path = null;
+            $type = null;
+
+            if (str_contains($rest, ' -> ')) {
+                // 重命名/复制：取新路径，视为新增
+                $parts = explode(' -> ', $rest, 2);
+                $path = $parts[1] ?? '';
+                $type = 'added';
+            } else {
+                $path = $rest;
+                $x = strtoupper(substr($xy, 0, 1));
+                $y = strtoupper(substr($xy, 1, 1));
+
+                // 优先级：删除 > 未跟踪 > 新增/重命名 > 修改
+                if ($x === 'D' || $y === 'D') {
+                    $type = 'deleted';
+                } elseif ($x === '?' || $y === '?') {
+                    $type = 'added';
+                } elseif (in_array($x, ['A', 'R', 'C']) || in_array($y, ['A', 'R', 'C'])) {
+                    $type = 'added';
+                } else {
+                    $type = 'modified';
+                }
+            }
+
+            if (empty($path)) continue;
+
+            $relativePath = $this->normalizePath($path);
+            if ($this->shouldExclude($relativePath)) continue;
+
+            $classified[$relativePath] = $type;
+        }
+    }
+
+    /**
+     * 发布完成后，将当前文件清单写入 baseline.json，作为下次发布的基线
+     */
+    private function updateBaseline(string $toVersion): void
+    {
+        $baselinePath = $this->upgradeRoot . '/baseline.json';
+
+        // 备份旧 baseline.json
+        if (File::exists($baselinePath)) {
+            $backupDir = $this->upgradeRoot . '/baseline_backups';
+            File::ensureDirectoryExists($backupDir);
+            $oldBaseline = json_decode(File::get($baselinePath), true);
+            $oldVersion = $oldBaseline['version'] ?? 'unknown';
+            $backupPath = $backupDir . "/baseline_v{$oldVersion}_" . date('Ymd_His') . '.json';
+            File::copy($baselinePath, $backupPath);
+            $this->info("旧 baseline.json 已备份：baseline_backups/baseline_v{$oldVersion}_" . date('Ymd_His') . '.json');
+        }
+
+        $currentFiles = $this->scanCurrentFiles();
+
+        $baseline = [
+            'version' => $toVersion,
+            'generated_at' => date('Y-m-d H:i:s'),
+            'files' => $currentFiles,
+        ];
+
+        File::put($baselinePath, json_encode($baseline, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+        $this->info("baseline.json 已更新（版本: {$toVersion}，文件数: " . count($currentFiles) . "）");
+    }
+
+    /**
+     * 自动检测依赖文件，防止目标服务器因历史升级遗漏而缺失依赖。
+     *
+     * 三层检测机制：
+     * 1. PSR-4 类依赖：扫描变更文件和关键入口文件的 use 语句，将被引用但未纳入变更的类文件加入 modify 列表
+     * 2. 全局函数依赖：扫描变更文件中调用的全局函数，在 composer.json autoload.files 声明的辅助函数文件中搜索定义，若发现则纳入
+     * 3. 关键入口文件：始终扫描系统核心入口文件（bootstrap/app.php、helpers.php 等）的依赖
+     */
+    private function resolveDependencies(array $changes): array
+    {
+        // 系统关键入口文件：始终扫描其依赖，即使未在当前变更列表中
+        $criticalFiles = [
+            'bootstrap/app.php',
+            'bootstrap/providers.php',
+            'app/Http/Kernel.php',
+            'app/Providers/AppServiceProvider.php',
+            'app/Providers/RouteServiceProvider.php',
+            'app/Providers/AuthServiceProvider.php',
+            'app/Providers/EventServiceProvider.php',
+            'app/Providers/BroadcastServiceProvider.php',
+            'routes/web.php',
+            'routes/api.php',
+            'routes/console.php',
+        ];
+
+        // 解析 composer.json autoload.files，纳入全局辅助函数文件
+        $autoloadFiles = $this->parseComposerAutoloadFiles();
+        $criticalFiles = array_merge($criticalFiles, $autoloadFiles);
+
+        $allChanged = array_merge($changes['added'], $changes['modified']);
+        $scanFiles = array_unique(array_merge($allChanged, $criticalFiles));
+        $changedSet = array_flip($allChanged);
+        $missingDeps = [];
+
+        // 预构建全局函数索引：autoload.files 中定义的函数名 → 文件路径
+        $globalFuncIndex = $this->buildGlobalFunctionIndex($autoloadFiles);
+
+        foreach ($scanFiles as $relativePath) {
+            if (!str_ends_with($relativePath, '.php')) continue;
+
+            $fullPath = $this->codeRoot . '/' . $relativePath;
+            if (!File::exists($fullPath)) continue;
+
+            $content = File::get($fullPath);
+
+            // 第一层：提取 use 语句中的类名（如 use App\Http\Middleware\AllowSubdomainCors;）
+            if (preg_match_all('/^use\s+([A-Za-z_][\w\\\\]*);/m', $content, $matches)) {
+                foreach ($matches[1] as $fullClassName) {
+                    $depPath = $this->classToPath($fullClassName);
+                    if ($depPath === null) continue;
+                    if (isset($changedSet[$depPath])) continue;
+                    if ($this->shouldExclude($depPath)) continue;
+                    if (!File::exists($this->codeRoot . '/' . $depPath)) continue;
+
+                    $missingDeps[$depPath] = true;
+                }
+            }
+
+            // 第二层：提取全局函数调用，匹配 autoload.files 中定义的函数
+            if (!empty($globalFuncIndex) && preg_match_all('/\b([a-z_][a-z0-9_]*)\s*\(/i', $content, $funcMatches)) {
+                foreach ($funcMatches[1] as $funcName) {
+                    $funcLower = strtolower($funcName);
+                    if (!isset($globalFuncIndex[$funcLower])) continue;
+
+                    $depPath = $globalFuncIndex[$funcLower];
+                    if (isset($changedSet[$depPath])) continue;
+                    if (isset($missingDeps[$depPath])) continue;
+                    if ($this->shouldExclude($depPath)) continue;
+                    if (!File::exists($this->codeRoot . '/' . $depPath)) continue;
+
+                    $missingDeps[$depPath] = true;
+                }
+            }
+        }
+
+        if (empty($missingDeps)) {
             return $changes;
         }
 
-        foreach (explode("\n", trim($output)) as $line) {
-            if (empty(trim($line))) continue;
+        $deps = array_keys($missingDeps);
+        sort($deps);
 
-            $status = substr(trim($line), 0, 1);
-            $file = trim(substr(trim($line), 1));
-
-            if (empty($file) || $this->shouldExclude($file)) continue;
-
-            $relativePath = $this->normalizePath($file);
-
-            match (strtoupper($status)) {
-                'A' => $changes['added'][] = $relativePath,
-                'M' => $changes['modified'][] = $relativePath,
-                'D' => $changes['deleted'][] = $relativePath,
-                'R', 'C' => $changes['added'][] = $relativePath,
-                default => $changes['modified'][] = $relativePath,
-            };
+        $this->warn('检测到 ' . count($deps) . ' 个依赖文件未被纳入变更，已自动加入 modify 列表：');
+        foreach ($deps as $dep) {
+            $this->line("  ↳ {$dep}");
         }
 
-        $changes['added'] = array_unique($changes['added']);
-        $changes['modified'] = array_unique($changes['modified']);
-        $changes['deleted'] = array_unique($changes['deleted']);
+        $changes['modified'] = array_values(array_unique(array_merge($changes['modified'], $deps)));
+        sort($changes['modified']);
 
         return $changes;
+    }
+
+    /**
+     * 解析 composer.json 的 autoload.files 配置，返回辅助函数文件相对路径列表
+     */
+    private function parseComposerAutoloadFiles(): array
+    {
+        $composerPath = $this->codeRoot . '/composer.json';
+        if (!File::exists($composerPath)) {
+            return [];
+        }
+
+        $composer = json_decode(File::get($composerPath), true);
+        if (!is_array($composer)) {
+            return [];
+        }
+
+        $files = $composer['autoload']['files'] ?? [];
+        $result = [];
+        foreach ($files as $file) {
+            $file = $this->normalizePath($file);
+            if (File::exists($this->codeRoot . '/' . $file)) {
+                $result[] = $file;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * 构建"全局函数名 → 定义文件路径"的索引
+     *
+     * 扫描 autoload.files 声明的文件，提取其中通过 function 定义的函数名，
+     * 用于后续匹配变更文件中的全局函数调用。
+     */
+    private function buildGlobalFunctionIndex(array $autoloadFiles): array
+    {
+        $index = [];
+        foreach ($autoloadFiles as $relativePath) {
+            $fullPath = $this->codeRoot . '/' . $relativePath;
+            if (!File::exists($fullPath)) continue;
+
+            $content = File::get($fullPath);
+
+            // 匹配 function xxx( 形式的函数定义（不含方法定义中的 $this->、:: 前缀）
+            // 同时匹配 if (!function_exists('xxx')) 形式的守卫
+            if (preg_match_all('/\bfunction\s+([a-z_][a-z0-9_]*)\s*\(/i', $content, $matches)) {
+                foreach ($matches[1] as $funcName) {
+                    $funcLower = strtolower($funcName);
+                    // 仅索引第一个定义，避免重复覆盖
+                    if (!isset($index[$funcLower])) {
+                        $index[$funcLower] = $relativePath;
+                    }
+                }
+            }
+        }
+
+        return $index;
+    }
+
+    /**
+     * 将完整类名转换为相对文件路径（PSR-4 映射）
+     * App\Http\Middleware\AllowSubdomainCors → app/Http/Middleware/AllowSubdomainCors.php
+     */
+    private function classToPath(string $fullClassName): ?string
+    {
+        // 仅处理 App\ 命名空间（项目自有类）
+        if (!str_starts_with($fullClassName, 'App\\')) {
+            return null;
+        }
+
+        $relative = substr($fullClassName, 4); // 去掉 App\
+        $path = 'app/' . str_replace('\\', '/', $relative) . '.php';
+
+        return $path;
     }
 
     private function execGitCommand(string $command): string
@@ -209,6 +596,11 @@ class BuildUpgrade extends Command
 
     private function shouldExclude(string $file): bool
     {
+        // 排除根目录下的 PHP 文件（测试遗留文件）
+        if (!str_contains($file, '/') && str_ends_with($file, '.php')) {
+            return true;
+        }
+
         foreach ($this->excludePatterns as $pattern) {
             if (str_starts_with($pattern, '*.')) {
                 if (str_ends_with($file, substr($pattern, 1))) return true;
@@ -337,8 +729,9 @@ class BuildUpgrade extends Command
 
     private function collectMigrations(string $packageDir, array $changes): void
     {
+        // 仅收集系统级迁移文件（database/migrations/）
+        // 应用级迁移（app/Apps/*/Migrations/）通过 Appstore 独立处理，不纳入系统升级包
         $migrationFiles = [];
-        $appMigrations = [];
 
         foreach (array_merge($changes['added'], $changes['modified']) as $relativePath) {
             if (preg_match('#^database/migrations/(.+\.php)$#', $relativePath, $m)) {
@@ -348,28 +741,15 @@ class BuildUpgrade extends Command
                     'dest' => $packageDir . '/migrations/' . $m[1],
                 ];
             }
-
-            if (preg_match('#^app/Apps/([^/]+)/Migrations/(.+\.php)$#', $relativePath, $m)) {
-                $appName = $m[1];
-                $fileName = $m[2];
-                $appMigrations[] = [
-                    'source' => $this->codeRoot . '/app/Apps/' . $appName . '/Migrations/' . $fileName,
-                    'name' => $fileName,
-                    'dest' => $packageDir . '/migrations/' . $fileName,
-                    'app' => $appName,
-                ];
-            }
         }
 
-        $allMigrations = array_merge($migrationFiles, $appMigrations);
-
-        if (empty($allMigrations)) {
+        if (empty($migrationFiles)) {
             $this->info('无数据库迁移文件');
             return;
         }
 
         $copied = 0;
-        foreach ($allMigrations as $migration) {
+        foreach ($migrationFiles as $migration) {
             if (File::exists($migration['source'])) {
                 File::ensureDirectoryExists(dirname($migration['dest']));
                 File::copy($migration['source'], $migration['dest']);
@@ -377,7 +757,7 @@ class BuildUpgrade extends Command
             }
         }
 
-        $this->info("已收集 {$copied} 个迁移文件到 migrations/（系统级 " . count($migrationFiles) . '，应用级 ' . count($appMigrations) . '）');
+        $this->info("已收集 {$copied} 个系统级迁移文件到 migrations/");
     }
 
     private function generateScripts(string $packageDir): void

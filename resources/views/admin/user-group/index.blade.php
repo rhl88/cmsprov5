@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/admin.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container">
@@ -48,7 +49,7 @@
     </div>
 
     <script type="text/html" id="group-toolbar">
-        <button class="layui-btn layui-btn-sm" lay-event="add">
+        <button class="layui-btn layui-btn-sm" lay-event="add" data-permission="admin.user-group.store">
             <i class="layui-icon layui-icon-add-1"></i> 新增
         </button>
     </script>
@@ -81,8 +82,8 @@
 
     <script type="text/html" id="group-bar">
         <div class="layui-btn-container">
-            <a class="layui-btn layui-btn-xs" lay-event="edit">编辑</a>
-            <a class="layui-btn layui-btn-danger layui-btn-xs" lay-event="del">删除</a>
+            <a class="layui-btn layui-btn-xs" lay-event="edit" data-permission="admin.user-group.update">编辑</a>
+            <a class="layui-btn layui-btn-danger layui-btn-xs" lay-event="del" data-permission="admin.user-group.destroy">删除</a>
         </div>
     </script>
 </div>
@@ -104,6 +105,13 @@
                         window.location.href = '/admin/login?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
                     });
                 }
+            }
+        });
+
+        // 根据权限隐藏工具栏按钮
+        $('#group-toolbar [data-permission]').each(function() {
+            if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                $(this).hide();
             }
         });
 
@@ -144,6 +152,14 @@
                     "count": res.data && res.data.pagination ? res.data.pagination.total : 0,
                     "data": res.data ? res.data.items : []
                 };
+            },
+            done: function() {
+                // 根据权限隐藏行内操作按钮
+                $('td [data-permission]').each(function() {
+                    if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                        $(this).hide();
+                    }
+                });
             }
         });
 

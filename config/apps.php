@@ -7,6 +7,8 @@ return [
     'table_prefix' => 'app_',
     'db_table_prefix' => 'app_',
 
+    'site_key' => env('CMSPRO_SITE_KEY', ''),
+
     'market' => [
         'enabled' => env('APP_MARKET_ENABLED', true),
         'api_url' => env('APP_MARKET_URL', 'https://market.cmspro.com'),

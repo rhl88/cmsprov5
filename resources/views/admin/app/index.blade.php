@@ -9,28 +9,61 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/admin.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
+    <link rel="stylesheet" href="{{ asset('apps/cmspro.mddoc/lib/highlight.js/styles/github-dark.min.css') }}">
     <style>
     .layui-layer-loading .layui-layer-content { white-space: nowrap; }
+    .layui-btn+.layui-btn { margin-left: 0px; }
     .app-card-wrap { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; padding: 10px 0; }
-    .app-card { background: #fff; border-radius: 8px; border: 1px solid #e6e6e6; padding: 16px 20px; transition: all 0.2s; position: relative; display: flex; flex-direction: column; gap: 10px; height:100%; box-sizing:border-box; }
+    .app-card { background: #fff; border-radius: 8px; border: 1px solid #e6e6e6; padding: 16px 10px; transition: all 0.2s; position: relative; display: flex; flex-direction: column; gap: 10px; height:100%; box-sizing:border-box; }
     .app-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
     .app-card-top { display:flex; gap:14px; align-items:flex-start; }
     .app-card-icon { width: 56px; height:56px; border-radius: 14px; display:flex; align-items:center; justify-content:center; font-size:24px; color:#fff; flex-shrink:0; background:#f0f0f0; overflow:hidden; }
     .app-card-icon img { width:100%;height:100%;object-fit:cover;border-radius:14px; }
-    .app-card-body { flex:1; min-width:0; }
+    .app-card-body { flex:1; min-width:0; position:relative; }
     .app-card-head { display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin-bottom:6px; }
-    .app-card-head-row { display:flex;align-items:center;gap:8px;flex-wrap:wrap; }
-    .app-card-name { font-size:16px;font-weight:600;color:#333; }
+    .app-card-head-row { display:flex;align-items:center;gap:8px;flex-wrap:nowrap;width:100%; }
+    .app-card-name { font-size:16px;font-weight:600;color:#333;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+    .app-card-help { position:absolute; top:-2px; right:0; width:18px; height:18px; line-height:18px; text-align:center; border-radius:50%; background:#1e9fff; color:#fff !important; font-size:11px; font-weight:bold; cursor:pointer; text-decoration:none; transition:background 0.2s; z-index:2; }
+    .app-card-help:hover { background:#0c87eb; color:#fff !important; }
     .app-card-backup-btn { margin-left:auto;font-size:12px;padding:2px 8px;border-radius:4px;cursor:pointer;background:#e3f2fd;color:#1976d2;border:1px solid #bbdefb;transition:all 0.2s; }
     .app-card-backup-btn:hover { background:#1976d2;color:#fff; }
+    .app-card-doc-btn { margin-left:auto;font-size:12px;padding:2px 8px;border-radius:4px;cursor:pointer;background:#ede7f6;color:#5e35b1;border:1px solid #d1c4e9;transition:all 0.2s; }
+    .app-card-doc-btn:hover { background:#5e35b1;color:#fff; }
+    /* ===== 文档弹层 Markdown 正文样式（参考 mddoc Home） ===== */
+    .doc-markdown-body h1 { font-size:24px;font-weight:600;border-bottom:2px solid #1890ff;padding-bottom:10px;margin:0 0 20px; }
+    .doc-markdown-body h2 { font-size:20px;font-weight:600;border-left:4px solid #1890ff;padding-left:12px;margin:28px 0 16px; }
+    .doc-markdown-body h3, .doc-markdown-body h4, .doc-markdown-body h5, .doc-markdown-body h6 { font-weight:600;margin:22px 0 12px; }
+    .doc-markdown-body h3 { font-size:17px; }
+    .doc-markdown-body h4 { font-size:15px; }
+    .doc-markdown-body h5, .doc-markdown-body h6 { font-size:14px; color:#666; }
+    .doc-markdown-body p { margin:0 0 16px; line-height:1.8; }
+    .doc-markdown-body ul, .doc-markdown-body ol { margin:0 0 16px; padding-left:24px; }
+    .doc-markdown-body li { margin-bottom:6px; line-height:1.8; }
+    .doc-markdown-body a { color:#1890ff; text-decoration:none; }
+    .doc-markdown-body a:hover { color:#096dd9; text-decoration:underline; }
+    .doc-markdown-body table { width:100%; border-collapse:collapse; margin:16px 0; font-size:13px; }
+    .doc-markdown-body th { background:#e6f7ff; color:#096dd9; font-weight:600; text-align:left; padding:10px 14px; border-bottom:2px solid #1890ff; }
+    .doc-markdown-body td { padding:10px 14px; border-bottom:1px solid #e8e8e8; vertical-align:top; }
+    .doc-markdown-body tr:last-child td { border-bottom:none; }
+    .doc-markdown-body tr:hover td { background:#fafafa; }
+    .doc-markdown-body blockquote { margin:16px 0; padding:12px 20px; border-left:4px solid #1890ff; background:#e6f7ff; color:#666; border-radius:0 4px 4px 0; }
+    .doc-markdown-body blockquote p { margin:0 0 8px; }
+    .doc-markdown-body blockquote p:last-child { margin-bottom:0; }
+    .doc-markdown-body hr { border:none; height:1px; background:#e8e8e8; margin:24px 0; }
+    .doc-markdown-body pre { background:#0d1117; border-radius:6px; padding:16px 20px; margin:16px 0; overflow:auto; }
+    .doc-markdown-body pre code { background:transparent; padding:0; color:#e6edf3; }
+    .doc-markdown-body code { font-family:Consolas, Monaco, 'Courier New', monospace; font-size:13px; }
+    .doc-markdown-body p code, .doc-markdown-body li code, .doc-markdown-body td code, .doc-markdown-body th code { background:rgba(0,0,0,0.05); padding:2px 6px; border-radius:4px; color:#d73a49; }
+    .doc-markdown-body img { max-width:100%; }
+    .doc-toc-active { color:#1890ff !important; background:#e6f7ff; border-left:2px solid #1890ff !important; }
     .app-card-version { background:#e8f5e9;color:#4caf50;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:500; }
     .app-card-desc { font-size:13px;color:#999;line-height:1.7;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden; margin-bottom:4px; }
     .app-card-badge { display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px; }
     .app-card-badge.enabled { background:#e8f5e9;color:#4caf50; }
     .app-card-badge.installed { background:#fff3e0;color:#ff9800; }
     .app-card-badge.disabled { background:#fce4ec;color:#f44336; }
-    .app-card-system { position:absolute;top:10px;right:10px;background:#e3f2fd;color:#1976d2;padding:2px 6px;border-radius:3px;font-size:11px; }
-    .app-card-actions { display:flex;gap:6px;flex-wrap:nowrap; margin-top:auto; }
+    .app-card-system { position: absolute; top: -10px; left: -10px; background: #e3f2fd; color: #1976d2; padding: 2px 3px; border-radius: 8px; font-size: 11px; }    .app-card-actions { display:flex;gap:6px;flex-wrap:nowrap; margin-top:auto; }
+    .app-card-update { position: absolute; top: -10px; right: -10px; background: #e3f2fd; color: #1976d2; padding: 2px 3px; border-radius: 8px; font-size: 11px; }    .app-card-actions { display:flex;gap:6px;flex-wrap:nowrap; margin-top:auto; }
     .app-stats { display: flex; gap: 20px; margin-bottom: 20px; padding: 15px 20px; background: #fff; border-radius: 8px; border: 1px solid #e6e6e6; }
     .app-stats-item { font-size: 13px; color: #666; }
     .app-stats-item span { font-weight: 600; color: #333; font-size: 18px; margin-right: 4px; }
@@ -56,6 +89,7 @@
     .app-tab.active { color: #1e9fff; }
     .app-tab.active::after { content: ''; position: absolute; bottom: -2px; left: 0; right: 0; height: 2px; background: #1e9fff; }
     </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container">
@@ -92,6 +126,15 @@
 
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/marked/marked.min.js') }}"></script>
+<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/highlight.min.js') }}"></script>
+<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/bash.min.js') }}"></script>
+<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/css.min.js') }}"></script>
+<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/javascript.min.js') }}"></script>
+<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/json.min.js') }}"></script>
+<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/php.min.js') }}"></script>
+<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/sql.min.js') }}"></script>
+<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/xml.min.js') }}"></script>
 <script>
 layui.use(['jquery', 'layer', 'form'], function(){
     var $ = layui.jquery,
@@ -128,6 +171,23 @@ layui.use(['jquery', 'layer', 'form'], function(){
         if (!icon) return '<i class="fa fa-puzzle-piece"></i>';
         if (/^(fa |layui-icon)/.test(icon)) return '<i class="' + icon + '"></i>';
         return '<img src="'+resolveIconUrl(icon)+'" onerror="this.style.display=\'none\';this.nextElementSibling||(this.parentNode.innerHTML+=\'<i class=\\\'fa fa-puzzle-piece\\\'></i>\');">';
+    }
+
+    // 错误信息弹窗：替代 layer.msg，长错误信息（如路由冲突明细）不会一闪而过
+    function showErrorDialog(message) {
+        var content = String(message || '操作失败').replace(/\n/g, '<br>');
+        // 依赖应用未安装/未启用时，追加应用市场引导提示
+        var depMatch = String(message || '').match(/依赖应用「(.+?)」未(安装|启用)/);
+        if (depMatch) {
+            content += '<br><span style="color:#ff9800;">请到应用市场搜索「' + depMatch[1] + '」应用安装并启用。</span>';
+        }
+        layer.open({
+            type: 1,
+            title: '操作失败',
+            area: ['560px', 'auto'],
+            content: '<div style="padding:20px;max-height:400px;overflow-y:auto;font-size:13px;color:#333;line-height:1.9;word-break:break-all;">' + content + '</div>',
+            btn: ['确定']
+        });
     }
 
     function openUploadDialog(title, submitUrl, onSuccess, extraData) {
@@ -249,7 +309,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                                     if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
                                 });
                             } else {
-                                layer.msg(res.message, {icon:2, time:3000});
+                                showErrorDialog(res.message || '操作失败');
                             }
                         },
                         error: function(xhr) {
@@ -267,11 +327,11 @@ layui.use(['jquery', 'layer', 'form'], function(){
                                     return;
                                 }
                                 if (res && res.message) {
-                                    layer.msg(res.message, {icon:2, time:3000});
+                                    showErrorDialog(res.message);
                                     return;
                                 }
                             } catch(e) {}
-                            layer.msg('操作失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')', {icon:2, time:3000});
+                            showErrorDialog('操作失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')');
                         }
                     });
                 });
@@ -365,7 +425,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 else if (app.status === 2) { statusBadge = '<span class="app-card-badge disabled">已禁用</span>'; disabled++; }
 
                 var systemTag = app.is_system ? '<span class="app-card-system">系统</span>' : '';
-                var updateBadge = app.has_update ? '<span class="app-card-system" style="background:#fff3e0;color:#ff9800;">有更新</span>' : '';
+                var updateBadge = app.has_update ? '<span class="app-card-update" style="background:#fff3e0;color:#ff9800;">有更新</span>' : '';
 
                 var actions = '';
                 if (app.status === 1) {
@@ -376,7 +436,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 if (app.has_update) {
                     actions += '<button class="layui-btn layui-btn-sm layui-btn-normal" onclick="upgradeApp(\''+app.app_id+'\',\''+app.name.replace(/'/g, "\\'")+'\')"><i class="fa fa-cloud-download"></i> 在线升级</button>';
                 }
-                actions += '<button class="layui-btn layui-btn-sm" onclick="manualUpgrade(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-upload"></i> 手动升级</button>';
+                actions += '<button class="layui-btn layui-btn-sm" onclick="manualUpgrade(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-upload"></i> 手动</button>';
                 actions += '<button class="layui-btn layui-btn-sm layui-btn-primary" onclick="exportApp(\''+app.app_id+'\',\''+app.name+'\')">导出</button>';
                 var hasConfig = app.manifest && app.manifest.config_groups && app.manifest.config_groups.length > 0;
                 if (hasConfig) {
@@ -392,6 +452,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     + '<div class="app-card-top">'
                     + '<div class="app-card-icon">' + renderAppIcon(app.icon, app.icon_url) + '</div>'
                     + '<div class="app-card-body">'
+                    + (app.forum_url ? '<a class="app-card-help" href="'+app.forum_url+'" target="_blank" rel="noopener noreferrer" title="应用文档">?</a>' : '')
                     + '<div class="app-card-head">'
                     + '<div class="app-card-head-row">'
                     + '<span class="app-card-name">'+app.name+'</span>'
@@ -401,6 +462,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     + '<span class="app-card-version">v'+app.version+'</span>'
                     + statusBadge
                     + (app.author ? '<span style="font-size:13px;color:#999;">by '+app.author+'</span>' : '')
+                    + '<span class="app-card-doc-btn" onclick="openAppDocs(\''+app.app_id+'\',\''+app.name.replace(/'/g, "\\'")+'\')"><i class="fa fa-book"></i> 文档</span>'
                     + '</div></div>'
                     + '</div></div>'
                     + '<div class="app-card-desc">'+(app.description||'')+'</div>'
@@ -435,6 +497,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 + '<span class="app-card-version">v'+app.version+'</span>'
                 + '<span class="app-card-badge installed">未安装</span>'
                 + (app.author ? '<span style="font-size:13px;color:#999;">by '+app.author+'</span>' : '')
+                + '<span class="app-card-doc-btn" onclick="openAppDocs(\''+app.app_id+'\',\''+app.name.replace(/'/g, "\\'")+'\')"><i class="fa fa-book"></i> 文档</span>'
                 + '</div></div>'
                 + '</div></div>'
                 + '<div class="app-card-desc">'+(app.description||'')+'</div>'
@@ -466,7 +529,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                             if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
                         });
                     } else {
-                        layer.msg(res.message, {icon:2, time:3000});
+                        showErrorDialog(res.message || '安装失败');
                     }
                 },
                 error: function(xhr) {
@@ -483,11 +546,11 @@ layui.use(['jquery', 'layer', 'form'], function(){
                             return;
                         }
                         if (res && res.message) {
-                            layer.msg(res.message, {icon:2, time:3000});
+                            showErrorDialog(res.message);
                             return;
                         }
                     } catch(e) {}
-                    layer.msg('安装失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')', {icon:2, time:3000});
+                    showErrorDialog('安装失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')');
                 }
             });
         });
@@ -583,7 +646,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 var html = '<div style="padding:15px;">';
                 updates.forEach(function(u) {
                     var safeName = u.name.replace(/'/g, "\\'");
-                    var versionsJson = JSON.stringify(u.available_versions || []);
+                    var versionsJson = JSON.stringify(u.available_versions || []).replace(/"/g, '&quot;');
                     html += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
                         + '<strong>'+u.name+'</strong> '
                         + '<span style="color:#999;">v'+u.current_version+'</span> → '
@@ -791,6 +854,12 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 + '</div>';
         });
 
+        // 追加「一键升级到最新版」单选选项（逐级自动升级）
+        radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
+            + '<input type="radio" name="upgrade_version" value="__auto__" title="一键升级到最新版">'
+            + '<i class="fa fa-question-circle" id="autoUpgradeTip" style="color:#999;cursor:pointer;margin-left:4px;"></i>'
+            + '</div>';
+
         radioHtml += '</form></div>';
 
         layer.open({
@@ -799,8 +868,12 @@ layui.use(['jquery', 'layer', 'form'], function(){
             area: ['500px', '450px'],
             content: radioHtml,
             btn: ['我已备份，确认升级', '先去备份', '取消'],
-            success: function() {
+            success: function(layero, index) {
                 layui.form.render('radio');
+                // 「一键升级到最新版」问号图标：鼠标悬停显示 layui tips 说明
+                layero.find('#autoUpgradeTip').off('mouseenter').on('mouseenter', function() {
+                    layer.tips('按版本自动升级到最新（逐级升级，任一步失败即停止）！', this, {tips: [1, '#666']});
+                });
             },
             btn2: function() {
                 // 打开备份对话框，不关闭当前对话框
@@ -814,7 +887,12 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     return;
                 }
                 layer.close(idx);
-                doUpgrade(appId, targetVersion);
+                if (targetVersion === '__auto__') {
+                    // 一键升级到最新版：逐级自动升级
+                    startAutoUpgrade({ appId: appId, appName: appName, versions: availableVersions });
+                } else {
+                    doUpgrade(appId, targetVersion);
+                }
             }
         });
     };
@@ -834,6 +912,49 @@ layui.use(['jquery', 'layer', 'form'], function(){
         }).fail(function() {
             layer.close(loadIdx);
             layer.msg('升级失败，请检查网络连接', {icon:2});
+        });
+    }
+
+    // 一键升级到最新版：从当前版本逐级升级，任一步失败即停止并报错
+    function startAutoUpgrade(ctx) {
+        var versions = (ctx.versions || []).slice();
+        if (versions.length === 0) {
+            layer.msg('没有可用的升级版本', {icon:2});
+            return;
+        }
+        runAutoUpgradeStep(ctx.appId, ctx.appName, versions, 0);
+    }
+
+    function runAutoUpgradeStep(appId, appName, versions, step) {
+        if (step >= versions.length) {
+            layer.msg('已升级到最新版本', {icon:1}, function() {
+                loadApps();
+            });
+            return;
+        }
+        var targetVersion = versions[step].version;
+        var loadIdx = layer.load(2, {content:'正在自动升级（' + (step + 1) + '/' + versions.length + '）到 v' + targetVersion + '...', time:0});
+        $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
+            layer.close(loadIdx);
+            if (res.code === 0) {
+                // 本步成功，继续下一步
+                runAutoUpgradeStep(appId, appName, versions, step + 1);
+            } else if (res.code === 50010 && (res.message || '').indexOf('没有可用的更新') !== -1) {
+                // 已升级到最新版，后端提示无可用更新，视为升级完成
+                layer.msg('已升级到最新版本', {icon:1}, function() {
+                    loadApps();
+                });
+            } else {
+                // 任一步失败即停止并报错
+                layer.msg('自动升级在第 ' + (step + 1) + ' 步（v' + targetVersion + '）失败：' + (res.message || '未知错误'), {icon:2}, function() {
+                    loadApps();
+                });
+            }
+        }).fail(function() {
+            layer.close(loadIdx);
+            layer.msg('自动升级在第 ' + (step + 1) + ' 步（v' + targetVersion + '）失败：网络错误', {icon:2}, function() {
+                loadApps();
+            });
         });
     }
 
@@ -1053,7 +1174,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     var actions = '';
                     if (b.status === 1) {
                         actions += '<button class="layui-btn layui-btn-xs layui-btn-warm" onclick="downloadAppBackup('+b.id+')"><i class="fa fa-download"></i> 导出</button> ';
-                        actions += '<button class="layui-btn layui-btn-xs" onclick="restoreAppBackup('+b.id+',\''+appName+'\')"><i class="fa fa-undo"></i> 恢复</button> ';
+                        actions += '<button class="layui-btn layui-btn-xs" onclick="restoreAppBackup('+b.id+',\''+appId+'\',\''+appName+'\')"><i class="fa fa-undo"></i> 恢复</button> ';
                     }
                     actions += '<button class="layui-btn layui-btn-xs layui-btn-danger" onclick="deleteAppBackup('+b.id+',\''+appId+'\',\''+appName+'\')"><i class="fa fa-trash"></i> 删除</button>';
                     listHtml += '<tr>'
@@ -1179,29 +1300,50 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
         function backupNextTable(index, tables) {
             if (index >= tables.length) {
-                // 所有表备份完成，执行 finish
                 doFinish();
                 return;
             }
-
             var table = tables[index];
-            updateProgress(index, tables.length, '正在备份表 ' + (index+1) + '/' + tables.length, table);
+            // 开始备份当前表的第一页
+            backupTablePage(index, tables, table, null);
+        }
+
+        function backupTablePage(index, tables, table, lastId) {
+            var postData = { session_id: sessionId, table: table, volume_size: volumeSize };
+            if (lastId !== null) {
+                postData.last_id = lastId;
+            }
+
+            updateProgress(index, tables.length, '正在备份表 ' + (index+1) + '/' + tables.length,
+                lastId === null ? table : (table + ' | 正在分页处理...'));
 
             $.ajax({
                 url: '/api/admin/apps/' + aid + '/backups/table',
                 type: 'POST',
-                data: { session_id: sessionId, table: table, volume_size: volumeSize },
-                timeout: 600000, // 10分钟
+                data: postData,
+                timeout: 300000, // 5分钟/页
                 success: function(res) {
                     if (res.code !== 0) {
                         layer.close(layerIdx);
                         layer.msg(res.message || '表备份失败', {icon:2});
                         return;
                     }
-                    var detail = '已生成 ' + (res.data.volume_count || 0) + ' 个分卷文件';
-                    updateProgress(index + 1, tables.length, '表 ' + table + ' 备份完成', detail);
-                    // 继续下一张表
-                    backupNextTable(index + 1, tables);
+
+                    var d = res.data;
+                    if (d.has_more) {
+                        // 该表还有下一页 → 继续分页
+                        var processed = d.last_id || 0;
+                        var total = d.total_rows || 0;
+                        var pct = total > 0 ? Math.round(processed / total * 100) : 0;
+                        var detail = '第 ' + d.page + ' 页，已处理 ' + processed + '/' + total + ' 行 (' + pct + '%)';
+                        updateProgress(index, tables.length, '正在备份表 ' + (index+1) + '/' + tables.length, detail);
+                        backupTablePage(index, tables, table, d.last_id);
+                    } else {
+                        // 该表已全部完成 → 下一张表
+                        var detail = '已完成 ' + (d.total_rows || 0) + ' 行';
+                        updateProgress(index + 1, tables.length, '表 ' + table + ' 备份完成', detail);
+                        backupNextTable(index + 1, tables);
+                    }
                 },
                 error: function() {
                     layer.close(layerIdx);
@@ -1251,24 +1393,11 @@ layui.use(['jquery', 'layer', 'form'], function(){
         }
     };
 
-    window.restoreAppBackup = function(backupId, appName) {
+    window.restoreAppBackup = function(backupId, appId, appName) {
         layer.confirm('确定要从备份恢复「' + appName + '」吗？<br><br><span style="color:#ff5722;font-size:13px;font-weight:600;">警告：恢复操作将覆盖当前应用的数据表和程序文件，此操作不可逆！</span>', {icon:0, title:'确认恢复'}, function(idx) {
             layer.close(idx);
-            var loadIdx = layer.load(2, {content:'正在恢复...', time:0});
-            $.post('/api/admin/apps/backups/' + backupId + '/restore', function(res) {
-                layer.close(loadIdx);
-                if (res.code === 0) {
-                    layer.msg('恢复成功', {icon:1}, function() {
-                        layer.closeAll();
-                        loadApps();
-                    });
-                } else {
-                    layer.msg(res.message || '恢复失败', {icon:2});
-                }
-            }).fail(function() {
-                layer.close(loadIdx);
-                layer.msg('恢复请求失败', {icon:2});
-            });
+            layer.closeAll();
+            doRestoreWithProgress(appId, { backup_id: backupId }, appName);
         });
     };
 
@@ -1347,9 +1476,17 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     };
 
-    // 导入恢复弹窗
+    // 导入恢复弹窗（含上传文件 + 从服务器选择）
     window.openImportDialog = function(appId, appName) {
+        // 两个 Tab 的内容区域
         var contentHtml = '<div style="padding:20px;">'
+            + '<div style="display:flex;border-bottom:1px solid #e6e6e6;margin-bottom:16px;">'
+            + '<button class="import-tab active" data-tab="upload" style="padding:8px 20px;border:none;background:none;cursor:pointer;font-size:14px;font-weight:500;color:#1e9fff;border-bottom:2px solid #1e9fff;">上传文件</button>'
+            + '<button class="import-tab" data-tab="server" style="padding:8px 20px;border:none;background:none;cursor:pointer;font-size:14px;font-weight:500;color:#999;border-bottom:2px solid transparent;">从服务器选择</button>'
+            + '</div>'
+
+            // Tab 1: 上传文件
+            + '<div id="importTabUpload">'
             + '<div style="background:#fff3e0;padding:12px 15px;border-radius:6px;margin-bottom:16px;font-size:13px;color:#e65100;">'
             + '<p style="font-weight:600;margin-bottom:6px;">跨站点导入说明</p>'
             + '<ul style="padding-left:18px;margin:0;">'
@@ -1373,12 +1510,22 @@ layui.use(['jquery', 'layer', 'form'], function(){
             + '</div></div>'
             + '<div style="text-align:center;margin-top:15px;">'
             + '<button type="button" class="layui-btn layui-btn-disabled" id="dlgBtnDoImport" disabled><i class="fa fa-cloud-upload"></i> 确认导入恢复</button>'
-            + '</div></div>';
+            + '</div></div>'
+
+            // Tab 2: 从服务器选择
+            + '<div id="importTabServer" style="display:none;">'
+            + '<div style="background:#e8eaf6;padding:10px 14px;border-radius:6px;margin-bottom:12px;font-size:13px;color:#283593;">'
+            + '<i class="fa fa-server"></i> 从服务器本地备份文件恢复，无需上传，不受文件大小限制'
+            + '</div>'
+            + '<div id="dlgServerFileList"><div style="text-align:center;padding:20px;color:#999;">加载中...</div></div>'
+            + '</div>'
+
+            + '</div>';
 
         layer.open({
             type: 1,
-            title: '从备份包恢复「' + appName + '」',
-            area: ['500px', '420px'],
+            title: '导入恢复「' + appName + '」',
+            area: ['580px', '480px'],
             content: contentHtml,
             success: function(layero) {
                 var fileInput = $('<input type="file" accept=".zip" style="position:absolute;top:0;left:0;width:0;height:0;opacity:0;">');
@@ -1388,7 +1535,69 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 var importZone = layero.find('#dlgImportZone');
                 var fileInfo = layero.find('#dlgImportFileInfo');
                 var btnDoImport = layero.find('#dlgBtnDoImport');
+                var serverTabLoaded = false;
 
+                // Tab 切换
+                layero.on('click', '.import-tab', function() {
+                    var tab = $(this).data('tab');
+                    layero.find('.import-tab').removeClass('active').css({color:'#999', borderBottom:'2px solid transparent'});
+                    $(this).addClass('active').css({color:'#1e9fff', borderBottom:'2px solid #1e9fff'});
+
+                    if (tab === 'upload') {
+                        layero.find('#importTabUpload').show();
+                        layero.find('#importTabServer').hide();
+                    } else {
+                        layero.find('#importTabUpload').hide();
+                        layero.find('#importTabServer').show();
+                        // 懒加载服务器文件列表
+                        if (!serverTabLoaded) {
+                            serverTabLoaded = true;
+                            loadServerFiles(layero);
+                        }
+                    }
+                });
+
+                // 加载服务器本地备份文件列表
+                function loadServerFiles(lyr) {
+                    var listEl = lyr.find('#dlgServerFileList');
+                    listEl.html('<div style="text-align:center;padding:20px;color:#999;"><i class="fa fa-spinner fa-spin"></i> 正在读取...</div>');
+                    $.get('/api/admin/apps/' + appId + '/backups/local-files', function(res) {
+                        if (res.code !== 0) {
+                            listEl.html('<div style="text-align:center;padding:20px;color:#f44336;">' + (res.message || '读取失败') + '</div>');
+                            return;
+                        }
+                        var files = res.data || [];
+                        if (files.length === 0) {
+                            listEl.html('<div style="text-align:center;padding:40px 0;color:#999;">'
+                                + '<i class="fa fa-folder-open" style="font-size:36px;display:block;margin-bottom:10px;"></i>'
+                                + '<p>服务器备份目录中暂无 .zip 文件</p>'
+                                + '<p style="font-size:12px;margin-top:6px;">请先将备份包上传至：/storage/app_backups/' + appId + '/</p>'
+                                + '</div>');
+                            return;
+                        }
+                        var html = '<div style="margin-bottom:8px;font-size:12px;color:#999;">'
+                            + '<i class="fa fa-info-circle"></i> 文件位于 /storage/app_backups/' + appId + '/ 目录'
+                            + '</div>'
+                            + '<table class="layui-table" style="margin:0;">'
+                            + '<colgroup><col><col width="90"><col width="140"><col width="80"></colgroup>'
+                            + '<thead><tr><th>文件名</th><th>大小</th><th>修改时间</th><th style="text-align:right;">操作</th></tr></thead><tbody>';
+                        files.forEach(function(f) {
+                            var safeName = f.file_name.replace(/'/g, "\\'");
+                            html += '<tr>'
+                                + '<td style="word-break:break-all;">' + f.file_name + '</td>'
+                                + '<td>' + formatSize(f.file_size) + '</td>'
+                                + '<td>' + f.modified_time + '</td>'
+                                + '<td style="text-align:right;"><button class="layui-btn layui-btn-xs" onclick="doLocalRestore(\''+appId+'\',\''+safeName+'\',\''+appName+'\')"><i class="fa fa-undo"></i> 恢复</button></td>'
+                                + '</tr>';
+                        });
+                        html += '</tbody></table>';
+                        listEl.html(html);
+                    }).fail(function() {
+                        listEl.html('<div style="text-align:center;padding:20px;color:#f44336;">读取服务器文件失败</div>');
+                    });
+                }
+
+                // 上传文件相关逻辑
                 function setImportFile(file) {
                     if (!file || !file.name.endsWith('.zip')) {
                         layer.msg('请选择 .zip 格式的备份包', {icon:2}); return;
@@ -1439,31 +1648,32 @@ layui.use(['jquery', 'layer', 'form'], function(){
                         + '<span style="color:#ff5722;font-size:13px;font-weight:600;">警告：当前应用的数据表和程序文件将被覆盖！</span>',
                         {icon:0, title:'确认导入恢复'}, function(idx) {
                             layer.close(idx);
+                            layer.closeAll();
 
+                            // 先上传文件到服务器本地目录，再走分步恢复
                             var formData = new FormData();
                             formData.append('package', selectedFile);
 
-                            var importLoadIdx = layer.load(2, {content:'正在导入恢复...', time:0});
+                            var uploadLoadIdx = layer.load(2, {content:'正在上传文件...', time:0});
                             $.ajax({
-                                url: '/api/admin/apps/' + appId + '/backups/import',
+                                url: '/api/admin/apps/' + appId + '/backups/upload-file',
                                 type: 'POST',
                                 data: formData,
                                 processData: false,
                                 contentType: false,
+                                timeout: 600000,
                                 success: function(res) {
-                                    layer.close(importLoadIdx);
+                                    layer.close(uploadLoadIdx);
                                     if (res.code === 0) {
-                                        layer.msg('导入恢复成功', {icon:1}, function() {
-                                            layer.closeAll();
-                                            loadApps();
-                                        });
+                                        // 上传成功，走分步恢复
+                                        doRestoreWithProgress(appId, { local_file_name: res.data.file_name }, appName);
                                     } else {
-                                        layer.msg(res.message || '导入失败', {icon:2});
+                                        layer.msg(res.message || '上传失败', {icon:2});
                                     }
                                 },
                                 error: function() {
-                                    layer.close(importLoadIdx);
-                                    layer.msg('导入请求失败', {icon:2});
+                                    layer.close(uploadLoadIdx);
+                                    layer.msg('上传请求失败', {icon:2});
                                 }
                             });
                         });
@@ -1474,6 +1684,434 @@ layui.use(['jquery', 'layer', 'form'], function(){
             }
         });
     };
+
+    // 从服务器本地文件恢复（分步进度）
+    window.doLocalRestore = function(appId, fileName, appName) {
+        layer.confirm('确定要从本地文件「' + fileName + '」恢复「' + appName + '」吗？<br><br>'
+            + '<span style="color:#ff5722;font-size:13px;font-weight:600;">警告：当前应用的数据表和程序文件将被覆盖！</span>',
+            {icon:0, title:'确认本地恢复'}, function(idx) {
+                layer.close(idx);
+                layer.closeAll();
+                doRestoreWithProgress(appId, { local_file_name: fileName }, appName);
+            });
+    };
+
+    /**
+     * 通用分步恢复（带进度显示）
+     */
+    window.doRestoreWithProgress = function(appId, prepareData, appName) {
+        var layerIdx = layer.open({
+            type: 1,
+            title: '正在恢复「' + appName + '」',
+            area: ['480px', '280px'],
+            shadeClose: false,
+            content: '<div style="padding:24px;">'
+                + '<div style="margin-bottom:12px;"><span id="rsStatus">正在准备...</span></div>'
+                + '<div class="layui-progress layui-progress-big" lay-showpercent="true">'
+                + '<div class="layui-progress-bar" id="rsProgressBar" lay-percent="0%" style="width:0%;background:#1e9fff;"></div></div>'
+                + '<div style="margin-top:12px;font-size:12px;color:#999;" id="rsDetail"></div>'
+                + '</div>'
+        });
+
+        var totalTables = 0;
+        var sessionId = '';
+
+        // 步骤1：准备
+        $.ajax({
+            url: '/api/admin/apps/' + appId + '/backups/restore-prepare',
+            type: 'POST',
+            data: prepareData,
+            timeout: 300000,
+            success: function(res) {
+                if (res.code !== 0) {
+                    layer.close(layerIdx);
+                    layer.msg(res.message || '准备失败', {icon:2});
+                    return;
+                }
+                totalTables = res.data.total_tables;
+                sessionId = res.data.session_id;
+                updateProgress(0, totalTables, '准备完成，共 ' + totalTables + ' 张表', '');
+                restoreNextTable(0, res.data.tables, 0);
+            },
+            error: function() {
+                layer.close(layerIdx);
+                layer.msg('恢复准备请求失败', {icon:2});
+            }
+        });
+
+        // 步骤2：逐表恢复（支持大表分批续传，带自动重试）
+        var retryCount = {};
+        var maxRetries = 3;
+
+        function restoreNextTable(tableIndex, tables, tableOffset) {
+            if (tableIndex >= tables.length) {
+                doFinish();
+                return;
+            }
+            var table = tables[tableIndex];
+            var key = table + '_' + tableOffset;
+            if (!retryCount[key]) retryCount[key] = 0;
+
+            updateProgress(tableIndex, tables.length,
+                '正在恢复表 ' + (tableIndex+1) + '/' + tables.length + (tableOffset > 0 ? ' (续传 ' + tableOffset + ')' : ''),
+                table + (retryCount[key] > 0 ? ' (重试 ' + retryCount[key] + '/' + maxRetries + ')' : ''));
+
+            $.ajax({
+                url: '/api/admin/apps/' + appId + '/backups/restore-table',
+                type: 'POST',
+                data: { session_id: sessionId, table: table, offset: tableOffset },
+                timeout: 300000,
+                success: function(res) {
+                    if (res.code !== 0) {
+                        if (retryCount[key] < maxRetries) {
+                            retryCount[key]++;
+                            updateProgress(tableIndex, tables.length,
+                                '表 ' + table + ' 返回异常，' + retryCount[key] + '/' + maxRetries + ' 重试...',
+                                res.message);
+                            setTimeout(function() {
+                                restoreNextTable(tableIndex, tables, tableOffset);
+                            }, 1000);
+                            return;
+                        }
+                        layer.close(layerIdx);
+                        layer.msg(res.message || '表恢复失败', {icon:2});
+                        return;
+                    }
+                    // 成功，清除重试计数
+                    delete retryCount[key];
+                    if (res.data.has_more) {
+                        // 大表未完成，继续分批执行
+                        updateProgress(tableIndex, tables.length,
+                            '表 ' + table + ' 恢复中 (' + res.data.offset + '/' + res.data.total + ')',
+                            table);
+                        restoreNextTable(tableIndex, tables, res.data.offset);
+                    } else {
+                        // 该表完成，进入下一张表
+                        updateProgress(tableIndex + 1, tables.length,
+                            '表 ' + table + ' 恢复完成', '');
+                        restoreNextTable(tableIndex + 1, tables, 0);
+                    }
+                },
+                error: function() {
+                    if (retryCount[key] < maxRetries) {
+                        retryCount[key]++;
+                        updateProgress(tableIndex, tables.length,
+                            '表 ' + table + ' 请求失败，' + retryCount[key] + '/' + maxRetries + ' 重试...',
+                            '');
+                        setTimeout(function() {
+                            restoreNextTable(tableIndex, tables, tableOffset);
+                        }, 2000);
+                        return;
+                    }
+                    layer.close(layerIdx);
+                    layer.msg('恢复请求失败：表 ' + table + '（已重试 ' + maxRetries + ' 次）', {icon:2});
+                }
+            });
+        }
+
+        // 步骤3：完成
+        function doFinish() {
+            updateProgress(totalTables, totalTables, '正在恢复程序文件...', '');
+            $.ajax({
+                url: '/api/admin/apps/' + appId + '/backups/restore-finish',
+                type: 'POST',
+                data: { session_id: sessionId },
+                timeout: 120000,
+                success: function(res) {
+                    layer.close(layerIdx);
+                    if (res.code === 0) {
+                        layer.msg('恢复成功', {icon:1}, function() {
+                            layer.closeAll();
+                            loadApps();
+                        });
+                    } else {
+                        layer.msg(res.message || '恢复完成步骤失败', {icon:2});
+                    }
+                },
+                error: function() {
+                    layer.close(layerIdx);
+                    layer.msg('恢复完成请求失败', {icon:2});
+                }
+            });
+        }
+
+        function updateProgress(current, total, status, detail) {
+            var pct = total > 0 ? Math.round(current / total * 100) : 0;
+            if (pct > 100) pct = 100;
+            var bar = $('#rsProgressBar');
+            if (bar.length > 0) {
+                bar.css('width', pct + '%');
+                bar.text(pct + '%');
+            }
+            $('#rsStatus').text(status);
+            if (detail) {
+                $('#rsDetail').text(detail);
+            }
+        }
+    };
+
+    // ========== 应用文档 ==========
+
+    // HTML 转义（用于文档列表/目录渲染）
+    function docEscapeHtml(str) {
+        var div = document.createElement('div');
+        div.textContent = str == null ? '' : String(str);
+        return div.innerHTML;
+    }
+
+    // 打开应用文档预览弹层（直接显示 90% 宽高预览，无文档列表）
+    window.openAppDocs = function(appId, appName) {
+        currentDocAppId = appId;
+        var loadIdx = layer.load(2, {content: '加载文档...', time: 0});
+        $.get('/api/admin/apps/' + appId + '/docs', function(res) {
+            layer.close(loadIdx);
+            if (res.code !== 0) {
+                layer.msg(res.message || '加载文档失败', {icon: 2});
+                return;
+            }
+
+            if (!res.data || !res.data.has_doc || !res.data.tree || res.data.tree.length === 0) {
+                layer.msg('该应用暂无文档', {icon: 0, time: 1500});
+                return;
+            }
+
+            // 找到第一个文档作为默认显示
+            var first = findFirstDocFile(res.data.tree);
+            if (!first) {
+                layer.msg('该应用暂无文档', {icon: 0, time: 1500});
+                return;
+            }
+
+            openDocViewer(first.path, first.name);
+        }).fail(function() {
+            layer.close(loadIdx);
+            layer.msg('加载文档列表失败', {icon: 2});
+        });
+    };
+
+    // 在文档目录树中查找第一个 .md 文件
+    function findFirstDocFile(items) {
+        for (var i = 0; i < items.length; i++) {
+            var item = items[i];
+            if (item.type === 'file') {
+                return {path: item.path, name: item.name};
+            }
+            if (item.type === 'directory' && item.children) {
+                var found = findFirstDocFile(item.children);
+                if (found) return found;
+            }
+        }
+        return null;
+    }
+
+    // 渲染文档目录树
+    function renderDocTree(items, parentPath) {
+        var html = '<ul style="list-style:none;margin:0;padding:0;">';
+        items.forEach(function(item) {
+            if (item.type === 'directory') {
+                var dirPath = parentPath ? parentPath + '/' + item.name : item.name;
+                html += '<li style="margin:2px 0;">'
+                    + '<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;color:#666;font-weight:500;cursor:pointer;" class="doc-dir" data-path="' + docEscapeHtml(dirPath) + '">'
+                    + '<i class="fa fa-folder-open-o" style="color:#faad14;"></i>'
+                    + '<span>' + docEscapeHtml(item.name) + '</span>'
+                    + '</div>'
+                    + '<div class="doc-dir-children" style="padding-left:18px;">' + renderDocTree(item.children || [], dirPath) + '</div>'
+                    + '</li>';
+            } else {
+                var filePath = parentPath ? parentPath + '/' + item.name : item.name;
+                html += '<li style="margin:2px 0;">'
+                    + '<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:4px;cursor:pointer;" class="doc-file" data-path="' + docEscapeHtml(filePath) + '" data-name="' + docEscapeHtml(item.name) + '">'
+                    + '<i class="fa fa-file-text-o" style="color:#1890ff;"></i>'
+                    + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + docEscapeHtml(item.name) + '</span>'
+                    + '</div>'
+                    + '</li>';
+            }
+        });
+        html += '</ul>';
+        return html;
+    }
+
+    // 当前查看文档的应用 ID
+    var currentDocAppId = '';
+
+    // 打开文档查看弹层（宽90% 高90%，左侧文件树、右侧正文 + 文档目录TOC，支持最大化）
+    function openDocViewer(path, name) {
+        var content = '<div class="doc-viewer" style="display:flex;height:100%;">'
+            // 左侧：应用 doc 文件树
+            + '<div class="doc-viewer-side" style="width:220px;flex-shrink:0;border-right:1px solid #e8e8e8;overflow-y:auto;padding:10px;background:#fafafa;">'
+            + '<div style="font-weight:600;color:#333;padding:6px 8px;margin-bottom:6px;"><i class="fa fa-list"></i> 应用文档</div>'
+            + '<div id="docViewerTree">加载中...</div>'
+            + '</div>'
+            // 中间：正文
+            + '<div class="doc-viewer-main" style="flex:1;display:flex;flex-direction:column;min-width:0;background:#fff;">'
+            + '<div style="padding:10px 16px;border-bottom:1px solid #e8e8e8;display:flex;align-items:center;gap:10px;">'
+            + '<span id="docViewerTitle" style="font-weight:600;color:#333;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + docEscapeHtml(name) + '</span>'
+            + '<a href="javascript:void(0);" id="docViewerDownload" class="layui-btn layui-btn-sm layui-btn-normal" style="margin:0;"><i class="fa fa-download"></i> 下载</a>'
+            + '</div>'
+            + '<div id="docViewerContent" class="doc-markdown-body" style="flex:1;overflow-y:auto;padding:20px 28px;line-height:1.8;font-size:14px;color:#333;"></div>'
+            + '</div>'
+            // 右侧：正文标题 TOC
+            + '<div class="doc-viewer-toc" style="width:220px;flex-shrink:0;border-left:1px solid #e8e8e8;overflow-y:auto;padding:10px;background:#fafafa;">'
+            + '<div style="font-weight:600;color:#333;padding:6px 8px;margin-bottom:6px;"><i class="fa fa-sitemap"></i> 文档目录</div>'
+            + '<nav id="docViewerToc" style="font-size:13px;color:#666;"></nav>'
+            + '</div>'
+            + '</div>';
+
+        var idx = layer.open({
+            type: 1,
+            title: '<i class="fa fa-book"></i> ' + docEscapeHtml(name.slice(0, 18)) + ' - 文档预览',
+            area: ['100%', '100%'],
+            maxmin: true,   // 支持最大化
+            resize: true,
+            content: content,
+            btn: ['关闭'],
+            success: function() {
+                // 加载左侧文件树
+                $.get('/api/admin/apps/' + currentDocAppId + '/docs', function(res) {
+                    if (res.code === 0 && res.data && res.data.tree) {
+                        $('#docViewerTree').html(renderDocTree(res.data.tree, ''));
+                        bindDocViewerTreeEvents();
+                        // 高亮当前文档
+                        $('.doc-file[data-path="' + docEscapeHtml(path) + '"]').css('background', '#e6f7ff');
+                    } else {
+                        $('#docViewerTree').html('<div style="color:#999;padding:10px;">暂无文档</div>');
+                    }
+                });
+
+                // 加载文档内容
+                loadDocViewerContent(path, name);
+
+                // 下载按钮
+                $('#docViewerDownload').attr('href', '/api/admin/apps/' + currentDocAppId + '/docs/download?path=' + encodeURIComponent(path));
+            }
+        });
+
+        window.docViewerLayerIdx = idx;
+    }
+
+    // 加载文档内容并渲染（参考 mddoc Home 渲染：markdown + 代码高亮 + 标题TOC）
+    function loadDocViewerContent(path, name) {
+        $('#docViewerContent').html('<div style="text-align:center;padding:60px 0;color:#999;">加载中...</div>');
+        $('#docViewerTitle').text(name);
+        $('#docViewerToc').html('');
+
+        $.get('/api/admin/apps/' + currentDocAppId + '/docs/content', {path: path}, function(res) {
+            if (res.code !== 0) {
+                $('#docViewerContent').html('<div style="text-align:center;padding:60px 0;color:#f56c6c;">' + docEscapeHtml(res.message || '加载失败') + '</div>');
+                return;
+            }
+            try {
+                var html = marked.parse(res.data.content || '');
+                var $content = $('#docViewerContent');
+                $content.html(html);
+
+                // 代码高亮
+                $content.find('pre code').each(function(i, block) {
+                    try {
+                        // vue 等标记按 xml 高亮
+                        if (/\blanguage-(vue|html|xml)\b/.test(block.className)) {
+                            block.className = 'language-xml';
+                        }
+                        hljs.highlightElement(block);
+                    } catch (e) {}
+                });
+
+                // 生成右侧正文标题 TOC
+                renderDocViewerToc($content);
+
+                // 高亮左侧文件树当前文档
+                $('.doc-file').css('background', '');
+                $('.doc-file[data-path="' + docEscapeHtml(path) + '"]').css('background', '#e6f7ff');
+            } catch (e) {
+                $('#docViewerContent').html('<div style="text-align:center;padding:60px 0;color:#f56c6c;">文档渲染失败</div>');
+            }
+        }).fail(function() {
+            $('#docViewerContent').html('<div style="text-align:center;padding:60px 0;color:#f56c6c;">加载文档失败</div>');
+        });
+    }
+
+    // 生成正文标题 TOC
+    function renderDocViewerToc($content) {
+        var headings = $content.find('h1, h2, h3, h4, h5, h6');
+        var $toc = $('#docViewerToc');
+        $toc.html('');
+
+        if (headings.length === 0) {
+            $toc.html('<div style="color:#999;padding:8px;">无目录</div>');
+            return;
+        }
+
+        var html = '<ul style="list-style:none;margin:0;padding:0;">';
+        headings.each(function(index, heading) {
+            var id = 'doc-heading-' + index;
+            heading.id = id;
+            var tag = heading.tagName.toLowerCase();
+            var level = parseInt(tag.substring(1), 10);
+            var pad = (level - 1) * 14;
+            html += '<li style="margin:2px 0;">'
+                + '<a href="javascript:void(0);" data-target="' + id + '" title="' + docEscapeHtml(heading.textContent) + '" style="display:block;padding:4px 8px;color:#666;text-decoration:none;border-left:2px solid transparent;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' + (level > 2 ? 'padding-left:' + (8 + pad) + 'px;' : '') + '">'
+                + docEscapeHtml(heading.textContent) + '</a></li>';
+        });
+        html += '</ul>';
+        $toc.html(html);
+
+        // 绑定点击滚动
+        $toc.find('a').off('click').on('click', function() {
+            var target = document.getElementById($(this).data('target'));
+            if (target) target.scrollIntoView({behavior: 'smooth', block: 'start'});
+            $toc.find('a').removeClass('doc-toc-active');
+            $(this).addClass('doc-toc-active');
+        });
+
+        // 正文滚动时联动高亮 TOC
+        var $scroll = $('#docViewerContent');
+        var $tocScroll = $toc.closest('.doc-viewer-toc');
+        $scroll.off('scroll.docToc').on('scroll.docToc', function() {
+            var scrollTop = $scroll.scrollTop();
+            var currentId = null;
+            headings.each(function(index, heading) {
+                if (heading.offsetTop - 10 <= scrollTop) {
+                    currentId = 'doc-heading-' + index;
+                }
+            });
+            if (currentId) {
+                $toc.find('a').removeClass('doc-toc-active');
+                var $active = $toc.find('a[data-target="' + currentId + '"]').addClass('doc-toc-active');
+                // 让 TOC 滚动到当前高亮项（保持可见）
+                if ($tocScroll.length && $active.length) {
+                    var tocTop = $tocScroll.scrollTop();
+                    var itemTop = $active[0].offsetTop;
+                    var itemHeight = $active.outerHeight();
+                    if (itemTop < tocTop || itemTop + itemHeight > tocTop + $tocScroll.height()) {
+                        $tocScroll.scrollTop(itemTop - $tocScroll.height() / 2 + itemHeight / 2);
+                    }
+                }
+            }
+        });
+    }
+
+    // 绑定查看弹层内目录树事件
+    function bindDocViewerTreeEvents() {
+        // 目录折叠
+        $('.doc-dir').off('click').on('click', function() {
+            var $children = $(this).next('.doc-dir-children');
+            if ($children.is(':visible')) {
+                $children.hide();
+                $(this).find('.fa-folder-open-o').removeClass('fa-folder-open-o').addClass('fa-folder-o');
+            } else {
+                $children.show();
+                $(this).find('.fa-folder-o').removeClass('fa-folder-o').addClass('fa-folder-open-o');
+            }
+        });
+
+        // 点击文档切换内容
+        $('.doc-file').off('click').on('click', function() {
+            var path = $(this).data('path');
+            var name = $(this).data('name');
+            loadDocViewerContent(path, name);
+            $('#docViewerDownload').attr('href', '/api/admin/apps/' + currentDocAppId + '/docs/download?path=' + encodeURIComponent(path));
+        });
+    }
 });
 </script>
 </body>

@@ -34,6 +34,52 @@
         margin-left: 8px;
         padding-left: 12px;
     }
+    /* 半选状态样式 */
+    .layui-form-checkbox.layui-form-indeterminate[lay-skin="primary"] i {
+        border-color: #16b777 !important;
+        background-color: #16b777;
+    }
+    .layui-form-checkbox.layui-form-indeterminate[lay-skin="primary"] i::before {
+        content: "";
+        display: block;
+        width: 10px;
+        height: 2px;
+        background-color: #fff;
+        margin: 6px auto 0;
+    }
+    /* 编辑自身角色限制遮罩 — 参考 _no_hospital_overlay 全屏固定遮罩模式 */
+    .own-role-overlay {
+        display: none;
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: #fff;
+        z-index: 9999;
+        text-align: center;
+        padding-top: 15%;
+    }
+    .own-role-overlay-inner {
+        display: inline-block;
+        text-align: center;
+    }
+    .own-role-overlay-inner .overlay-icon {
+        font-size: 48px;
+        color: #ff5722;
+    }
+    .own-role-overlay-inner .overlay-title {
+        font-size: 20px;
+        font-weight: 600;
+        color: #333;
+        margin-top: 12px;
+    }
+    .own-role-overlay-inner .overlay-desc {
+        font-size: 14px;
+        color: #888;
+        margin-top: 8px;
+        line-height: 1.6;
+    }
 </style>
 
 <body>
@@ -56,6 +102,14 @@
             </div>
         </div>
     </form>
+
+    <div class="own-role-overlay" id="ownRoleOverlay">
+        <div class="own-role-overlay-inner">
+            <div class="overlay-icon"><i class="layui-icon layui-icon-password"></i></div>
+            <div class="overlay-title">编辑菜单限制</div>
+            <div class="overlay-desc">不允许编辑自己所在角色的菜单</div>
+        </div>
+    </div>
 
     <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
     <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
@@ -94,7 +148,26 @@
                 success: function(res) {
                     if (res.code === 0 && res.data) {
                         buildTree(res.data.all_menus || [], res.data.selected_ids || []);
+                        // 编辑自身角色时显示限制遮罩
+                        if (res.data.is_own_role === true) {
+                            $('#ownRoleOverlay').show();
+                            // 禁用所有交互
+                            $('input[name="menu_ids[]"]').prop('disabled', true);
+                            $('#selectAll, #unselectAll').prop('disabled', true);
+                            $('button[lay-filter="save"]').prop('disabled', true);
+                        }
+                    } else {
+                        layer.msg(res.message || '获取菜单数据失败', { icon: 2, time: 2000 }, function() {
+                            var index = parent.layer.getFrameIndex(window.name);
+                            parent.layer.close(index);
+                        });
                     }
+                },
+                error: function() {
+                    layer.msg('请求失败', { icon: 2, time: 2000 }, function() {
+                        var index = parent.layer.getFrameIndex(window.name);
+                        parent.layer.close(index);
+                    });
                 }
             });
 
@@ -103,15 +176,15 @@
                     return menus.filter(function(m) { return (m.parent_id || 0) == parentId; });
                 }
 
-                function renderNode(item, selectedIds) {
+                function renderNode(item) {
                     var isChecked = selectedIds.indexOf(item.id) > -1 ? ' checked' : '';
                     var children = getChildren(item.id);
                     var html = '<div class="menu-item">';
-                    html += '<input type="checkbox" name="menu_ids[]" value="' + item.id + '" title="' + item.name + '"' + isChecked + ' lay-skin="primary">';
+                    html += '<input type="checkbox" name="menu_ids[]" value="' + item.id + '" title="' + item.name + '"' + isChecked + ' lay-skin="primary" lay-filter="menuCascade">';
                     if (children.length > 0) {
                         html += '<div class="menu-children">';
                         children.forEach(function(child) {
-                            html += renderNode(child, selectedIds);
+                            html += renderNode(child);
                         });
                         html += '</div>';
                     }
@@ -122,19 +195,78 @@
                 var roots = getChildren(0);
                 var html = '';
                 roots.forEach(function(item) {
-                    html += renderNode(item, selectedIds);
+                    html += renderNode(item);
                 });
                 $('#menuList').html(html);
                 form.render('checkbox');
+                updateIndeterminateStates();
             }
+
+            // 根据所有子孙节点的选中状态，更新父节点的全选/半选/未选
+            function updateIndeterminateStates() {
+                // 从最深层向上遍历，确保子级状态先计算完毕
+                var $parents = $('.menu-item').has('.menu-children');
+                var arr = $parents.get().reverse();
+
+                $(arr).each(function() {
+                    var $item = $(this);
+                    var $parentCb = $item.find('> input[name="menu_ids[]"]');
+                    // 查找所有子孙 checkbox（子、孙、曾孙……）
+                    var $descendantCbs = $item.find('.menu-children input[name="menu_ids[]"]');
+
+                    if ($descendantCbs.length === 0) return;
+
+                    var checkedCount = $descendantCbs.filter(function() { return this.checked; }).length;
+
+                    // 先清除当前状态
+                    $parentCb.prop('checked', false);
+                    var $rendered = $parentCb.next('.layui-form-checkbox');
+                    $rendered.removeClass('layui-form-checked layui-form-indeterminate');
+
+                    if (checkedCount === $descendantCbs.length) {
+                        // 所有子孙都选中 → 全选
+                        $parentCb.prop('checked', true);
+                        $rendered.addClass('layui-form-checked');
+                    } else if (checkedCount > 0) {
+                        // 部分子孙选中 → 半选
+                        $rendered.addClass('layui-form-indeterminate');
+                    }
+                });
+            }
+
+            // 勾选上级 → 自动勾选/取消所有下级，并更新父级半选状态
+            form.on('checkbox(menuCascade)', function(data) {
+                var $cb = $(data.elem);
+                var checked = data.elem.checked;
+
+                // 级联子节点：当前节点的所有子孙 checkbox 同步状态
+                $cb.closest('.menu-item').find('.menu-children input[name="menu_ids[]"]').each(function() {
+                    this.checked = checked;
+                    $(this).next('.layui-form-checkbox')
+                        .removeClass('layui-form-checked layui-form-indeterminate')
+                        .toggleClass('layui-form-checked', checked);
+                });
+
+                // 清除当前节点的半选状态
+                $cb.next('.layui-form-checkbox').removeClass('layui-form-indeterminate');
+
+                // 更新所有父级的选中/半选状态
+                updateIndeterminateStates();
+
+                // 重新渲染，让 UI 与 state 同步
+                form.render('checkbox');
+                updateIndeterminateStates();
+            });
 
             $('#selectAll').on('click', function() {
                 $('input[name="menu_ids[]"]').prop('checked', true);
+                $('.layui-form-checkbox').removeClass('layui-form-indeterminate');
                 form.render('checkbox');
             });
 
             $('#unselectAll').on('click', function() {
                 $('input[name="menu_ids[]"]').prop('checked', false);
+                $('.layui-form-checkbox').removeClass('layui-form-checked layui-form-indeterminate');
                 form.render('checkbox');
             });
 

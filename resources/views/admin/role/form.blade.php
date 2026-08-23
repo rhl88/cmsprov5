@@ -112,15 +112,50 @@
                 dataType: 'json',
                 success: function(res) {
                     if (res.code === 0 && res.data) {
-                        var options = '<option value="0">顶级角色</option>';
-                        res.data.forEach(function(item) {
-                            if (isEdit && item.id == editId) return;
-                            options += '<option value="' + item.id + '">' + item.name + '</option>';
-                        });
+                        // 兼容新旧返回结构：新结构为 {items, is_super_privileged}，旧结构为数组
+                        var list = Array.isArray(res.data) ? res.data : (res.data.items || []);
+                        var isSuperPrivileged = Array.isArray(res.data) ? true : (res.data.is_super_privileged === true);
+
+                        // 收集指定角色及其所有子孙的ID（编辑时排除自身子树，防止形成环）
+                        function collectSubtreeIds(items, rootId) {
+                            var ids = [rootId];
+                            var children = items.filter(function(item) {
+                                return (item.parent_id || 0) == rootId;
+                            });
+                            for (var i = 0; i < children.length; i++) {
+                                ids = ids.concat(collectSubtreeIds(items, children[i].id));
+                            }
+                            return ids;
+                        }
+
+                        // 递归构建树形 option（使用 ├─ └─ │ 缩进前缀模拟树形层级）
+                        function buildRoleTree(items, parentId, prefix, excludeIds) {
+                            var html = '';
+                            var children = items.filter(function(item) {
+                                return (item.parent_id || 0) == parentId && excludeIds.indexOf(item.id) === -1;
+                            });
+                            for (var i = 0; i < children.length; i++) {
+                                var item = children[i];
+                                var isLast = (i === children.length - 1);
+                                // 顶级角色不加前缀，子角色按层级加缩进
+                                var treePrefix = parentId == 0 ? '' : (prefix + (isLast ? '└─ ' : '├─ '));
+                                html += '<option value="' + item.id + '">' + treePrefix + item.name + '</option>';
+                                html += buildRoleTree(items, item.id, prefix + (isLast ? '   ' : '│  '), excludeIds);
+                            }
+                            return html;
+                        }
+
+                        // 编辑时排除当前角色及其所有子孙，防止将自身子树选为父级形成环
+                        var excludeIds = isEdit ? collectSubtreeIds(list, parseInt(editId)) : [];
+                        // 非超权账号禁止创建顶级角色（后端 store() 校验），前端不显示"顶级角色"选项
+                        var topOption = isSuperPrivileged ? '<option value="0">顶级角色</option>' : '';
+                        var options = topOption + buildRoleTree(list, 0, '', excludeIds);
                         $('#parent_id').html(options);
 
                         if (isEdit) {
                             loadRoleData();
+                        } else {
+                            form.render('select');
                         }
                     }
                 }
@@ -162,7 +197,7 @@
                             layer.msg(isEdit ? '编辑成功' : '新增成功', { icon: 1, time: 1000 }, function() {
                                 var index = parent.layer.getFrameIndex(window.name);
                                 parent.layer.close(index);
-                                parent.table.reload('role-table');
+                                parent.layui.table.reload('role-table');
                             });
                         } else {
                             layer.msg(res.message || '操作失败', { icon: 2, time: 1500 });

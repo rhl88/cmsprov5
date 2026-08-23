@@ -46,7 +46,7 @@ class ViewController extends Controller
     public function logout(Request $request)
     {
         Auth::guard('admin')->logout();
-        $request->session()->invalidate();
+        // 仅刷新 CSRF Token，不销毁整个 Session，避免影响前台 web 端的登录状态
         $request->session()->regenerateToken();
 
         return redirect('/admin/login');
@@ -283,6 +283,11 @@ class ViewController extends Controller
     public function frontUserIndex()
     {
         return view('admin.front-user.index');
+    }
+
+    public function frontUserForm()
+    {
+        return view('admin.front-user.form');
     }
 
     public function userGroupIndex()

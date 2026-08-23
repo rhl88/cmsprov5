@@ -21,9 +21,19 @@
     .ext-loaded { background: #f0f0f0; color: #666; }
     .ext-disabled { background: #f0f0f0; color: #999; text-decoration: line-through; }
     .check-icon { margin-right: 4px; }
+    .site-key-wrap { display: inline-flex; align-items: center; gap: 6px; }
+    .site-key-wrap .key-text { font-family: monospace; font-size: 12px; word-break: break-all; max-width: 300px; display: inline-block; vertical-align: middle; }
+    .site-key-wrap .btn-icon { cursor: pointer; color: #666; font-size: 14px; padding: 2px 4px; transition: color .2s; }
+    .site-key-wrap .btn-icon:hover { color: #1890ff; }
+    .comm-status { display: inline-flex; align-items: center; gap: 6px; }
+    .comm-status .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .comm-status .dot.green { background: #5FB878; }
+    .comm-status .dot.gray { background: #bbb; }
+    .comm-status .dot.red { background: #FF5722; }
     .warning-banner { background: #FFF3E0; border: 1px solid #FFE0B2; border-radius: 4px; padding: 12px 16px; margin-bottom: 15px; color: #E65100; }
     .success-banner { background: #E8F5E9; border: 1px solid #C8E6C9; border-radius: 4px; padding: 12px 16px; margin-bottom: 15px; color: #2E7D32; }
 </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container" style="padding: 12px;">
@@ -124,6 +134,8 @@
                     return;
                 }
                 renderPage(res.data);
+                // 页面加载完成后自动检测服务端通讯状态
+                refreshCommunication();
             }).fail(function() {
                 layer.close(loading);
                 layer.msg('请求失败', { icon: 2 });
@@ -167,11 +179,16 @@
         }
 
         function renderSysInfo(sys) {
+            // 授权版本初始显示"免费版"，页面加载后通过通讯检测接口获取实际值更新
+            var versionBadgeHtml = renderVersionBadge(null);
             var rows = [
                 { label: '系统名称', value: sys.system_name },
                 { label: '系统版本', value: 'v' + sys.system_version + (sys.system_build ? ' build ' + sys.system_build : '') },
                 { label: '底层框架', value: sys.framework },
-                { label: '授权域名', value: sys.host },
+                { label: '授权版本', value: versionBadgeHtml },
+                { label: '当前域名', value: sys.host },
+                { label: '站点密钥', value: renderSiteKeyHtml(sys.site_key) },
+                { label: '服务端通讯', value: '<div class="comm-status" id="commStatus"><span class="dot gray"></span><span>检测中...</span></div><button type="button" class="layui-btn layui-btn-primary layui-btn-xs" id="btnRefreshComm" style="margin-left:6px;"><i class="fa fa-refresh"></i> 刷新</button>' },
                 { label: '服务器系统', value: sys.php_os },
                 { label: 'PHP 执行方式', value: sys.php_sapi },
                 { label: 'PHPINFO', value: '<button type="button" class="layui-btn layui-btn-primary layui-btn-xs" id="btnPhpInfo">phpinfo()</button>' },
@@ -183,6 +200,10 @@
                 html += '<tr><td class="label">' + rows[i].label + '</td><td class="value">' + rows[i].value + '</td></tr>';
             }
             $('#sysInfo').html(html);
+            // 存储原始 site_key 供睁眼/复制使用
+            if (sys.site_key) {
+                $('#sysInfo').data('siteKey', sys.site_key);
+            }
             $('#btnPhpInfo').on('click', function() {
                 layer.open({
                     type: 2,
@@ -192,6 +213,107 @@
                     area: ['90%', '90%'],
                     content: '/admin/environment/phpinfo'
                 });
+            });
+            $('#btnRefreshComm').on('click', function() {
+                refreshCommunication();
+            });
+            // 使用事件委托监听动态生成的 site_key 操作按钮
+            $('#sysInfo').on('click', '#btnToggleKey', function() {
+                toggleSiteKeyDisplay();
+            });
+            $('#sysInfo').on('click', '#btnCopyKey', function() {
+                copySiteKey();
+            });
+        }
+
+        function toggleSiteKeyDisplay() {
+            var rawKey = $('#sysInfo').data('siteKey');
+            if (!rawKey) return;
+            var display = $('#siteKeyDisplay');
+            if (display.text().indexOf('****') !== -1) {
+                display.text(rawKey);
+                $('#btnToggleKey').removeClass('fa-eye').addClass('fa-eye-slash');
+            } else {
+                var masked = rawKey.substring(0, 4) + '****' + rawKey.substring(rawKey.length - 4);
+                display.text(masked);
+                $('#btnToggleKey').removeClass('fa-eye-slash').addClass('fa-eye');
+            }
+        }
+
+        function copySiteKey() {
+            var rawKey = $('#sysInfo').data('siteKey');
+            if (!rawKey) return;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(rawKey).then(function() {
+                    layer.msg('已复制到剪贴板', {icon: 1, time: 1500});
+                }).catch(function() {
+                    fallbackCopy(rawKey);
+                });
+            } else {
+                fallbackCopy(rawKey);
+            }
+        }
+
+        function fallbackCopy(text) {
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try {
+                document.execCommand('copy');
+                layer.msg('已复制到剪贴板', {icon: 1, time: 1500});
+            } catch (e) {
+                layer.msg('复制失败，请手动复制', {icon: 2, time: 2000});
+            }
+            document.body.removeChild(ta);
+        }
+
+        function renderVersionBadge(licenseType) {
+            var colorMap = { '企业版': 'green', '专业版': 'blue', '个人版': 'orange' };
+            var color = colorMap[licenseType] || 'gray';
+            return '<span class="layui-badge layui-bg-' + color + '">' + (licenseType || '免费版') + '</span>';
+        }
+
+        function renderSiteKeyHtml(rawKey) {
+            if (!rawKey) return '<span style="color:#999;">未配置</span>';
+            var masked = rawKey.substring(0, 4) + '****' + rawKey.substring(rawKey.length - 4);
+            return '<div class="site-key-wrap">'
+                + '<span class="key-text" id="siteKeyDisplay">' + masked + '</span>'
+                + '<i class="fa fa-eye btn-icon" id="btnToggleKey" title="显示/隐藏"></i>'
+                + '<i class="fa fa-copy btn-icon" id="btnCopyKey" title="复制到剪贴板"></i>'
+                + '</div>';
+        }
+
+        function refreshCommunication() {
+            var btn = $('#btnRefreshComm');
+            btn.html('<i class="fa fa-spinner fa-spin"></i> 检测中...').prop('disabled', true);
+            $.get('/api/admin/server-communication/check', function(res) {
+                if (res.code === 0 && res.data) {
+                    var data = res.data;
+                    var connected = data.connected;
+                    var msg = data.message || '';
+                    var dotClass = connected ? 'green' : 'red';
+                    var dotTitle = connected ? '已连接' : '未连接';
+                    $('#commStatus').html('<span class="dot ' + dotClass + '"></span><span>' + msg + '</span>');
+
+                    // 更新授权版本
+                    if (data.license_type) {
+                        var badgeHtml = renderVersionBadge(data.license_type);
+                        // 授权版本行在 #sysInfo 的第4行（索引3）
+                        var versionRow = $('#sysInfo tr').eq(3);
+                        if (versionRow.length) {
+                            versionRow.find('.value').html(badgeHtml);
+                        }
+                    }
+                } else {
+                    $('#commStatus').html('<span class="dot red"></span><span>检测失败</span>');
+                }
+            }).fail(function() {
+                $('#commStatus').html('<span class="dot red"></span><span>请求失败</span>');
+            }).always(function() {
+                btn.html('<i class="fa fa-refresh"></i> 刷新').prop('disabled', false);
             });
         }
 

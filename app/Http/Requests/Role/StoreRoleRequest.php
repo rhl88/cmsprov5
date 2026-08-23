@@ -17,7 +17,7 @@ class StoreRoleRequest extends FormRequest
             'name' => 'required|string|max:50',
             'code' => 'required|string|max:50|unique:admin_roles,code',
             'description' => 'nullable|string|max:255',
-            'parent_id' => 'nullable|integer|exists:admin_roles,id',
+            'parent_id' => 'nullable|integer|in:0,'.\App\Models\AdminRole::pluck('id')->implode(','),
             'sort' => 'nullable|integer|min:0',
             'status' => 'nullable|in:0,1',
             'permission_ids' => 'nullable|array',

@@ -23,6 +23,8 @@ use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\FrontUserController;
 use App\Http\Controllers\Api\UserAuthController;
 use App\Http\Controllers\Api\UserGroupController;
+use App\Http\Controllers\Api\AdminUserExtFieldController;
+use App\Http\Controllers\Api\UserExtFieldController;
 use App\Http\Controllers\User\ConfigController as UserConfigController;
 use App\Http\Controllers\User\ViewController as UserViewController;
 use Illuminate\Support\Facades\Route;
@@ -43,7 +45,13 @@ try {
 
 // 官网前端兜底路由（应用禁用时显示）
 Route::get('/', function () {
-    return response()->view('home-disabled', [], 503);
+    $homeMenus = \App\Models\AdminMenu::where('status', 1)
+        ->where('visible', 1)
+        ->where('terminal_type', 'home')
+        ->orderBy('sort', 'asc')
+        ->get(['id', 'parent_id', 'name', 'path', 'icon', 'sort', 'app_id', 'terminal_type']);
+
+    return response()->view('home-disabled', compact('homeMenus'), 503);
 })->name('home.disabled');
 
 // 应用图标（公开，无需认证）
@@ -171,6 +179,7 @@ Route::prefix('admin')->middleware(['auth:admin'])->group(function () use ($excl
 
     // 前台用户管理
     Route::get('/front-user', [ViewController::class, 'frontUserIndex'])->name('admin.front-user.index');
+    Route::get('/front-user/form', [ViewController::class, 'frontUserForm'])->name('admin.front-user.form');
     Route::get('/user-group', [ViewController::class, 'userGroupIndex'])->name('admin.user-group.index');
 
     // 应用未启用时的兜底路由（必须在最后，作为所有未匹配路由的fallback）
@@ -179,8 +188,8 @@ Route::prefix('admin')->middleware(['auth:admin'])->group(function () use ($excl
         ->name('admin.app.disabled');
 });
 
-// 管理后台 API 路由（Session 认证 + 操作日志记录）
-Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(function () {
+// 管理后台 API 路由（Session 认证 + 权限校验 + 操作日志记录）
+Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_log'])->group(function () {
     // 系统配置
     Route::get('config.json', [ConfigController::class, 'index']);
     Route::get('menus.json', [ConfigController::class, 'menus']);
@@ -195,6 +204,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(f
 
     // 服务器信息
     Route::get('server-info', [ServerInfoController::class, 'index']);
+    Route::get('server-communication/check', [ServerInfoController::class, 'checkCommunication']);
 
     // 缓存清除
     Route::get('cache/clear', [ConfigController::class, 'clearCache']);
@@ -210,6 +220,14 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(f
         Route::put('{id}/status', 'updateStatus');
         Route::put('{id}/reset-password', 'resetPassword');
         Route::post('batch-delete', 'batchDelete');
+    });
+
+    // 后台用户扩展字段管理
+    Route::prefix('admin-user-ext-fields')->controller(AdminUserExtFieldController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::post('/', 'store');
+        Route::put('{id}', 'update');
+        Route::delete('{id}', 'destroy');
     });
 
     // 角色管理
@@ -235,6 +253,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(f
         Route::get('user', 'user');
         Route::post('/', 'store');
         Route::put('sort', 'saveSort');
+        Route::put('move', 'batchMove');
 
         // 终端管理（固定路径必须在 {id} 路由之前）
         Route::get('terminals', 'terminals');
@@ -396,6 +415,9 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(f
         Route::post('{appId}/upgrade', 'upgrade');
         Route::get('{appId}/config', 'getConfig');
         Route::put('{appId}/config', 'saveConfig');
+        Route::get('{appId}/docs', 'appDocs');
+        Route::get('{appId}/docs/content', 'appDocContent');
+        Route::get('{appId}/docs/download', 'appDocDownload');
         Route::get('{appId}/backups', 'backupList');
         Route::post('{appId}/backups/prepare', 'backupPrepare');
         Route::post('{appId}/backups/table', 'backupTable');
@@ -405,6 +427,12 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(f
         Route::post('backups/{backupId}/restore', 'backupRestore');
         Route::delete('backups/{backupId}', 'backupDelete');
         Route::post('{appId}/backups/import', 'backupImport');
+        Route::post('{appId}/backups/upload-file', 'backupUploadFile');
+        Route::get('{appId}/backups/local-files', 'backupLocalFiles');
+        Route::post('{appId}/backups/import-local', 'backupImportLocal');
+        Route::post('{appId}/backups/restore-prepare', 'restorePrepare');
+        Route::post('{appId}/backups/restore-table', 'restoreTableStep');
+        Route::post('{appId}/backups/restore-finish', 'restoreFinish');
     });
 
     // 应用市场
@@ -413,6 +441,16 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(f
         Route::get('apps/{appId}', 'marketAppDetail');
         Route::post('install/{appId}', 'marketInstall');
         Route::get('categories', 'marketCategories');
+        // 购买相关（系统级 API，远程调用 v5.cmspro.cn）
+        Route::post('purchase/create', 'marketPurchaseCreate');
+        Route::get('purchase/status', 'marketPurchaseStatus');
+        Route::get('purchase/list', 'marketPurchaseList');
+        // 站点注册
+        Route::get('site/status', 'marketSiteStatus');
+        Route::post('site/register', 'marketSiteRegister');
+        Route::post('site/sync', 'marketSiteSync');
+        // 站点身份验证（供 v5.cmspro.cn 反向调用，确认域名所有权）
+        Route::get('site/verify-identity', 'marketSiteVerifyIdentity');
     });
 
     // 应用操作日志
@@ -430,6 +468,14 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'operation_log'])->group(f
         Route::put('{id}/status', 'updateStatus');
         Route::put('{id}/reset-password', 'resetPassword');
         Route::post('batch-delete', 'batchDelete');
+    });
+
+    // 前台用户扩展字段管理
+    Route::prefix('user-ext-fields')->controller(UserExtFieldController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::post('/', 'store');
+        Route::put('{id}', 'update');
+        Route::delete('{id}', 'destroy');
     });
 
     // 用户组管理

@@ -24,6 +24,7 @@
     .method-delete { background: #cf1322; }
     .params-box { background: #f6f8fa; border: 1px solid #e1e4e8; border-radius: 4px; padding: 12px; font-family: Consolas, Monaco, monospace; font-size: 12px; max-height: 300px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
 </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container">
@@ -93,17 +94,17 @@
 
     @verbatim
     <script type="text/html" id="oplog-toolbar">
-        <button class="layui-btn layui-btn-sm layui-btn-danger" lay-event="clear">
+        <button class="layui-btn layui-btn-sm layui-btn-danger" lay-event="clear" data-permission="admin.operation-log.clear">
             <i class="layui-icon layui-icon-delete"></i> 清理日志
         </button>
-        <button class="layui-btn layui-btn-sm layui-btn-danger" lay-event="batchRemove">
+        <button class="layui-btn layui-btn-sm layui-btn-danger" lay-event="batchRemove" data-permission="admin.operation-log.destroy">
             <i class="layui-icon layui-icon-delete"></i> 批量删除
         </button>
     </script>
 
     <script type="text/html" id="oplog-bar">
         <a class="layui-btn layui-btn-xs" lay-event="view">详情</a>
-        <a class="layui-btn layui-btn-xs layui-btn-danger" lay-event="del">删除</a>
+        <a class="layui-btn layui-btn-xs layui-btn-danger" lay-event="del" data-permission="admin.operation-log.destroy">删除</a>
     </script>
     @endverbatim
 
@@ -145,6 +146,13 @@
                         window.location.href = '/admin/login?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
                     });
                 }
+            }
+        });
+
+        // 根据权限隐藏工具栏按钮
+        $('#oplog-toolbar [data-permission]').each(function() {
+            if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                $(this).hide();
             }
         });
 
@@ -195,6 +203,14 @@
                     "count": res.data && res.data.pagination ? res.data.pagination.total : 0,
                     "data": res.data ? res.data.items : []
                 };
+            },
+            done: function() {
+                // 根据权限隐藏行内操作按钮
+                $('td [data-permission]').each(function() {
+                    if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                        $(this).hide();
+                    }
+                });
             }
         });
 

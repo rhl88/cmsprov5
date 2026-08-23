@@ -33,6 +33,9 @@ class MenuService
         $menus = $query->get();
         $tree = $this->buildTree($menus->toArray());
 
+        // 菜单渲染钩子：菜单管理页全量树同样允许应用扩展
+        $tree = $this->hookManager()->applyFilter('menu.rendering', $tree);
+
         return ApiResponse::success($tree);
     }
 
@@ -56,6 +59,9 @@ class MenuService
         }
 
         $tree = $this->buildTree($menus->toArray());
+
+        // 菜单渲染钩子：允许应用动态注入或隐藏菜单项
+        $tree = $this->hookManager()->applyFilter('menu.rendering', $tree);
 
         return ApiResponse::success($tree);
     }
@@ -187,6 +193,9 @@ class MenuService
 
         $tree = $this->buildTree($menus->toArray());
 
+        // 菜单渲染钩子：前台导航同样允许应用扩展
+        $tree = $this->hookManager()->applyFilter('menu.rendering', $tree);
+
         return ApiResponse::success($tree);
     }
 
@@ -199,5 +208,76 @@ class MenuService
         }
 
         return ApiResponse::success(null, '排序保存成功');
+    }
+
+    /**
+     * 批量移动菜单到指定父级下
+     *
+     * @param array $ids       待移动的菜单 ID 列表
+     * @param int   $parentId  目标父级菜单 ID（0 表示顶级）
+     */
+    public function batchMove(array $ids, int $parentId)
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+
+        if ($parentId !== 0) {
+            $parent = AdminMenu::find($parentId);
+            if (! $parent) {
+                return ApiResponse::error(40302, '目标父级菜单不存在');
+            }
+        }
+
+        $menus = AdminMenu::whereIn('id', $ids)->get();
+
+        if ($menus->count() !== count($ids)) {
+            return ApiResponse::error(40302, '存在无效的菜单');
+        }
+
+        // 校验目标父级不能是待移动菜单自身或其子孙，避免形成环形引用
+        if ($parentId !== 0 && $this->isDescendantOf($parentId, $ids)) {
+            return ApiResponse::error(40303, '不能移动到自身或其子菜单下');
+        }
+
+        DB::transaction(function () use ($menus, $parentId) {
+            foreach ($menus as $menu) {
+                $menu->update(['parent_id' => $parentId]);
+            }
+        });
+
+        return ApiResponse::success(null, '移动成功');
+    }
+
+    /**
+     * 判断目标父级是否属于待移动菜单集合的子孙节点
+     *
+     * @param int   $parentId 目标父级 ID
+     * @param array $ids      待移动的菜单 ID 集合
+     */
+    protected function isDescendantOf(int $parentId, array $ids): bool
+    {
+        $all = AdminMenu::pluck('parent_id', 'id')->toArray();
+
+        $current = $parentId;
+        $guard = 0;
+        while ($current !== 0 && isset($all[$current]) && $guard < 1000) {
+            if (in_array($current, $ids, true)) {
+                return true;
+            }
+            $current = $all[$current];
+            $guard++;
+        }
+
+        return false;
+    }
+
+    /**
+     * 获取 HookManager 实例
+     *
+     * 通过容器获取而非构造函数注入，保持 Service 可被 `new` 直接实例化。
+     * 未注册任何钩子回调时，applyFilter 原样返回值，绝对安全。
+     */
+    protected function hookManager(): HookManager
+    {
+        return app(HookManager::class);
     }
 }

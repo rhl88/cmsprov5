@@ -100,9 +100,11 @@ return Application::configure(basePath: dirname(__DIR__))
             $path = $request->path();
             $segments = explode('/', $path);
 
-            if (isset($segments[1]) && ($segments[0] === 'admin' || $segments[0] === 'user')) {
+            // 后端 / 用户端：从路径反推应用 ID（兼容新旧格式，如 cmspro.qrlink、niuren.distributor）
+            if (isset($segments[0]) && ($segments[0] === 'admin' || $segments[0] === 'user')) {
                 try {
-                    $app = AppModel::where('app_id', $segments[1])->first();
+                    $appId = resolve_app_id_from_path($path);
+                    $app = $appId ? AppModel::where('app_id', $appId)->first() : null;
 
                     if ($app && $app->status !== AppStatus::ENABLED) {
                         if ($request->expectsJson()) {
@@ -117,6 +119,27 @@ return Application::configure(basePath: dirname(__DIR__))
                             : 'errors.app-disabled';
 
                         return response()->view($view, ['appName' => $app->name], 403);
+                    }
+                } catch (\Throwable) {
+                }
+            }
+
+            // 前端子域名模式：应用禁用后 catch-all 路由 abort(404) 进入此处，
+            // 通过绑定域名反推应用 ID，显示应用未启用页
+            if (!isset($segments[0]) || $segments[0] !== 'admin' && $segments[0] !== 'user') {
+                try {
+                    $appId = resolve_app_id_from_domain($request->getHost());
+                    $app = $appId ? AppModel::where('app_id', $appId)->first() : null;
+
+                    if ($app && $app->status !== AppStatus::ENABLED) {
+                        if ($request->expectsJson()) {
+                            return response()->json(
+                                ApiResponse::error(40301, "应用「{$app->name}」未启用，无法访问"),
+                                403
+                            );
+                        }
+
+                        return response()->view('errors.app-disabled', ['appName' => $app->name], 403);
                     }
                 } catch (\Throwable) {
                 }

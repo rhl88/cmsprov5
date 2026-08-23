@@ -15,9 +15,29 @@ define('ARTISAN_PATH', ROOT_PATH . '/artisan');
 define('LOCK_FILE', STORAGE_PATH . '/installed.lock');
 define('LOG_PATH', STORAGE_PATH . '/logs');
 define('DEBUG_LOG', PUBLIC_PATH . '/install_debug.log');
+define('PROGRESS_FILE', STORAGE_PATH . '/install_progress.json');
+// 安装总步骤数（与 runInstallation 中的步骤数量保持一致），用于前端计算进度百分比
+define('TOTAL_INSTALL_STEPS', 12);
 
 if (!is_dir(LOG_PATH)) {
     mkdir(LOG_PATH, 0755, true);
+}
+
+// ==================== get_progress：安装进度轮询（必须在 lock 检查之前） ====================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['get_progress'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-cache, no-store');
+    if (!file_exists(PROGRESS_FILE)) {
+        echo json_encode(null);
+        exit;
+    }
+    $content = file_get_contents(PROGRESS_FILE);
+    if ($content === false) { echo json_encode(null); exit; }
+    $data = json_decode($content, true);
+    if (!is_array($data)) { echo json_encode(null); exit; }
+    if (time() - ($data['timestamp'] ?? 0) > 600) { echo json_encode(null); exit; }
+    echo json_encode($data);
+    exit;
 }
 
 if (file_exists(LOCK_FILE)) {
@@ -32,6 +52,62 @@ function log_message(string $message, string $level = 'info')
     $entry = "[{$timestamp}] [{$level}] {$message}\n";
     file_put_contents(LOG_PATH . '/install_' . date('Y-m-d') . '.log', $entry, FILE_APPEND);
     file_put_contents(DEBUG_LOG, $entry, FILE_APPEND);
+}
+
+/**
+ * 写入安装进度到 JSON 文件，供前端轮询读取。
+ *
+ * @param array $steps     步骤列表 [[name, status, message?], ...]
+ * @param int   $current   当前步骤索引（0-based）
+ * @param bool  $done      安装是否完成
+ * @param bool  $success   安装是否成功
+ */
+function writeProgress(array $steps, int $current, bool $done = false, bool $success = false): void
+{
+    $data = [
+        'steps' => $steps,
+        'current' => $current,
+        'total' => TOTAL_INSTALL_STEPS,
+        'done' => $done,
+        'success' => $success,
+        'timestamp' => time(),
+    ];
+    file_put_contents(PROGRESS_FILE, json_encode($data, JSON_UNESCAPED_UNICODE), LOCK_EX);
+}
+
+/**
+ * 读取安装进度。
+ *
+ * @return array|null 进度数据，文件不存在或已过期返回 null
+ */
+function readProgress(): ?array
+{
+    if (!file_exists(PROGRESS_FILE)) {
+        return null;
+    }
+    $content = file_get_contents(PROGRESS_FILE);
+    if ($content === false) {
+        return null;
+    }
+    $data = json_decode($content, true);
+    if (!is_array($data)) {
+        return null;
+    }
+    // 超过 600 秒视为过期（安装不会超过 10 分钟）
+    if (time() - ($data['timestamp'] ?? 0) > 600) {
+        return null;
+    }
+    return $data;
+}
+
+/**
+ * 清理进度文件。
+ */
+function clearProgress(): void
+{
+    if (file_exists(PROGRESS_FILE)) {
+        unlink(PROGRESS_FILE);
+    }
 }
 
 function checkEnvironment()
@@ -304,7 +380,7 @@ function importSchemaSql(string $host, string $port, string $database, string $u
 
         // 清空重装模式：先删除所有现有表
         if ($cleanReinstall) {
-            log_message('清空重装模式：开始删除所有现有表');
+            log_message('清空重装模式：开始批量删除所有现有表');
             $pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
             $stmt = $pdo->prepare(
                 "SELECT TABLE_NAME FROM information_schema.TABLES "
@@ -312,9 +388,14 @@ function importSchemaSql(string $host, string $port, string $database, string $u
             );
             $stmt->execute([$database]);
             $tablesToDrop = $stmt->fetchAll(PDO::FETCH_COLUMN);
-            foreach ($tablesToDrop as $table) {
-                $pdo->exec("DROP TABLE IF EXISTS `" . str_replace('`', '', $table) . "`");
-                log_message("已删除表：{$table}");
+            if (!empty($tablesToDrop)) {
+                // 批量删表优化：单条 DROP TABLE 一次删除所有表
+                // 原逐张删除 33 张表耗时约 10 秒，合并后 < 0.5 秒
+                $quoted = array_map(fn($t) => '`' . str_replace('`', '', $t) . '`', $tablesToDrop);
+                $pdo->exec('DROP TABLE IF EXISTS ' . implode(',', $quoted));
+                foreach ($tablesToDrop as $table) {
+                    log_message("已删除表：{$table}");
+                }
             }
             $droppedCount = count($tablesToDrop);
             log_message("清空重装完成：共删除 {$droppedCount} 张表");
@@ -533,6 +614,13 @@ function bootstrapLaravel()
         }
     }
 
+    // 清除编译后的服务提供者缓存，避免引用已缓存的 ServiceProvider（如 Octane）在对应包未安装时导致引导失败
+    $servicesCache = ROOT_PATH . '/bootstrap/cache/services.php';
+    if (file_exists($servicesCache)) {
+        unlink($servicesCache);
+        log_message('已清除服务提供者缓存：bootstrap/cache/services.php，将在 Laravel 引导时重新生成');
+    }
+
     require $autoloadPath;
     $app = require ROOT_PATH . '/bootstrap/app.php';
     $app->make(\Illuminate\Contracts\Console\Kernel::class)->bootstrap();
@@ -569,28 +657,53 @@ function executeArtisanCommand(string $command, array $parameters = [])
     }
 }
 
+/**
+ * 更新步骤状态并写入进度文件。
+ *
+ * @param array  $steps    步骤引用
+ * @param int    $index    当前步骤索引
+ * @param string $status   状态：running/success/error/warning
+ * @param string $message  可选消息
+ */
+function updateStep(array &$steps, int $index, string $status, string $message = ''): void
+{
+    $steps[$index]['status'] = $status;
+    if ($message !== '') {
+        $steps[$index]['message'] = $message;
+    }
+    $done = ($status === 'error');
+    $success = false;
+    writeProgress($steps, $index, $done, $success);
+}
+
 function runInstallation(array $config): array
 {
     $steps = [];
-    $systemApps = ['versionmgr'];
+    // 系统预装应用：随系统安装后自动安装并启用，同时标记为系统应用（不可卸载）
+    $systemApps = ['versionmgr', 'cmspro.aidev'];
     $cleanReinstall = !empty($config['clean_reinstall']);
+
+    // 清理旧的进度文件
+    clearProgress();
 
     log_message('========== 开始安装 CmsPro 系统 ==========');
     log_message('安装配置：DB=' . $config['db_host'] . ':' . $config['db_port'] . '/' . $config['db_database'] . ' User=' . $config['db_username'] . ' Admin=' . $config['admin_username']);
 
     $steps[] = ['name' => '生成 .env 配置文件', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     try {
         generateEnvFile($config);
-        $steps[0]['status'] = 'success';
+        updateStep($steps, 0, 'success');
         log_message('生成 .env 配置文件成功');
     } catch (\Throwable $e) {
-        $steps[0]['status'] = 'error';
-        $steps[0]['message'] = $e->getMessage();
+        updateStep($steps, 0, 'error', $e->getMessage());
         log_message('生成 .env 配置文件失败：' . $e->getMessage(), 'error');
+        writeProgress($steps, 0, true, false);
         return ['success' => false, 'steps' => $steps];
     }
 
     $steps[] = ['name' => '生成 APP_KEY', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     try {
         $appKey = 'base64:' . base64_encode(random_bytes(32));
         $envPath = ROOT_PATH . '/.env';
@@ -602,16 +715,44 @@ function runInstallation(array $config): array
                 throw new \RuntimeException('无法写入 APP_KEY 到 .env 文件，请检查文件权限');
             }
         }
-        $steps[1]['status'] = 'success';
+        updateStep($steps, 1, 'success');
         log_message('生成 APP_KEY 成功');
     } catch (\Throwable $e) {
-        $steps[1]['status'] = 'error';
-        $steps[1]['message'] = $e->getMessage();
+        updateStep($steps, 1, 'error', $e->getMessage());
         log_message('生成 APP_KEY 失败：' . $e->getMessage(), 'error');
+        writeProgress($steps, 1, true, false);
+        return ['success' => false, 'steps' => $steps];
+    }
+
+    // 生成 CMSPRO_SITE_KEY（站点唯一识别码，用于应用市场通讯验证）
+    $steps[] = ['name' => '生成站点识别码', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
+    try {
+        $siteKey = bin2hex(random_bytes(16));
+        $envPath = ROOT_PATH . '/.env';
+        if (file_exists($envPath)) {
+            $envContent = file_get_contents($envPath);
+            if (preg_match('/^CMSPRO_SITE_KEY=/m', $envContent)) {
+                $envContent = preg_replace('/^CMSPRO_SITE_KEY=.*$/m', 'CMSPRO_SITE_KEY=' . $siteKey, $envContent);
+            } else {
+                $envContent = rtrim($envContent) . "\nCMSPRO_SITE_KEY=" . $siteKey . "\n";
+            }
+            $writeResult = file_put_contents($envPath, $envContent);
+            if ($writeResult === false) {
+                throw new \RuntimeException('无法写入 CMSPRO_SITE_KEY 到 .env 文件');
+            }
+        }
+        updateStep($steps, 2, 'success');
+        log_message('生成 CMSPRO_SITE_KEY 成功');
+    } catch (\Throwable $e) {
+        updateStep($steps, 2, 'error', $e->getMessage());
+        log_message('生成 CMSPRO_SITE_KEY 失败：' . $e->getMessage(), 'error');
+        writeProgress($steps, 2, true, false);
         return ['success' => false, 'steps' => $steps];
     }
 
     $steps[] = ['name' => '测试数据库连接', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     $dbTest = testDatabaseConnection(
         $config['db_host'],
         $config['db_port'],
@@ -620,16 +761,17 @@ function runInstallation(array $config): array
         $config['db_password']
     );
     if ($dbTest === true) {
-        $steps[2]['status'] = 'success';
+        updateStep($steps, 3, 'success');
         log_message('数据库连接测试成功');
     } else {
-        $steps[2]['status'] = 'error';
-        $steps[2]['message'] = $dbTest;
+        updateStep($steps, 3, 'error', $dbTest);
         log_message('数据库连接测试失败：' . $dbTest, 'error');
+        writeProgress($steps, 3, true, false);
         return ['success' => false, 'steps' => $steps];
     }
 
     $steps[] = ['name' => '初始化数据库表结构', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     $schemaResult = importSchemaSql(
         $config['db_host'],
         $config['db_port'],
@@ -639,41 +781,45 @@ function runInstallation(array $config): array
         $cleanReinstall
     );
     if ($schemaResult['success']) {
-        $steps[3]['status'] = 'success';
+        updateStep($steps, 4, 'success');
         log_message('初始化数据库表结构成功');
     } else {
-        $steps[3]['status'] = 'error';
-        $steps[3]['message'] = $schemaResult['message'];
+        updateStep($steps, 4, 'error', $schemaResult['message']);
         log_message('初始化数据库表结构失败：' . $schemaResult['message'], 'error');
+        writeProgress($steps, 4, true, false);
         return ['success' => false, 'steps' => $steps];
     }
 
     $steps[] = ['name' => '执行数据填充', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     $result = executeArtisanCommand('db:seed', ['--force' => true]);
     log_message('db:seed --force 返回码：' . $result['return_code'] . ' 输出：' . substr($result['output'], 0, 500));
     if ($result['return_code'] === 0) {
-        $steps[4]['status'] = 'success';
+        updateStep($steps, 5, 'success');
         log_message('数据填充执行成功');
     } else {
-        $steps[4]['status'] = 'error';
-        $steps[4]['message'] = $result['output'];
+        updateStep($steps, 5, 'error', $result['output']);
         log_message('数据填充执行失败：' . $result['output'], 'error');
+        writeProgress($steps, 5, true, false);
         return ['success' => false, 'steps' => $steps];
     }
 
     $steps[] = ['name' => '同步数据库结构', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     $migrateResult = executeArtisanCommand('migrate', ['--force' => true]);
     log_message('migrate --force 返回码：' . $migrateResult['return_code'] . ' 输出：' . substr($migrateResult['output'], 0, 500));
     if ($migrateResult['return_code'] === 0) {
-        $steps[5]['status'] = 'success';
+        updateStep($steps, 6, 'success');
         log_message('同步数据库结构成功');
     } else {
-        $steps[5]['status'] = 'warning';
-        $steps[5]['message'] = '部分迁移可能未执行（可忽略）';
-        log_message('同步数据库结构异常（不阻断安装）：' . $migrateResult['output'], 'warning');
+        updateStep($steps, 6, 'error', '数据库迁移失败：' . mb_substr($migrateResult['output'], 0, 200));
+        log_message('同步数据库结构失败：' . $migrateResult['output'], 'error');
+        writeProgress($steps, 6, true, false);
+        return ['success' => false, 'steps' => $steps];
     }
 
     $steps[] = ['name' => '安装系统应用', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     $appResults = [];
     $allAppSuccess = true;
     $installPdo = null;
@@ -704,14 +850,14 @@ function runInstallation(array $config): array
         }
     }
     if ($allAppSuccess) {
-        $steps[6]['status'] = 'success';
+        updateStep($steps, 7, 'success');
     } else {
         $failedApps = implode(', ', array_keys(array_filter($appResults, fn($r) => $r['return_code'] !== 0)));
-        $steps[6]['status'] = 'warning';
-        $steps[6]['message'] = "部分应用安装失败：{$failedApps}";
+        updateStep($steps, 7, 'warning', "部分应用安装失败：{$failedApps}");
     }
 
     $steps[] = ['name' => '标记系统应用', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     try {
         $dsn = "mysql:host={$config['db_host']};port={$config['db_port']};dbname={$config['db_database']}";
         $pdo = new PDO($dsn, $config['db_username'], $config['db_password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -722,15 +868,15 @@ function runInstallation(array $config): array
         $stmt = $pdo->prepare($sql);
         $stmt->execute(array_values($systemApps));
         $affectedRows = $stmt->rowCount();
-        $steps[7]['status'] = 'success';
+        updateStep($steps, 8, 'success');
         log_message('标记系统应用成功，影响行数：' . $affectedRows);
     } catch (\Throwable $e) {
-        $steps[7]['status'] = 'warning';
-        $steps[7]['message'] = '标记系统应用失败，请手动设置';
+        updateStep($steps, 8, 'warning', '标记系统应用失败，请手动设置');
         log_message('标记系统应用失败：' . $e->getMessage(), 'warning');
     }
 
     $steps[] = ['name' => '初始化终端菜单', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     try {
         if (!$installPdo) {
             $dsn = "mysql:host={$config['db_host']};port={$config['db_port']};dbname={$config['db_database']}";
@@ -779,14 +925,14 @@ function runInstallation(array $config): array
             }
         }
 
-        $steps[8]['status'] = 'success';
+        updateStep($steps, 9, 'success');
     } catch (\Throwable $e) {
-        $steps[8]['status'] = 'warning';
-        $steps[8]['message'] = '终端菜单初始化失败（可忽略）';
+        updateStep($steps, 9, 'warning', '终端菜单初始化失败（可忽略）');
         log_message('终端菜单初始化失败：' . $e->getMessage(), 'warning');
     }
 
     $steps[] = ['name' => '创建管理员账号', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     $result = executeArtisanCommand('admin:create', [
         '--username' => $config['admin_username'],
         '--email' => $config['admin_email'],
@@ -794,31 +940,33 @@ function runInstallation(array $config): array
         '--name' => '超级管理员',
     ]);
     if ($result['return_code'] === 0) {
-        $steps[9]['status'] = 'success';
+        updateStep($steps, 10, 'success');
         log_message('创建管理员账号成功');
     } else {
-        $steps[9]['status'] = 'error';
-        $steps[9]['message'] = $result['output'];
+        updateStep($steps, 10, 'error', $result['output']);
         log_message('创建管理员账号失败：' . $result['output'], 'error');
+        writeProgress($steps, 10, true, false);
         return ['success' => false, 'steps' => $steps];
     }
 
     $steps[] = ['name' => '生成安装锁', 'status' => 'running'];
+    writeProgress($steps, count($steps) - 1);
     try {
         $lockResult = file_put_contents(LOCK_FILE, date('Y-m-d H:i:s'));
         if ($lockResult === false) {
             throw new \RuntimeException('无法写入安装锁文件（' . LOCK_FILE . '），请检查 storage 目录写权限');
         }
-        $steps[10]['status'] = 'success';
+        updateStep($steps, 11, 'success');
         log_message('生成安装锁成功');
     } catch (\Throwable $e) {
-        $steps[10]['status'] = 'error';
-        $steps[10]['message'] = $e->getMessage();
+        updateStep($steps, 11, 'error', $e->getMessage());
         log_message('生成安装锁失败：' . $e->getMessage(), 'error');
+        writeProgress($steps, 11, true, false);
         return ['success' => false, 'steps' => $steps];
     }
 
     log_message('CmsPro 系统安装完成');
+    writeProgress($steps, count($steps) - 1, true, true);
 
     return ['success' => true, 'steps' => $steps];
 }
@@ -836,7 +984,81 @@ if (file_exists($appConfigPath)) {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    log_message('收到 POST 请求，action=' . (isset($_POST['test_db']) ? 'test_db' : (isset($_POST['env_check']) ? 'env_check' : (isset($_POST['admin_username']) ? 'install' : 'unknown'))));
+    log_message('收到 POST 请求，action=' . (isset($_POST['test_db']) ? 'test_db' : (isset($_POST['env_check']) ? 'env_check' : (isset($_POST['check_db_data']) ? 'check_db_data' : (isset($_POST['start_install']) ? 'start_install' : (isset($_POST['admin_username']) ? 'install' : 'unknown'))))));
+
+    // 进度轮询接口
+    if (isset($_POST['get_progress'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        $progress = readProgress();
+        echo json_encode($progress);
+        exit;
+    }
+
+    // AJAX 启动安装接口
+    if (isset($_POST['start_install'])) {
+        header('Content-Type: application/json; charset=utf-8');
+
+        $formErrors = [];
+        if (empty($_POST['app_name'])) $formErrors[] = '站点名称不能为空';
+        if (empty($_POST['app_url'])) $formErrors[] = '站点 URL 不能为空';
+        if (empty($_POST['db_host'])) $formErrors[] = '数据库主机不能为空';
+        if (empty($_POST['db_port'])) $formErrors[] = '数据库端口不能为空';
+        if (empty($_POST['db_database'])) $formErrors[] = '数据库名称不能为空';
+        if (empty($_POST['db_username'])) $formErrors[] = '数据库用户名不能为空';
+        if (empty($_POST['admin_username'])) $formErrors[] = '管理员用户名不能为空';
+        if (empty($_POST['admin_email'])) $formErrors[] = '管理员邮箱不能为空';
+        if (!empty($_POST['admin_email']) && !filter_var($_POST['admin_email'], FILTER_VALIDATE_EMAIL)) {
+            $formErrors[] = '管理员邮箱格式不正确';
+        }
+        if (empty($_POST['admin_password'])) $formErrors[] = '管理员密码不能为空';
+        if (strlen($_POST['admin_password'] ?? '') < 6) $formErrors[] = '管理员密码至少6位';
+        if (($_POST['admin_password'] ?? '') !== ($_POST['admin_password_confirm'] ?? '')) {
+            $formErrors[] = '两次输入的密码不一致';
+        }
+
+        if (!empty($formErrors)) {
+            echo json_encode(['success' => false, 'message' => implode('；', $formErrors)]);
+            exit;
+        }
+
+        // 构建安装配置
+        $installConfig = [
+            'app_name' => $_POST['app_name'],
+            'app_url' => rtrim(str_replace('`', '', $_POST['app_url']), '/'),
+            'db_host' => $_POST['db_host'],
+            'db_port' => $_POST['db_port'],
+            'db_database' => $_POST['db_database'],
+            'db_username' => $_POST['db_username'],
+            'db_password' => $_POST['db_password'],
+            'redis_host' => $_POST['redis_host'] ?? '127.0.0.1',
+            'redis_password' => $_POST['redis_password'] ?? '',
+            'redis_port' => $_POST['redis_port'] ?? '6379',
+            'skip_redis' => !empty($_POST['skip_redis']),
+            'admin_username' => $_POST['admin_username'],
+            'admin_email' => $_POST['admin_email'],
+            'admin_password' => $_POST['admin_password'],
+            'clean_reinstall' => !empty($_POST['clean_reinstall']),
+        ];
+
+        // 同步执行安装：不启动后台进程，在当前请求内完成全部步骤
+        // （与老版本 test/install.php 一致，无需 shell 进程函数，不受 disable_functions 限制）
+        // 安装耗时可能超过默认 max_execution_time（30s），超时时间设为60分钟（3600s）
+        set_time_limit(3600);
+
+        log_message('开始同步执行安装');
+        $installResult = runInstallation($installConfig);
+
+        // 返回完整步骤结果（进度文件已同步写入，前端轮询与本次响应均可读取最终状态）
+        echo json_encode([
+            'success' => $installResult['success'],
+            'message' => $installResult['success'] ? '安装完成' : '安装过程中出现错误，请查看下方步骤详情',
+            'steps' => $installResult['steps'],
+            'total' => TOTAL_INSTALL_STEPS,
+            'done' => true,
+            'timestamp' => time(),
+        ]);
+        exit;
+    }
 
     if (isset($_POST['test_db'])) {
         header('Content-Type: application/json; charset=utf-8');
@@ -941,6 +1163,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if (empty($formErrors)) {
+        // 同步安装可能超过默认 max_execution_time（30s），超时时间设为60分钟（3600s）
+        set_time_limit(3600);
         $installResult = runInstallation([
             'app_name' => $_POST['app_name'],
             'app_url' => rtrim(str_replace('`', '', $_POST['app_url']), '/'),
@@ -1017,7 +1241,10 @@ $statusIcons = [
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:#f2f3f5;color:#1d2129;line-height:1.6;display:flex;align-items:center;justify-content:center;padding:20px}
 .container{width:100%;max-width:900px;background:#fff;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,.08);overflow:hidden}
-.header{background:linear-gradient(135deg,#165DFF,#0E42B4);color:#fff;padding:30px 40px;text-align:center}
+.header{background:linear-gradient(135deg,#165DFF,#0E42B4);color:#fff;padding:30px 40px;text-align:center;position:relative}
+.header-tutorial{position:absolute;top:12px;right:20px;font-size:13px}
+.header-tutorial a{color:rgba(255,255,255,.85);text-decoration:none;transition:color .2s}
+.header-tutorial a:hover{color:#fff;text-decoration:underline}
 .header h1{font-size:22px;font-weight:600;margin-bottom:4px}
 .header p{font-size:14px;opacity:.85}
 .body{padding:30px 40px}
@@ -1074,7 +1301,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 .btn-test:hover{background:#f2f3ff}
 .actions{display:flex;justify-content:space-between;align-items:center;margin-top:30px;padding-top:20px;border-top:1px solid #e5e6eb}
 .actions-right{display:flex;gap:12px}
-.result-list{list-style:none;margin-bottom:20px}
+.result-list{list-style:none;margin-bottom:20px;max-height:360px;overflow-y:auto}
 .result-item{display:flex;align-items:center;padding:12px 16px;border:1px solid #e5e6eb;border-radius:4px;margin-bottom:8px;background:#fafafa}
 .result-item .icon{margin-right:12px;flex-shrink:0}
 .result-item .name{flex:1;font-size:14px}
@@ -1105,11 +1332,20 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 .spinner{border:4px solid #e5e6eb;border-top:4px solid #165DFF;border-radius:50%;width:40px;height:40px;animation:spin 1s linear infinite;margin:0 auto 16px}
 @keyframes spin{0%{transform:rotate(0)}100%{transform:rotate(360deg)}}
 .overlay-text{font-size:15px;color:#1d2129;font-weight:500}
+.progress-bar{width:100%;height:10px;background:#e5e6eb;padding:0;margin-bottom:16px;box-shadow:inset 0 1px 2px rgba(0,0,0,.1);border-radius:10px;overflow:hidden}
+.progress-fill{height:100%;background:linear-gradient(90deg,#165DFF,#0E42B4);border-radius:10px;transition:width .4s ease}
+.progress-info{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:13px;color:#86909c}
+.progress-percent{font-weight:600;color:#165DFF}
+.step-spinner{display:inline-block;width:16px;height:16px;border:2px solid #e5e6eb;border-top:2px solid #165DFF;border-radius:50%;animation:spin .8s linear infinite;vertical-align:middle}
+.result-item.running{border-left:3px solid #165DFF}
+.result-item.running .icon{color:#165DFF}
+.install-result-area{margin-top:16px}
 </style>
 </head>
 <body>
 <div class="container step-<?php echo $currentStep; ?>">
 <div class="header">
+<div class="header-tutorial"><a href="https://www.cmspro.cn/help/2" target="_blank">安装图文教程</a></div>
 <h1>CmsPro v<?php echo htmlspecialchars($version); ?> 安装向导</h1>
 <p>欢迎使用 CmsPro 企业级内容管理系统</p>
 </div>
@@ -1125,7 +1361,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <div class="step-num">3</div><div class="step-label">安装配置</div>
 </div>
 <div class="step-item <?php echo $currentStep >= 4 ? 'done active' : ''; ?>">
-<div class="step-num">4</div><div class="step-label">安装报告</div>
+<div class="step-num">4</div><div class="step-label">安装进度</div>
 </div>
 </div>
 
@@ -1136,7 +1372,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 </div>
 <div class="actions">
 <div></div>
+<div class="actions-right">
+<a href="https://www.cmspro.cn/help/2" target="_blank" class="btn btn-default">阅读安装图文教程</a>
 <a href="?step=2" class="btn btn-primary">开始安装</a>
+</div>
 </div>
 </div>
 
@@ -1323,7 +1562,21 @@ $composerMissing = !file_exists($vendorAutoload);
 </div>
 
 <div class="panel <?php echo $currentStep === 4 ? 'active' : ''; ?>" id="step4">
-<div class="section-title">安装报告</div>
+<div class="section-title">安装进度</div>
+
+<!-- AJAX 动态进度面板 -->
+<div id="installProgressPanel" style="display:none">
+<div class="progress-info">
+<span id="installProgressLabel">正在安装...</span>
+<span class="progress-percent" id="installProgressText">0%</span>
+</div>
+<div class="progress-bar"><div class="progress-fill" id="installProgressBar" style="width:0%"></div></div>
+<ul class="result-list" id="installStepList"></ul>
+<div class="install-result-area" id="installResultArea"></div>
+</div>
+
+<!-- 非 AJAX 降级：PHP 直接渲染的安装结果 -->
+<div id="installFallbackPanel" style="<?php echo $installResult !== null ? '' : 'display:none'; ?>">
 <?php if ($installResult !== null): ?>
 <?php if ($installResult['success']): ?>
 <div class="success-box">
@@ -1352,6 +1605,7 @@ $composerMissing = !file_exists($vendorAutoload);
 
 <?php if ($installResult['success']): ?>
 <div class="warning-box">
+<strong>伪静态设置：</strong>请将网站根目录 <code>Rewrite</code> 文件夹中对应系统的伪静态规则配置到您的 Web 服务器。<br>
 <strong>安全提示：</strong>请手动删除以下文件：<code>public/install.php</code> 和 <code>public/install.md</code>
 </div>
 <div class="link-list">
@@ -1366,6 +1620,7 @@ $composerMissing = !file_exists($vendorAutoload);
 <div></div>
 </div>
 <?php endif; ?>
+</div>
 </div>
 
 </div>
@@ -1404,7 +1659,6 @@ function testDb() {
         if(d.success){
             result.className='db-test-result show success';
             result.textContent=d.message;
-            // 连接成功后自动检查数据库是否有数据
             checkDbData();
         }else{
             result.className='db-test-result show fail';
@@ -1417,9 +1671,6 @@ function testDb() {
     });
 }
 
-/**
- * 检查数据库是否已有数据
- */
 function checkDbData() {
     var warningEl = document.getElementById('dbDataWarning');
     var detailEl = document.getElementById('dbDataDetail');
@@ -1435,11 +1686,8 @@ function checkDbData() {
     fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
     .then(function(r){return r.json()})
     .then(function(d){
-        if (d.error) {
-            return; // 检查失败，静默忽略
-        }
+        if (d.error) return;
         if (d.has_data && d.table_count > 0) {
-            // 构建表数据详情
             var tableList = [];
             for (var tableName in d.tables) {
                 tableList.push('<span style="color:#4e5969">' + escHtml(tableName) + '</span>（<span style="color:#86909c">' + d.tables[tableName] + '</span> 条记录）');
@@ -1453,14 +1701,9 @@ function checkDbData() {
             warningEl.style.display = 'none';
         }
     })
-    .catch(function(e){
-        // 检查失败，静默忽略
-    });
+    .catch(function(){});
 }
 
-/**
- * 测试 Redis 连接
- */
 function testRedis() {
     var result = document.getElementById('redisTestResult');
     result.className = 'db-test-result show';
@@ -1510,7 +1753,6 @@ function recheckEnv() {
     .then(function(d){
         var html = '<thead><tr><th style="width:200px">检测项目</th><th>要求</th><th>当前</th><th>状态</th></tr></thead><tbody>';
         var hasError = false;
-        var hasWarning = false;
 
         (d.items || []).forEach(function(item) {
             var rowClass = 'env-row-' + item.status;
@@ -1518,13 +1760,11 @@ function recheckEnv() {
             var statusText = item.status === 'error' ? '&#10008; 未通过' : (item.status === 'warning' ? '! 警告' : '&#10004; 通过');
             html += '<tr class="' + rowClass + '"><td>' + escHtml(item.name) + '</td><td>' + escHtml(item.require) + '</td><td>' + escHtml(item.current) + '</td><td class="' + tdClass + '">' + statusText + '</td></tr>';
             if (item.status === 'error') hasError = true;
-            if (item.status === 'warning') hasWarning = true;
         });
 
         html += '</tbody>';
         document.getElementById('envCheckTable').innerHTML = html;
 
-        // 同步更新错误提示框
         var errorBox = document.getElementById('envErrorBox');
         var errors = d.errors || [];
         if (errors.length > 0) {
@@ -1541,7 +1781,6 @@ function recheckEnv() {
             errorBox.style.display = 'none';
         }
 
-        // 同步更新警告提示框
         var warningBox = document.getElementById('envWarningBox');
         var warnings = d.warnings || [];
         if (warnings.length > 0) {
@@ -1581,27 +1820,24 @@ function onSubmit() {
         return false;
     }
 
-    // 检查数据库是否已有数据，决定是否需要确认覆盖安装
     var warningEl = document.getElementById('dbDataWarning');
     var cleanCheckbox = document.getElementById('cleanReinstall');
 
-    // 如果警告已显示（用户之前点过测试连接），直接根据状态判断
+    // 如果警告已显示，直接根据状态判断
     if (warningEl.style.display === 'block') {
         if (!cleanCheckbox.checked) {
             alert('检测到数据库中已有数据表，如需覆盖安装请先勾选"我已备份数据，确认清空现有数据并重新安装"');
             return false;
         }
-        // 已勾选清空重装，二次确认
         var msg = '警告：即将清空数据库中所有现有数据表和数据！\n\n此操作不可恢复，请确认您已备份重要数据。';
         if (!confirm(msg)) {
             return false;
         }
-        document.getElementById('overlay').classList.add('active');
-        return true;
+        startAjaxInstall();
+        return false;
     }
 
-    // 警告未显示（用户可能没点测试连接），先异步检查数据库
-    document.getElementById('overlay').classList.add('active');
+    // 警告未显示，先异步检查数据库
     var params = new URLSearchParams();
     params.append('check_db_data', '1');
     params.append('db_host', document.querySelector('[name="db_host"]').value);
@@ -1613,14 +1849,10 @@ function onSubmit() {
     fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
     .then(function(r){return r.json()})
     .then(function(d){
-        document.getElementById('overlay').classList.remove('active');
         if (d.error || !d.has_data || d.table_count === 0) {
-            // 无数据或检查失败，直接提交
-            document.getElementById('overlay').classList.add('active');
-            document.getElementById('installForm').submit();
+            startAjaxInstall();
             return;
         }
-        // 有数据表，显示警告并要求用户确认
         var detailEl = document.getElementById('dbDataDetail');
         var tableList = [];
         for (var tn in d.tables) {
@@ -1633,26 +1865,212 @@ function onSubmit() {
 
         var msg1 = '检测到数据库中已有 ' + d.table_count + ' 张数据表（约 ' + d.total_rows + ' 条记录）。\n\n'
             + '覆盖安装将删除所有现有数据，请确认您已备份重要数据。\n\n是否继续安装？';
-        if (!confirm(msg1)) {
-            return;
-        }
-        // 用户确认了，自动勾选清空重装并提交
+        if (!confirm(msg1)) return;
         cleanCheckbox.checked = true;
         var msg2 = '最终确认：即将清空数据库所有现有数据并重新安装！\n\n此操作不可恢复。';
-        if (!confirm(msg2)) {
-            return;
-        }
-        document.getElementById('overlay').classList.add('active');
-        document.getElementById('installForm').submit();
+        if (!confirm(msg2)) return;
+        startAjaxInstall();
     })
-    .catch(function(e){
-        document.getElementById('overlay').classList.remove('active');
-        // 检查失败，直接提交（后端 runInstallation 中也会检测）
-        document.getElementById('overlay').classList.add('active');
-        document.getElementById('installForm').submit();
+    .catch(function(){
+        startAjaxInstall();
     });
 
-    return false; // 阻止默认提交，由异步回调处理
+    return false;
+}
+
+function startAjaxInstall() {
+    // 禁用提交按钮
+    var submitBtn = document.querySelector('#installForm button[type="submit"]');
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '安装中...';
+    }
+
+    // 切换到进度面板
+    document.getElementById('installProgressPanel').style.display = 'block';
+    document.getElementById('installFallbackPanel').style.display = 'none';
+    document.getElementById('installResultArea').innerHTML = '';
+
+    // 切换到 step4 视图
+    var panels = document.querySelectorAll('.panel');
+    for (var i = 0; i < panels.length; i++) {
+        panels[i].classList.remove('active');
+    }
+    document.getElementById('step4').classList.add('active');
+    document.querySelector('.container').className = 'container step-4';
+
+    // 更新步骤导航指示器为 step4 高亮
+    var stepItems = document.querySelectorAll('.step-item');
+    for (var i = 0; i < stepItems.length; i++) {
+        stepItems[i].classList.remove('active', 'done');
+    }
+    // step1~3 = done, step4 = active
+    if (stepItems.length >= 4) {
+        stepItems[0].classList.add('done');
+        stepItems[1].classList.add('done');
+        stepItems[2].classList.add('done');
+        stepItems[3].classList.add('done', 'active');
+    }
+
+    // 收集表单数据并发起 AJAX 安装请求
+    // 同步模式：当前请求内完成全部安装步骤，浏览器等待响应即可
+    var formData = new FormData(document.getElementById('installForm'));
+    formData.append('start_install', '1');
+    var params = new URLSearchParams();
+    formData.forEach(function(value, key) {
+        params.append(key, value);
+    });
+
+    // 启动进度轮询：安装请求为同步长连接，期间通过读取进度文件实时展示每一步状态
+    startProgressPolling();
+
+    fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
+    .then(function(r){return r.json()})
+    .then(function(d){
+        stopProgressPolling();
+        if (!d) return;
+        if (d.steps) {
+            // 同步安装已执行完毕，渲染最终结果
+            renderProgress(d);
+            showFinalResult(d);
+            return;
+        }
+        if (!d.success && d.message) {
+            // 表单验证失败
+            document.getElementById('installProgressPanel').style.display = 'none';
+            document.getElementById('installResultArea').innerHTML =
+                '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>安装启动失败：</strong>' + escHtml(d.message) + '</div>';
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = '开始安装';
+            }
+        }
+    })
+    .catch(function(e){
+        stopProgressPolling();
+        // 请求异常（如服务器超时终止进程），提示检查日志后重试
+        document.getElementById('installResultArea').innerHTML =
+            '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>安装请求异常：</strong>请检查服务器日志（storage/logs/install_*.log）后刷新页面重试。</div>';
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '开始安装';
+        }
+    });
+}
+
+var progressTimer = null;
+var progressPolling = false;
+
+/**
+ * 开始轮询安装进度。
+ * 安装请求在服务端同步执行，进度由后端写入 storage/install_progress.json，
+ * 此处每秒读取一次，将当前正在执行的步骤实时呈现给用户。
+ */
+function startProgressPolling() {
+    if (progressTimer !== null) return;
+    progressTimer = setInterval(function() {
+        // 上一次轮询未返回时跳过本轮，避免请求堆积
+        if (progressPolling) return;
+        progressPolling = true;
+
+        var params = new URLSearchParams();
+        params.append('get_progress', '1');
+
+        fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
+        .then(function(r){return r.json()})
+        .then(function(d){
+            progressPolling = false;
+            // 进度文件尚未生成或已过期时返回 null，继续等待
+            if (!d || !d.steps) return;
+            renderProgress(d);
+        })
+        .catch(function(){
+            progressPolling = false;
+        });
+    }, 1000);
+}
+
+/**
+ * 停止轮询安装进度。
+ */
+function stopProgressPolling() {
+    if (progressTimer !== null) {
+        clearInterval(progressTimer);
+        progressTimer = null;
+    }
+    progressPolling = false;
+}
+
+function renderProgress(data) {
+    var steps = data.steps || [];
+    var total = data.total || 1;
+
+    // 计算完成百分比
+    var completedCount = 0;
+    for (var i = 0; i < steps.length; i++) {
+        if (steps[i].status === 'success' || steps[i].status === 'warning' || steps[i].status === 'error') {
+            completedCount++;
+        }
+    }
+    var percent = Math.round(completedCount / total * 100);
+
+    // 更新进度条
+    document.getElementById('installProgressBar').style.width = percent + '%';
+    document.getElementById('installProgressText').textContent = percent + '%';
+
+    // 更新标签：安装中显示当前正在执行的步骤名称
+    var labelEl = document.getElementById('installProgressLabel');
+    if (data.done) {
+        labelEl.textContent = '安装完成';
+    } else {
+        var runningName = '';
+        for (var j = 0; j < steps.length; j++) {
+            if (steps[j].status === 'running') {
+                runningName = steps[j].name;
+                break;
+            }
+        }
+        labelEl.textContent = runningName ? '正在执行：' + runningName : '正在安装...';
+    }
+
+    // 更新步骤列表
+    var listEl = document.getElementById('installStepList');
+    var html = '';
+    for (var i = 0; i < steps.length; i++) {
+        var s = steps[i];
+        var icon = '';
+        var cls = '';
+        if (s.status === 'success') { icon = '&#10004;'; cls = 'success'; }
+        else if (s.status === 'error') { icon = '&#10008;'; cls = 'error'; }
+        else if (s.status === 'warning') { icon = '&#9888;'; cls = 'warning'; }
+        else if (s.status === 'running') { icon = '<span class="step-spinner"></span>'; cls = 'running'; }
+        else { icon = '&#9679;'; cls = ''; }
+
+        html += '<li class="result-item ' + cls + '">';
+        html += '<div class="icon">' + icon + '</div>';
+        html += '<div class="name">' + escHtml(s.name) + '</div>';
+        if (s.message) {
+            html += '<div class="msg" title="' + escHtml(s.message) + '">' + escHtml(s.message.substring(0, 60)) + '</div>';
+        }
+        html += '</li>';
+    }
+    listEl.innerHTML = html;
+    // 滚动到底部显示最新状态
+    listEl.scrollTop = listEl.scrollHeight;
+}
+
+function showFinalResult(data) {
+    var resultEl = document.getElementById('installResultArea');
+    if (data.success) {
+        resultEl.innerHTML = '<div class="success-box"><h3>&#10004; 安装成功</h3><p>CmsPro 系统已成功安装，请尽快删除安装文件以确保安全。</p></div>'
+            + '<div class="warning-box">'
+            + '<strong>伪静态设置：</strong>请将网站根目录 <code>Rewrite</code> 文件夹中对应系统的伪静态规则配置到您的 Web 服务器。<br>'
+            + '<strong>安全提示：</strong>请手动删除以下文件：<code>public/install.php</code> 和 <code>public/install.md</code>'
+            + '</div>'
+            + '<div class="link-list"><a href="/admin">访问后台</a><a href="/">访问首页</a></div>';
+    } else {
+        resultEl.innerHTML = '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>&#10008; 安装过程中出现错误</strong></div>';
+    }
 }
 </script>
 </body>

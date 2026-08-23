@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS `admin_roles` (
     KEY `admin_roles_status_index` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='后台角色表';
 
+-- 预置角色数据
+INSERT INTO `admin_roles` (`id`, `name`, `code`, `description`, `parent_id`, `sort`, `status`, `create_time`, `update_time`) VALUES
+(1, '超级管理员', 'super_admin', '拥有所有权限', NULL, 0, 1, NOW(), NOW()),
+(2, '普通管理员', 'admin', '基础管理权限', 1, 1, 1, NOW(), NOW());
+
 -- 后台权限表
 CREATE TABLE IF NOT EXISTS `admin_permissions` (
     `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -91,6 +96,92 @@ CREATE TABLE IF NOT EXISTS `admin_permissions` (
     KEY `admin_permissions_app_id_index` (`app_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='后台权限表';
 
+-- 预置系统权限数据（app_id 为 NULL 的系统权限）
+INSERT INTO `admin_permissions` (`id`, `name`, `code`, `module`, `app_id`, `status`, `create_time`, `update_time`) VALUES
+(1, '查看用户列表', 'admin.user.index', 'user', NULL, 1, NOW(), NOW()),
+(2, '新增用户', 'admin.user.store', 'user', NULL, 1, NOW(), NOW()),
+(3, '查看用户详情', 'admin.user.show', 'user', NULL, 1, NOW(), NOW()),
+(4, '更新用户', 'admin.user.update', 'user', NULL, 1, NOW(), NOW()),
+(5, '删除用户', 'admin.user.destroy', 'user', NULL, 1, NOW(), NOW()),
+(6, '启用/禁用用户', 'admin.user.status', 'user', NULL, 1, NOW(), NOW()),
+(7, '重置密码', 'admin.user.reset-password', 'user', NULL, 1, NOW(), NOW()),
+(8, '查看角色列表', 'admin.role.index', 'role', NULL, 1, NOW(), NOW()),
+(9, '新增角色', 'admin.role.store', 'role', NULL, 1, NOW(), NOW()),
+(10, '查看角色详情', 'admin.role.show', 'role', NULL, 1, NOW(), NOW()),
+(11, '更新角色', 'admin.role.update', 'role', NULL, 1, NOW(), NOW()),
+(12, '删除角色', 'admin.role.destroy', 'role', NULL, 1, NOW(), NOW()),
+(13, '查看角色权限', 'admin.role.permissions', 'role', NULL, 1, NOW(), NOW()),
+(14, '更新角色权限', 'admin.role.permissions.update', 'role', NULL, 1, NOW(), NOW()),
+(15, '查看角色菜单', 'admin.role.menus', 'role', NULL, 1, NOW(), NOW()),
+(16, '更新角色菜单', 'admin.role.menus.update', 'role', NULL, 1, NOW(), NOW()),
+(17, '角色树', 'admin.role.tree', 'role', NULL, 1, NOW(), NOW()),
+(18, '查看菜单列表', 'admin.menu.index', 'menu', NULL, 1, NOW(), NOW()),
+(19, '新增菜单', 'admin.menu.store', 'menu', NULL, 1, NOW(), NOW()),
+(20, '查看菜单详情', 'admin.menu.show', 'menu', NULL, 1, NOW(), NOW()),
+(21, '更新菜单', 'admin.menu.update', 'menu', NULL, 1, NOW(), NOW()),
+(22, '删除菜单', 'admin.menu.destroy', 'menu', NULL, 1, NOW(), NOW()),
+(23, '菜单树', 'admin.menu.tree', 'menu', NULL, 1, NOW(), NOW()),
+(24, '查看权限列表', 'admin.permission.index', 'permission', NULL, 1, NOW(), NOW()),
+(25, '权限树', 'admin.permission.tree', 'permission', NULL, 1, NOW(), NOW()),
+(26, '查看配置分组', 'admin.config-group.index', 'config', NULL, 1, NOW(), NOW()),
+(27, '新增配置分组', 'admin.config-group.store', 'config', NULL, 1, NOW(), NOW()),
+(28, '更新配置分组', 'admin.config-group.update', 'config', NULL, 1, NOW(), NOW()),
+(29, '删除配置分组', 'admin.config-group.destroy', 'config', NULL, 1, NOW(), NOW()),
+(30, '查看配置项', 'admin.config-item.index', 'config', NULL, 1, NOW(), NOW()),
+(31, '新增配置项', 'admin.config-item.store', 'config', NULL, 1, NOW(), NOW()),
+(32, '更新配置项', 'admin.config-item.update', 'config', NULL, 1, NOW(), NOW()),
+(33, '删除配置项', 'admin.config-item.destroy', 'config', NULL, 1, NOW(), NOW()),
+(34, '批量更新配置项', 'admin.config-item.batch', 'config', NULL, 1, NOW(), NOW()),
+(35, '查看系统设置', 'admin.setting.index', 'setting', NULL, 1, NOW(), NOW()),
+(36, '查看附件列表', 'admin.attachment.index', 'attachment', NULL, 1, NOW(), NOW()),
+(37, '上传附件', 'admin.attachment.upload', 'attachment', NULL, 1, NOW(), NOW()),
+(38, '查看附件详情', 'admin.attachment.show', 'attachment', NULL, 1, NOW(), NOW()),
+(39, '删除附件', 'admin.attachment.destroy', 'attachment', NULL, 1, NOW(), NOW()),
+(40, '批量删除附件', 'admin.attachment.batch-delete', 'attachment', NULL, 1, NOW(), NOW()),
+(41, '查看附件分组', 'admin.attachment-group.index', 'attachment', NULL, 1, NOW(), NOW()),
+(42, '新增附件分组', 'admin.attachment-group.store', 'attachment', NULL, 1, NOW(), NOW()),
+(43, '查看系统日志', 'admin.log.index', 'log', NULL, 1, NOW(), NOW()),
+(44, '查看系统日志详情', 'admin.log.show', 'log', NULL, 1, NOW(), NOW()),
+(45, '下载系统日志', 'admin.log.download', 'log', NULL, 1, NOW(), NOW()),
+(46, '删除系统日志', 'admin.log.destroy', 'log', NULL, 1, NOW(), NOW()),
+(47, '清空系统日志', 'admin.log.clear', 'log', NULL, 1, NOW(), NOW()),
+(48, '查看系统日志统计', 'admin.log.stats', 'log', NULL, 1, NOW(), NOW()),
+(49, '查看操作日志', 'admin.operation-log.index', 'operation-log', NULL, 1, NOW(), NOW()),
+(50, '查看操作日志详情', 'admin.operation-log.show', 'operation-log', NULL, 1, NOW(), NOW()),
+(51, '删除操作日志', 'admin.operation-log.destroy', 'operation-log', NULL, 1, NOW(), NOW()),
+(52, '清理操作日志', 'admin.operation-log.clear', 'operation-log', NULL, 1, NOW(), NOW()),
+(53, '查看数据表列表', 'admin.database.index', 'database', NULL, 1, NOW(), NOW()),
+(54, '查看表结构', 'admin.database.structure', 'database', NULL, 1, NOW(), NOW()),
+(55, '创建数据表', 'admin.database.add-table', 'database', NULL, 1, NOW(), NOW()),
+(56, '编辑数据表', 'admin.database.edit-table', 'database', NULL, 1, NOW(), NOW()),
+(57, '复制数据表', 'admin.database.copy-table', 'database', NULL, 1, NOW(), NOW()),
+(58, '删除数据表', 'admin.database.delete-table', 'database', NULL, 1, NOW(), NOW()),
+(59, '优化数据表', 'admin.database.optimize', 'database', NULL, 1, NOW(), NOW()),
+(60, '修复数据表', 'admin.database.repair', 'database', NULL, 1, NOW(), NOW()),
+(61, '备份数据表', 'admin.database.backup', 'database', NULL, 1, NOW(), NOW()),
+(62, '恢复数据表', 'admin.database.recover', 'database', NULL, 1, NOW(), NOW()),
+(63, '查看表数据', 'admin.database.check', 'database', NULL, 1, NOW(), NOW()),
+(64, '添加表数据', 'admin.database.table-add', 'database', NULL, 1, NOW(), NOW()),
+(65, '编辑表数据', 'admin.database.table-edit', 'database', NULL, 1, NOW(), NOW()),
+(66, '删除表数据', 'admin.database.table-delete', 'database', NULL, 1, NOW(), NOW()),
+(67, '添加字段', 'admin.database.add-fields', 'database', NULL, 1, NOW(), NOW()),
+(68, '编辑字段', 'admin.database.edit-field', 'database', NULL, 1, NOW(), NOW()),
+(69, '删除字段', 'admin.database.delete-field', 'database', NULL, 1, NOW(), NOW()),
+(70, '添加字段索引', 'admin.database.field-index', 'database', NULL, 1, NOW(), NOW()),
+(71, '查看前台用户列表', 'admin.front-user.index', 'front-user', NULL, 1, NOW(), NOW()),
+(72, '新增前台用户', 'admin.front-user.store', 'front-user', NULL, 1, NOW(), NOW()),
+(73, '查看前台用户详情', 'admin.front-user.show', 'front-user', NULL, 1, NOW(), NOW()),
+(74, '更新前台用户', 'admin.front-user.update', 'front-user', NULL, 1, NOW(), NOW()),
+(75, '删除前台用户', 'admin.front-user.destroy', 'front-user', NULL, 1, NOW(), NOW()),
+(76, '启用/禁用前台用户', 'admin.front-user.status', 'front-user', NULL, 1, NOW(), NOW()),
+(77, '重置前台用户密码', 'admin.front-user.reset-password', 'front-user', NULL, 1, NOW(), NOW()),
+(78, '批量删除前台用户', 'admin.front-user.batch-delete', 'front-user', NULL, 1, NOW(), NOW()),
+(79, '查看用户组列表', 'admin.user-group.index', 'user-group', NULL, 1, NOW(), NOW()),
+(80, '新增用户组', 'admin.user-group.store', 'user-group', NULL, 1, NOW(), NOW()),
+(81, '查看用户组详情', 'admin.user-group.show', 'user-group', NULL, 1, NOW(), NOW()),
+(82, '更新用户组', 'admin.user-group.update', 'user-group', NULL, 1, NOW(), NOW()),
+(83, '删除用户组', 'admin.user-group.destroy', 'user-group', NULL, 1, NOW(), NOW());
+
 -- 后台菜单表
 CREATE TABLE IF NOT EXISTS `admin_menus` (
     `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -98,6 +189,7 @@ CREATE TABLE IF NOT EXISTS `admin_menus` (
     `name` VARCHAR(50) NOT NULL,
     `icon` VARCHAR(100) DEFAULT NULL,
     `path` VARCHAR(255) DEFAULT NULL,
+    `code` VARCHAR(100) DEFAULT NULL COMMENT '菜单编码（幂等标识）',
     `component` VARCHAR(255) DEFAULT NULL,
     `permission_code` VARCHAR(100) DEFAULT NULL,
     `type` TINYINT UNSIGNED NOT NULL DEFAULT 2 COMMENT '1-目录 2-菜单 3-按钮',
@@ -110,7 +202,8 @@ CREATE TABLE IF NOT EXISTS `admin_menus` (
     `update_time` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     KEY `admin_menus_parent_id_index` (`parent_id`),
     KEY `admin_menus_terminal_type_index` (`terminal_type`),
-    KEY `admin_menus_app_id_index` (`app_id`)
+    KEY `admin_menus_app_id_index` (`app_id`),
+    KEY `idx_admin_menus_app_code` (`app_id`, `code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='后台菜单表';
 
 -- 菜单终端类型表
@@ -147,6 +240,92 @@ CREATE TABLE IF NOT EXISTS `admin_role_permissions` (
     UNIQUE KEY `admin_role_permissions_role_permission_unique` (`role_id`, `permission_id`),
     KEY `admin_role_permissions_permission_id_index` (`permission_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='角色-权限关联表';
+
+-- 预置角色-权限关联：超级管理员(super_admin, role_id=1)拥有所有系统权限
+INSERT INTO `admin_role_permissions` (`role_id`, `permission_id`, `create_time`, `update_time`) VALUES
+(1, 1, NOW(), NOW()),
+(1, 2, NOW(), NOW()),
+(1, 3, NOW(), NOW()),
+(1, 4, NOW(), NOW()),
+(1, 5, NOW(), NOW()),
+(1, 6, NOW(), NOW()),
+(1, 7, NOW(), NOW()),
+(1, 8, NOW(), NOW()),
+(1, 9, NOW(), NOW()),
+(1, 10, NOW(), NOW()),
+(1, 11, NOW(), NOW()),
+(1, 12, NOW(), NOW()),
+(1, 13, NOW(), NOW()),
+(1, 14, NOW(), NOW()),
+(1, 15, NOW(), NOW()),
+(1, 16, NOW(), NOW()),
+(1, 17, NOW(), NOW()),
+(1, 18, NOW(), NOW()),
+(1, 19, NOW(), NOW()),
+(1, 20, NOW(), NOW()),
+(1, 21, NOW(), NOW()),
+(1, 22, NOW(), NOW()),
+(1, 23, NOW(), NOW()),
+(1, 24, NOW(), NOW()),
+(1, 25, NOW(), NOW()),
+(1, 26, NOW(), NOW()),
+(1, 27, NOW(), NOW()),
+(1, 28, NOW(), NOW()),
+(1, 29, NOW(), NOW()),
+(1, 30, NOW(), NOW()),
+(1, 31, NOW(), NOW()),
+(1, 32, NOW(), NOW()),
+(1, 33, NOW(), NOW()),
+(1, 34, NOW(), NOW()),
+(1, 35, NOW(), NOW()),
+(1, 36, NOW(), NOW()),
+(1, 37, NOW(), NOW()),
+(1, 38, NOW(), NOW()),
+(1, 39, NOW(), NOW()),
+(1, 40, NOW(), NOW()),
+(1, 41, NOW(), NOW()),
+(1, 42, NOW(), NOW()),
+(1, 43, NOW(), NOW()),
+(1, 44, NOW(), NOW()),
+(1, 45, NOW(), NOW()),
+(1, 46, NOW(), NOW()),
+(1, 47, NOW(), NOW()),
+(1, 48, NOW(), NOW()),
+(1, 49, NOW(), NOW()),
+(1, 50, NOW(), NOW()),
+(1, 51, NOW(), NOW()),
+(1, 52, NOW(), NOW()),
+(1, 53, NOW(), NOW()),
+(1, 54, NOW(), NOW()),
+(1, 55, NOW(), NOW()),
+(1, 56, NOW(), NOW()),
+(1, 57, NOW(), NOW()),
+(1, 58, NOW(), NOW()),
+(1, 59, NOW(), NOW()),
+(1, 60, NOW(), NOW()),
+(1, 61, NOW(), NOW()),
+(1, 62, NOW(), NOW()),
+(1, 63, NOW(), NOW()),
+(1, 64, NOW(), NOW()),
+(1, 65, NOW(), NOW()),
+(1, 66, NOW(), NOW()),
+(1, 67, NOW(), NOW()),
+(1, 68, NOW(), NOW()),
+(1, 69, NOW(), NOW()),
+(1, 70, NOW(), NOW()),
+(1, 71, NOW(), NOW()),
+(1, 72, NOW(), NOW()),
+(1, 73, NOW(), NOW()),
+(1, 74, NOW(), NOW()),
+(1, 75, NOW(), NOW()),
+(1, 76, NOW(), NOW()),
+(1, 77, NOW(), NOW()),
+(1, 78, NOW(), NOW()),
+(1, 79, NOW(), NOW()),
+(1, 80, NOW(), NOW()),
+(1, 81, NOW(), NOW()),
+(1, 82, NOW(), NOW()),
+(1, 83, NOW(), NOW());
 
 -- 角色-菜单关联表
 CREATE TABLE IF NOT EXISTS `admin_role_menus` (
@@ -229,6 +408,7 @@ CREATE TABLE IF NOT EXISTS `attachments` (
     `disk` VARCHAR(20) NOT NULL DEFAULT 'local',
     `category` VARCHAR(50) DEFAULT NULL,
     `group_id` BIGINT UNSIGNED DEFAULT NULL,
+    `app_id` VARCHAR(64) DEFAULT NULL COMMENT '所属应用ID',
     `status` TINYINT UNSIGNED NOT NULL DEFAULT 1,
     `create_time` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
     `update_time` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -343,6 +523,10 @@ CREATE TABLE IF NOT EXISTS `user_groups` (
     UNIQUE KEY `user_groups_code_unique` (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='前台用户组表';
 
+-- 默认用户组
+INSERT INTO `user_groups` (`name`, `code`, `description`, `is_default`, `sort`, `status`) VALUES
+('默认用户组', 'default', '新注册用户的默认用户组', 1, 0, 1);
+
 -- 第三方登录绑定表
 CREATE TABLE IF NOT EXISTS `user_third_party` (
     `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -372,6 +556,7 @@ CREATE TABLE IF NOT EXISTS `apps` (
     `description` VARCHAR(255) DEFAULT NULL,
     `version` VARCHAR(20) NOT NULL DEFAULT '1.0.0',
     `author` VARCHAR(100) DEFAULT NULL,
+    `forum_url` VARCHAR(255) DEFAULT NULL COMMENT '应用文档链接（论坛帖子URL）',
     `icon` VARCHAR(255) DEFAULT NULL,
     `path` VARCHAR(255) DEFAULT NULL,
     `status` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0-已安装 1-已启用 2-已禁用',
@@ -438,4 +623,7 @@ SET FOREIGN_KEY_CHECKS = 1;
 INSERT INTO `migrations` (`migration`, `batch`) VALUES
 ('2026_06_01_000001_add_status_to_admin_permissions', 1),
 ('2026_06_16_000001_add_remember_token_to_users_table', 1),
-('2026_06_18_000001_create_app_backups_table', 1);
+('2026_06_18_000001_create_app_backups_table', 1),
+('2026_07_25_000002_extend_config_items_code_length', 1),
+('2026_07_26_000000_add_code_to_admin_menus', 1),
+('2026_07_26_000001_backfill_admin_menu_code', 1);

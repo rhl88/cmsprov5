@@ -2,10 +2,23 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
+/**
+ * 数据库表与字段注释迁移
+ *
+ * 优化说明（2026-07-28）：
+ * 1. 仅包含系统核心表注释，应用表注释由各应用 install.sql 自行负责（应用隔离原则）
+ * 2. 跳过判断：若核心表已带注释（install.sql 已通过 COMMENT 内联设置），直接 return，避免全新安装场景下的冗余 ALTER
+ * 3. 批量优化：
+ *    - 一次 SHOW TABLES 替代 N 次 Schema::hasTable()
+ *    - 一次 information_schema.COLUMNS 批量查询替代 N 次 hasColumn + SELECT COLUMN_TYPE
+ *    - 同表的多个 MODIFY COLUMN 合并为单条 ALTER TABLE，将 N 次表锁降为 1 次
+ */
 return new class extends Migration
 {
+    /**
+     * 系统核心表注释定义（仅系统表，应用表注释由各应用 install.sql 负责）
+     */
     private array $comments = [
 
         // ==================== 系统核心表 ====================
@@ -399,1025 +412,20 @@ return new class extends Migration
             ],
         ],
 
-        // ==================== Appstore 应用市场 ====================
-
-        'app_appstore_categories' => [
-            'comment' => '应用市场-分类表',
-            'columns' => [
-                'id' => '主键ID',
-                'name' => '分类名称',
-                'code' => '分类编码（唯一标识）',
-                'icon' => '分类图标',
-                'sort' => '排序值，越小越靠前',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_appstore_apps' => [
-            'comment' => '应用市场-应用表',
-            'columns' => [
-                'id' => '主键ID',
-                'app_id' => '应用唯一标识',
-                'name' => '应用名称',
-                'description' => '应用描述',
-                'author' => '应用作者',
-                'author_url' => '作者主页URL',
-                'icon' => '应用图标URL',
-                'category_id' => '分类ID，关联app_appstore_categories表',
-                'latest_version' => '最新版本号',
-                'cmspro_require' => 'CmsPro版本要求',
-                'price' => '价格',
-                'downloads' => '累计下载量',
-                'rating' => '评分（0.0-5.0）',
-                'status' => '状态：0-下架 1-上架',
-                'is_featured' => '是否推荐：0-否 1-是',
-                'screenshots' => '应用截图（JSON数组）',
-                'review_status' => '审核状态：pending/approved/rejected',
-                'review_note' => '审核备注',
-                'reviewer_id' => '审核人ID',
-                'review_time' => '审核时间',
-                'developer_id' => '开发者ID，关联app_appstore_developers表',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_appstore_versions' => [
-            'comment' => '应用市场-版本表',
+        'app_backups' => [
+            'comment' => '应用备份表',
             'columns' => [
                 'id' => '主键ID',
                 'app_id' => '应用ID',
-                'version' => '版本号',
-                'changelog' => '更新日志',
-                'package_path' => '安装包存储路径',
-                'package_size' => '安装包大小（字节）',
-                'package_sig' => '安装包签名（SHA256）',
-                'php_require' => 'PHP版本要求',
-                'cmspro_require' => 'CmsPro版本要求',
-                'status' => '状态：0-待审核 1-已发布 2-已下架',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_appstore_developers' => [
-            'comment' => '应用市场-开发者表',
-            'columns' => [
-                'id' => '主键ID',
-                'username' => '开发者用户名',
-                'email' => '开发者邮箱',
-                'password' => '密码（bcrypt加密）',
-                'real_name' => '真实姓名',
-                'phone' => '手机号码',
-                'company' => '所属公司',
-                'url' => '开发者主页URL',
-                'avatar' => '头像URL',
-                'status' => '状态：0-禁用 1-启用',
-                'balance' => '账户余额',
-                'last_login_time' => '最后登录时间',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        // ==================== Versionsvr 版本服务 ====================
-
-        'app_versionsvr_version' => [
-            'comment' => '版本服务-版本表',
-            'columns' => [
-                'id' => '主键ID',
-                'from_version' => '源版本号',
-                'to_version' => '目标版本号',
-                'build' => '构建号',
-                'changelog' => '更新日志',
-                'require_php' => 'PHP版本要求',
-                'require_cmspro' => 'CmsPro版本要求',
-                'package_path' => '升级包存储路径',
-                'package_size' => '升级包大小（字节）',
-                'checksum' => '升级包校验值（SHA256）',
-                'download_url' => '升级包下载地址',
-                'status' => '状态：0-未发布 1-已发布 2-已下架',
-                'operator_id' => '操作人ID',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        // ==================== Versionmgr 版本管理 ====================
-
-        'app_versionmgr_system_version' => [
-            'comment' => '版本管理-系统版本记录表',
-            'columns' => [
-                'id' => '主键ID',
-                'version' => '版本号',
-                'build' => '构建号',
-                'changelog' => '更新日志',
-                'upgrade_type' => '升级类型：full/incremental',
-                'status' => '状态：0-待升级 1-升级中 2-已完成 3-失败',
-                'operator_id' => '操作人ID',
-                'backup_path' => '备份文件路径',
-                'upgrade_result' => '升级结果：0-未执行 1-成功 2-失败',
-                'error_message' => '错误信息',
-                'detail' => '升级详情（JSON）',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_versionmgr_upgrade_package' => [
-            'comment' => '版本管理-升级包表',
-            'columns' => [
-                'id' => '主键ID',
-                'from_version' => '源版本号',
-                'to_version' => '目标版本号',
-                'build' => '构建号',
-                'changelog' => '更新日志',
-                'package_path' => '升级包存储路径',
-                'package_size' => '升级包大小（字节）',
-                'checksum' => '升级包校验值（SHA256）',
-                'source' => '来源：local/remote',
-                'status' => '状态：0-待处理 1-已校验 2-已部署',
-                'operator_id' => '操作人ID',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_versionmgr_skip_record' => [
-            'comment' => '版本管理-跳过升级记录表',
-            'columns' => [
-                'id' => '主键ID',
-                'version' => '跳过的版本号',
-                'build' => '跳过的构建号',
-                'operator_id' => '操作人ID',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        // ==================== Friendlink 友情链接 ====================
-
-        'app_friendlink_groups' => [
-            'comment' => '友情链接-分组表',
-            'columns' => [
-                'id' => '主键ID',
-                'name' => '分组名称',
-                'code' => '分组编码（唯一标识）',
-                'sort' => '排序值，越小越靠前',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_friendlink_links' => [
-            'comment' => '友情链接-链接表',
-            'columns' => [
-                'id' => '主键ID',
-                'group_id' => '分组ID，关联app_friendlink_groups表',
-                'title' => '链接标题',
-                'url' => '链接地址',
-                'logo' => 'Logo图片URL',
-                'description' => '链接描述',
-                'contact_email' => '联系邮箱',
-                'sort' => '排序值，越小越靠前',
-                'clicks' => '点击量',
-                'status' => '状态：0-禁用 1-启用',
-                'apply_status' => '申请状态：pending/approved/rejected',
-                'apply_note' => '申请备注',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        // ==================== Unilogin 统一登录 ====================
-
-        'app_unilogin_channels' => [
-            'comment' => '统一登录-渠道表',
-            'columns' => [
-                'id' => '主键ID',
-                'channel_code' => '渠道编码（唯一标识，如github/wechat）',
-                'channel_name' => '渠道显示名称',
-                'channel_type' => '渠道类型：oauth2/email_code/sms_code',
-                'client_id' => 'OAuth2 Client ID',
-                'client_secret' => 'OAuth2 Client Secret',
-                'authorize_url' => 'OAuth2 授权URL',
-                'token_url' => 'OAuth2 Token URL',
-                'userinfo_url' => 'OAuth2 用户信息URL',
-                'scope' => 'OAuth2 授权范围',
-                'redirect_uri' => 'OAuth2 回调地址',
-                'extra_config' => '额外配置（JSON）',
-                'icon' => '渠道图标',
-                'sort_order' => '排序值，越小越靠前',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_oauth_states' => [
-            'comment' => '统一登录-OAuth状态表',
-            'columns' => [
-                'id' => '主键ID',
-                'state' => 'OAuth2 state参数（防CSRF）',
-                'user_id' => '关联用户ID',
-                'channel_code' => '渠道编码',
-                'redirect_uri' => '回调地址',
-                'mode' => '模式：login-登录 bind-绑定',
-                'expires_at' => '过期时间',
-                'used' => '是否已使用：0-未使用 1-已使用',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_unilogin_sessions' => [
-            'comment' => '统一登录-会话表',
-            'columns' => [
-                'id' => '主键ID',
-                'session_id' => '会话唯一标识',
-                'user_id' => '用户ID',
-                'app_id' => '接入应用ID',
-                'login_type' => '登录类型：password/oauth2/verify_code',
-                'login_channel' => '登录渠道编码',
-                'ip_address' => '登录IP地址',
-                'user_agent' => '浏览器User-Agent',
-                'device_info' => '设备信息',
-                'location' => '地理位置',
-                'expired_at' => '会话过期时间',
-                'status' => '状态：0-已失效 1-有效',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_login_logs' => [
-            'comment' => '统一登录-登录日志表',
-            'columns' => [
-                'id' => '主键ID',
-                'user_id' => '用户ID',
-                'username' => '登录用户名',
-                'login_type' => '登录类型：password/oauth2/verify_code',
-                'channel_code' => '登录渠道编码',
-                'app_code' => '接入应用编码',
-                'ip_address' => '登录IP地址',
-                'location' => '登录地理位置',
-                'user_agent' => '浏览器User-Agent',
-                'device_info' => '设备信息',
-                'login_result' => '登录结果：0-失败 1-成功',
-                'fail_reason' => '失败原因',
-                'risk_level' => '风险等级：0-无 1-低 2-中 3-高',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_unilogin_apps' => [
-            'comment' => '统一登录-接入应用表',
-            'columns' => [
-                'id' => '主键ID',
-                'app_code' => '应用编码（唯一标识）',
                 'app_name' => '应用名称',
-                'app_secret' => '应用密钥',
-                'app_type' => '应用类型：1-Web 2-移动端 3-服务端',
-                'redirect_uris' => '允许的回调地址列表（JSON）',
-                'allowed_grants' => '允许的授权方式',
-                'scope' => '授权范围',
-                'access_token_ttl' => 'AccessToken有效期（秒）',
-                'refresh_token_ttl' => 'RefreshToken有效期（秒）',
-                'logo' => '应用Logo URL',
-                'description' => '应用描述',
-                'front_channel_logout_uri' => '前端登出URI',
-                'webhook_url' => 'Webhook通知地址',
-                'webhook_secret' => 'Webhook签名密钥',
-                'status' => '状态：0-待审核 1-已启用 2-已禁用 3-已驳回',
-                'reject_reason' => '驳回原因',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_authorization_codes' => [
-            'comment' => '统一登录-授权码表',
-            'columns' => [
-                'id' => '主键ID',
-                'code' => '授权码',
-                'user_id' => '授权用户ID',
-                'app_id' => '接入应用ID',
-                'redirect_uri' => '回调地址',
-                'scope' => '授权范围',
-                'nonce' => 'Nonce值（防重放）',
-                'code_challenge' => 'PKCE Code Challenge',
-                'code_challenge_method' => 'PKCE方法：S256/plain',
-                'expires_at' => '过期时间',
-                'used' => '是否已使用：0-未使用 1-已使用',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_unilogin_verify_codes' => [
-            'comment' => '统一登录-验证码表',
-            'columns' => [
-                'id' => '主键ID',
-                'target' => '验证目标（邮箱或手机号）',
-                'code_type' => '验证码类型：1-注册 2-登录 3-重置密码 4-绑定手机 5-绑定邮箱',
-                'code' => '验证码',
-                'expires_at' => '过期时间',
-                'used' => '是否已使用：0-未使用 1-已使用',
-                'ip_address' => '请求IP地址',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_unilogin_ip_blacklist' => [
-            'comment' => '统一登录-IP黑名单表',
-            'columns' => [
-                'id' => '主键ID',
-                'ip_address' => 'IP地址或CIDR网段',
-                'reason' => '封禁原因',
-                'added_by' => '添加者',
-                'auto_blocked' => '是否自动封禁：0-手动 1-自动',
-                'expires_at' => '封禁过期时间，NULL表示永久',
-                'is_cidr' => '是否CIDR格式：0-否 1-是',
-                'status' => '状态：0-已解封 1-封禁中',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_ip_whitelist' => [
-            'comment' => '统一登录-IP白名单表',
-            'columns' => [
-                'id' => '主键ID',
-                'ip_address' => 'IP地址或CIDR网段',
-                'reason' => '加白原因',
-                'added_by' => '添加者',
-                'is_cidr' => '是否CIDR格式：0-否 1-是',
-                'status' => '状态：0-已移除 1-生效中',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_risk_rules' => [
-            'comment' => '统一登录-风控规则表',
-            'columns' => [
-                'id' => '主键ID',
-                'rule_code' => '规则编码（唯一标识）',
-                'rule_name' => '规则名称',
-                'rule_type' => '规则类型：ip_frequency/device_frequency/region_abnormal',
-                'conditions' => '触发条件（JSON）',
-                'action' => '触发动作：block/captcha/verify',
-                'priority' => '优先级，数值越大越优先',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_message_templates' => [
-            'comment' => '统一登录-消息模板表',
-            'columns' => [
-                'id' => '主键ID',
-                'template_code' => '模板编码（唯一标识）',
-                'template_name' => '模板名称',
-                'template_type' => '模板类型：1-邮件 2-短信',
-                'subject' => '邮件主题（邮件模板用）',
-                'content' => '模板内容（支持变量占位符）',
-                'variables' => '模板变量定义（JSON）',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_notification_configs' => [
-            'comment' => '统一登录-通知配置表',
-            'columns' => [
-                'id' => '主键ID',
-                'type' => '通知类型（唯一标识，如email/sms）',
-                'config' => '通知渠道配置（JSON，含SMTP/SMS网关等）',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_notification_logs' => [
-            'comment' => '统一登录-通知日志表',
-            'columns' => [
-                'id' => '主键ID',
-                'type' => '通知类型：email/sms',
-                'recipient' => '接收人（邮箱或手机号）',
-                'subject' => '通知主题',
-                'content' => '通知内容',
-                'template_code' => '使用的模板编码',
-                'status' => '发送状态：pending/sent/failed',
-                'retry_count' => '已重试次数',
-                'max_retries' => '最大重试次数',
-                'error' => '错误信息',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_system_settings' => [
-            'comment' => '统一登录-系统设置表',
-            'columns' => [
-                'id' => '主键ID',
-                'key' => '设置键（唯一标识）',
-                'value' => '设置值',
-                'category' => '设置分类',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_unilogin_user_2fa' => [
-            'comment' => '统一登录-用户双因素认证表',
-            'columns' => [
-                'id' => '主键ID',
-                'user_id' => '用户ID（唯一）',
-                'secret' => 'TOTP密钥',
-                'enabled' => '是否启用：0-未启用 1-已启用',
-                'backup_codes' => '备用恢复码（JSON数组）',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        // ==================== Payment 支付系统 ====================
-
-        'app_payment_projects' => [
-            'comment' => '支付-项目表',
-            'columns' => [
-                'id' => '主键ID',
-                'code' => '项目编码（唯一标识）',
-                'name' => '项目名称',
-                'description' => '项目描述',
-                'notify_url' => '异步通知地址',
-                'callback_url' => '同步回调地址',
-                'ip_whitelist' => 'IP白名单（JSON数组）',
-                'rate_limit' => '速率限制（每分钟请求数）',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_channels' => [
-            'comment' => '支付-渠道表',
-            'columns' => [
-                'id' => '主键ID',
-                'code' => '渠道编码（唯一标识，如alipay/wechat）',
-                'name' => '渠道名称',
-                'icon' => '渠道图标URL',
-                'config_schema' => '渠道配置Schema（JSON）',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_channel_configs' => [
-            'comment' => '支付-渠道配置表',
-            'columns' => [
-                'id' => '主键ID',
-                'channel_id' => '渠道ID，关联app_payment_channels表',
-                'env' => '环境：sandbox-沙箱 production-生产',
-                'config' => '渠道配置（加密存储）',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_project_channels' => [
-            'comment' => '支付-项目渠道关联表',
-            'columns' => [
-                'id' => '主键ID',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'channel_id' => '渠道ID，关联app_payment_channels表',
-                'config' => '项目级渠道配置（加密存储）',
-                'rate' => '手续费率',
-                'daily_limit' => '日交易限额',
-                'single_min' => '单笔最小金额',
-                'single_max' => '单笔最大金额',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_project_api_keys' => [
-            'comment' => '支付-项目API密钥表',
-            'columns' => [
-                'id' => '主键ID',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'name' => '密钥名称',
-                'api_key' => 'API Key（唯一标识）',
-                'api_secret' => 'API Secret（加密存储）',
-                'allowed_ips' => '允许的IP列表（JSON数组）',
-                'last_used_at' => '最后使用时间',
-                'expired_at' => '过期时间',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_project_members' => [
-            'comment' => '支付-项目成员表',
-            'columns' => [
-                'id' => '主键ID',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'admin_user_id' => '管理员ID，关联admin_users表',
-                'role' => '角色：owner/admin/viewer',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_project_refund_rules' => [
-            'comment' => '支付-项目退款规则表',
-            'columns' => [
-                'id' => '主键ID',
-                'project_id' => '项目ID（唯一），关联app_payment_projects表',
-                'auto_refund' => '是否自动退款：0-否 1-是',
-                'max_refund_days' => '最大可退款天数',
-                'partial_refund' => '是否允许部分退款：0-否 1-是',
-                'require_review' => '退款是否需要审核：0-否 1-是',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_orders' => [
-            'comment' => '支付-订单表',
-            'columns' => [
-                'id' => '主键ID',
-                'order_no' => '系统订单号（唯一标识）',
-                'out_trade_no' => '商户订单号',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'channel_id' => '渠道ID，关联app_payment_channels表',
-                'project_channel_id' => '项目渠道ID，关联app_payment_project_channels表',
-                'channel_order_no' => '渠道侧订单号',
-                'pay_method' => '支付方式：qrcode/h5/jsapi/app',
-                'subject' => '订单标题',
-                'body' => '订单描述',
-                'amount' => '订单金额',
-                'real_amount' => '实付金额',
-                'fee_amount' => '手续费',
-                'client_ip' => '客户端IP地址',
-                'notify_url' => '异步通知地址',
-                'callback_url' => '同步回调地址',
-                'pay_url' => '支付页面URL',
-                'paid_at' => '支付完成时间',
-                'expired_at' => '订单过期时间',
-                'status' => '状态：0-待支付 1-已支付 2-已关闭 3-已退款 4-支付失败',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_order_logs' => [
-            'comment' => '支付-订单状态变更日志表',
-            'columns' => [
-                'id' => '主键ID',
-                'order_id' => '订单ID，关联app_payment_orders表',
-                'from_status' => '变更前状态',
-                'to_status' => '变更后状态',
-                'action' => '触发动作',
+                'app_version' => '备份时应用版本',
+                'backup_type' => '备份类型：full=完整备份',
+                'file_path' => '备份文件路径',
+                'file_size' => '备份文件大小(字节)',
+                'db_tables' => '备份的数据库表列表（JSON）',
+                'status' => '状态：0=失败 1=成功',
                 'operator_id' => '操作人ID',
-                'remark' => '备注',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_payment_refunds' => [
-            'comment' => '支付-退款表',
-            'columns' => [
-                'id' => '主键ID',
-                'refund_no' => '系统退款号（唯一标识）',
-                'out_refund_no' => '商户退款号',
-                'order_id' => '原订单ID，关联app_payment_orders表',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'channel_id' => '渠道ID，关联app_payment_channels表',
-                'refund_amount' => '退款金额',
-                'total_amount' => '原订单总金额',
-                'reason' => '退款原因',
-                'channel_refund_no' => '渠道侧退款号',
-                'refunded_at' => '退款完成时间',
-                'status' => '状态：0-待处理 1-退款中 2-已退款 3-退款失败 4-已驳回',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_refund_logs' => [
-            'comment' => '支付-退款状态变更日志表',
-            'columns' => [
-                'id' => '主键ID',
-                'refund_id' => '退款ID，关联app_payment_refunds表',
-                'from_status' => '变更前状态',
-                'to_status' => '变更后状态',
-                'action' => '触发动作',
-                'remark' => '备注',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_payment_routing_rules' => [
-            'comment' => '支付-路由规则表',
-            'columns' => [
-                'id' => '主键ID',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'channel_id' => '渠道ID，关联app_payment_channels表',
-                'name' => '规则名称',
-                'priority' => '优先级，数值越大越优先',
-                'weight' => '权重（用于加权路由）',
-                'pay_method' => '支付方式',
-                'amount_min' => '最小金额',
-                'amount_max' => '最大金额',
-                'time_start' => '生效开始时间',
-                'time_end' => '生效结束时间',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_risk_rules' => [
-            'comment' => '支付-风控规则表',
-            'columns' => [
-                'id' => '主键ID',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'name' => '规则名称',
-                'type' => '规则类型：amount_limit/frequency_limit/ip_blacklist/device_blacklist',
-                'config' => '规则配置（JSON）',
-                'action' => '触发动作：block/captcha/review',
-                'priority' => '优先级，数值越大越优先',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_risk_rule_logs' => [
-            'comment' => '支付-风控规则命中日志表',
-            'columns' => [
-                'id' => '主键ID',
-                'rule_id' => '规则ID，关联app_payment_risk_rules表',
-                'order_id' => '订单ID，关联app_payment_orders表',
-                'action' => '执行动作：block/captcha/review',
-                'result' => '执行结果（JSON）',
-                'client_ip' => '客户端IP地址',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_payment_risk_ip_blacklist' => [
-            'comment' => '支付-风控IP黑名单表',
-            'columns' => [
-                'id' => '主键ID',
-                'ip' => 'IP地址',
-                'type' => '类型：0-手动添加 1-自动封禁',
-                'reason' => '封禁原因',
-                'expired_at' => '封禁过期时间，NULL表示永久',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_risk_device_fingerprints' => [
-            'comment' => '支付-设备指纹表',
-            'columns' => [
-                'id' => '主键ID',
-                'fingerprint' => '设备指纹（唯一标识）',
-                'risk_score' => '风险评分（0-100）',
-                'status' => '状态：0-正常 1-可疑 2-封禁',
-                'first_seen_at' => '首次出现时间',
-                'last_seen_at' => '最后出现时间',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_reconciliations' => [
-            'comment' => '支付-对账批次表',
-            'columns' => [
-                'id' => '主键ID',
-                'batch_no' => '批次号（唯一标识）',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'channel_id' => '渠道ID，关联app_payment_channels表',
-                'reconcile_date' => '对账日期',
-                'total_count' => '总交易笔数',
-                'match_count' => '匹配笔数',
-                'diff_count' => '差异笔数',
-                'total_amount' => '总交易金额',
-                'match_amount' => '匹配金额',
-                'status' => '状态：0-对账中 1-已完成 2-异常',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_reconciliation_details' => [
-            'comment' => '支付-对账明细表',
-            'columns' => [
-                'id' => '主键ID',
-                'reconciliation_id' => '对账批次ID，关联app_payment_reconciliations表',
-                'order_no' => '订单号',
-                'local_amount' => '本地记录金额',
-                'channel_amount' => '渠道记录金额',
-                'status' => '状态：0-待核对 1-匹配 2-差异',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_payment_reconciliation_diffs' => [
-            'comment' => '支付-对账差异表',
-            'columns' => [
-                'id' => '主键ID',
-                'reconciliation_id' => '对账批次ID，关联app_payment_reconciliations表',
-                'detail_id' => '对账明细ID，关联app_payment_reconciliation_details表',
-                'type' => '差异类型：0-金额不一致 1-本地有渠道无 2-渠道有本地无',
-                'local_amount' => '本地记录金额',
-                'channel_amount' => '渠道记录金额',
-                'handle_result' => '处理结果',
-                'handler_id' => '处理人ID',
-                'handled_at' => '处理时间',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_payment_notify_records' => [
-            'comment' => '支付-通知记录表',
-            'columns' => [
-                'id' => '主键ID',
-                'type' => '通知类型：pay/refund/close',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'order_no' => '订单号',
-                'url' => '通知地址',
-                'content' => '通知内容（JSON）',
-                'status' => '状态：0-待发送 1-已发送 2-发送失败 3-已确认',
-                'retry_count' => '已重试次数',
-                'max_retry' => '最大重试次数',
-                'next_retry_at' => '下次重试时间',
-                'response' => '响应内容',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_payment_report_daily_summaries' => [
-            'comment' => '支付-日报汇总表',
-            'columns' => [
-                'id' => '主键ID',
-                'project_id' => '项目ID，关联app_payment_projects表',
-                'channel_id' => '渠道ID，关联app_payment_channels表',
-                'summary_date' => '汇总日期',
-                'total_orders' => '总订单数',
-                'success_orders' => '成功订单数',
-                'total_amount' => '总交易金额',
-                'success_amount' => '成功交易金额',
-                'refund_amount' => '退款金额',
-                'fee_amount' => '手续费总额',
-                'net_amount' => '净收入金额',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        // ==================== Boxcode 软件仓库 ====================
-
-        'app_boxcode_categories' => [
-            'comment' => '软件仓库-分类表',
-            'columns' => [
-                'id' => '主键ID',
-                'name' => '分类名称',
-                'slug' => 'URL友好标识（唯一）',
-                'description' => '分类描述',
-                'icon' => '分类图标',
-                'platform' => '适用平台：windows/linux/mac/cross-platform',
-                'parent_id' => '父分类ID，用于树形结构',
-                'sort_order' => '排序值，越小越靠前',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_boxcode_tags' => [
-            'comment' => '软件仓库-标签表',
-            'columns' => [
-                'id' => '主键ID',
-                'name' => '标签名称（唯一）',
-                'slug' => 'URL友好标识（唯一）',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_boxcode_software' => [
-            'comment' => '软件仓库-软件表',
-            'columns' => [
-                'id' => '主键ID',
-                'name' => '软件名称',
-                'slug' => 'URL友好标识（唯一）',
-                'icon' => '软件图标URL',
-                'summary' => '软件摘要',
-                'description' => '详细描述（支持Markdown）',
-                'platform' => '适用平台：windows/linux/mac/cross-platform',
-                'category_id' => '分类ID，关联app_boxcode_categories表',
-                'developer_id' => '开发者ID，关联app_boxcode_developers表',
-                'has_source_code' => '是否提供源码：0-否 1-是',
-                'open_source_license' => '开源协议（如MIT/Apache/GPL）',
-                'homepage' => '官方主页URL',
-                'demo_url' => '演示地址',
-                'video_url' => '视频介绍地址',
-                'status' => '状态：pending/approved/rejected/delisted',
-                'screenshots' => '软件截图（JSON数组）',
-                'download_count' => '累计下载量',
-                'source_download_count' => '源码下载量',
-                'rating' => '评分（0.00-5.00）',
-                'rating_count' => '评分人数',
-                'favorite_count' => '收藏数',
-                'featured' => '是否推荐：0-否 1-是',
-                'submitter_id' => '提交者ID',
-                'review_note' => '审核备注',
-                'reviewed_at' => '审核时间',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_boxcode_software_tag' => [
-            'comment' => '软件仓库-软件标签关联表',
-            'columns' => [
-                'software_id' => '软件ID，关联app_boxcode_software表',
-                'tag_id' => '标签ID，关联app_boxcode_tags表',
-            ],
-        ],
-
-        'app_boxcode_versions' => [
-            'comment' => '软件仓库-版本表',
-            'columns' => [
-                'id' => '主键ID',
-                'software_id' => '软件ID，关联app_boxcode_software表',
-                'version' => '版本号',
-                'changelog' => '更新日志（支持Markdown）',
-                'download_url' => '下载地址',
-                'source_url' => '源码下载地址',
-                'file_size' => '安装包大小（字节）',
-                'source_size' => '源码包大小（字节）',
-                'platform_specific' => '平台特定信息（JSON）',
-                'mirror_urls' => '镜像下载地址（JSON数组）',
-                'file_hash' => '安装包哈希值（SHA256）',
-                'source_file_hash' => '源码包哈希值（SHA256）',
-                'status' => '状态：pending/published/delisted',
-                'delist_reason' => '下架原因',
-                'published_at' => '发布时间',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_boxcode_developers' => [
-            'comment' => '软件仓库-开发者表',
-            'columns' => [
-                'id' => '主键ID',
-                'name' => '开发者名称',
-                'slug' => 'URL友好标识（唯一）',
-                'avatar' => '头像URL',
-                'bio' => '简介',
-                'type' => '类型：individual-个人 organization-组织',
-                'website' => '官方网站',
-                'status' => '状态：active/inactive/banned',
-                'user_id' => '关联系统用户ID（唯一）',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_boxcode_reviews' => [
-            'comment' => '软件仓库-评价表',
-            'columns' => [
-                'id' => '主键ID',
-                'software_id' => '软件ID，关联app_boxcode_software表',
-                'user_id' => '评价用户ID',
-                'user_name' => '评价用户名',
-                'rating' => '评分（1-5）',
-                'content' => '评价内容',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_boxcode_favorites' => [
-            'comment' => '软件仓库-收藏表',
-            'columns' => [
-                'id' => '主键ID',
-                'software_id' => '软件ID，关联app_boxcode_software表',
-                'user_id' => '用户ID',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_boxcode_reports' => [
-            'comment' => '软件仓库-举报表',
-            'columns' => [
-                'id' => '主键ID',
-                'software_id' => '被举报软件ID',
-                'type' => '举报类型：copyright/malware/spam/other',
-                'description' => '举报描述',
-                'evidence' => '证据URL',
-                'reporter_id' => '举报人ID',
-                'status' => '状态：pending/reviewing/resolved/rejected',
-                'result' => '处理结果',
-                'counter_notice' => '反通知信息（JSON）',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_boxcode_notifications' => [
-            'comment' => '软件仓库-通知表',
-            'columns' => [
-                'id' => '主键ID',
-                'type' => '通知类型：system/review/report/update',
-                'title' => '通知标题',
-                'content' => '通知内容',
-                'user_id' => '目标用户ID',
-                'is_read' => '是否已读：0-未读 1-已读',
-                'pinned' => '是否置顶：0-否 1-是',
-                'dismissed_by_ids' => '忽略此通知的管理员ID列表（JSON）',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_boxcode_download_logs' => [
-            'comment' => '软件仓库-下载日志表',
-            'columns' => [
-                'id' => '主键ID',
-                'software_id' => '软件ID',
-                'version_id' => '版本ID',
-                'type' => '下载类型：package-安装包 source-源码',
-                'platform' => '下载平台',
-                'ip' => '下载者IP地址',
-                'user_id' => '下载者用户ID',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_boxcode_filter_options' => [
-            'comment' => '软件仓库-筛选选项表',
-            'columns' => [
-                'id' => '主键ID',
-                'name' => '选项名称',
-                'slug' => 'URL友好标识',
-                'group' => '分组：os-操作系统 language-编程语言 database-数据库',
-                'parent' => '父选项标识',
-                'platform' => '适用平台',
-                'icon' => '选项图标',
-                'sort_order' => '排序值，越小越靠前',
-                'status' => '状态：0-禁用 1-启用',
-                'create_time' => '创建时间',
-                'update_time' => '更新时间',
-            ],
-        ],
-
-        'app_boxcode_software_filter_option' => [
-            'comment' => '软件仓库-软件筛选关联表',
-            'columns' => [
-                'software_id' => '软件ID，关联app_boxcode_software表',
-                'filter_option_id' => '筛选选项ID，关联app_boxcode_filter_options表',
-            ],
-        ],
-
-        'app_boxcode_penalty_actions' => [
-            'comment' => '软件仓库-处罚记录表',
-            'columns' => [
-                'id' => '主键ID',
-                'user_id' => '被处罚用户ID',
-                'level' => '处罚等级：1-警告 2-禁言 3-封禁',
-                'reason' => '处罚原因',
-                'action' => '处罚动作：warn/mute/ban',
-                'report_id' => '关联举报ID',
-                'expires_at' => '处罚过期时间，NULL表示永久',
-                'create_time' => '创建时间',
-            ],
-        ],
-
-        'app_boxcode_appeals' => [
-            'comment' => '软件仓库-申诉表',
-            'columns' => [
-                'id' => '主键ID',
-                'penalty_id' => '处罚ID，关联app_boxcode_penalty_actions表',
-                'user_id' => '申诉用户ID',
-                'reason' => '申诉原因',
-                'status' => '状态：pending/approved/rejected',
-                'review_note' => '审核备注',
-                'reviewer_id' => '审核人ID',
+                'error_message' => '错误信息',
                 'create_time' => '创建时间',
                 'update_time' => '更新时间',
             ],
@@ -1430,16 +438,30 @@ return new class extends Migration
             return;
         }
 
+        // 跳过判断：install.sql 的 CREATE TABLE 已通过 COMMENT 内联设置所有注释
+        // 全新安装场景下，此迁移是冗余的，直接 return 避免数百次无意义的 ALTER TABLE
+        // 仅在升级场景（旧库无注释）下才执行
+        if ($this->commentsAlreadyApplied()) {
+            return;
+        }
+
+        // 批量优化1：一次 SHOW TABLES 获取所有存在的表，替代 N 次 Schema::hasTable()
+        $existingTables = $this->getExistingTables();
+
+        // 批量优化2：一次 information_schema.COLUMNS 查询获取所有列的元信息
+        // 替代 N 次 Schema::hasColumn + N 次 SELECT COLUMN_TYPE
+        $columnsMeta = $this->getColumnsMeta();
+
         foreach ($this->comments as $table => $config) {
-            if (!Schema::hasTable($table)) {
+            if (!isset($existingTables[$table])) {
                 continue;
             }
 
+            // 表注释：单独一条 ALTER TABLE
             $this->addTableComment($table, $config['comment']);
 
-            foreach ($config['columns'] as $column => $comment) {
-                $this->addColumnComment($table, $column, $comment);
-            }
+            // 列注释：同表的多个 MODIFY COLUMN 合并为单条 ALTER TABLE
+            $this->addColumnCommentsBatch($table, $config['columns'], $columnsMeta);
         }
     }
 
@@ -1449,43 +471,156 @@ return new class extends Migration
             return;
         }
 
+        $existingTables = $this->getExistingTables();
+        $columnsMeta = $this->getColumnsMeta();
+
         foreach ($this->comments as $table => $config) {
-            if (!Schema::hasTable($table)) {
+            if (!isset($existingTables[$table])) {
                 continue;
             }
 
             $this->addTableComment($table, '');
-
-            foreach ($config['columns'] as $column => $comment) {
-                $this->addColumnComment($table, $column, '');
-            }
+            $this->addColumnCommentsBatch($table, $config['columns'], $columnsMeta, true);
         }
     }
 
+    /**
+     * 检查核心表注释是否已应用（全新安装场景跳过判断）
+     *
+     * 通过抽样检查任意一张核心表的表注释是否非空来判断：
+     * - install.sql 已通过 COMMENT='...' 设置注释 → 已应用，跳过迁移
+     * - 旧库无注释（升级场景）→ 未应用，执行迁移
+     */
+    private function commentsAlreadyApplied(): bool
+    {
+        // 抽样 users 表的表注释
+        $row = DB::selectOne("
+            SELECT TABLE_COMMENT
+            FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'users'
+        ");
+
+        // TABLE_COMMENT 非空且非 'VIEW' 等特殊值，视为已应用
+        return $row && !empty($row->TABLE_COMMENT);
+    }
+
+    /**
+     * 一次查询获取当前库所有表（键为表名）
+     * 使用 information_schema 替代 SHOW TABLES，列名固定为 TABLE_NAME 更稳健
+     *
+     * @return array<string,bool> 表名 => true
+     */
+    private function getExistingTables(): array
+    {
+        $rows = DB::select("
+            SELECT TABLE_NAME
+            FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_TYPE = 'BASE TABLE'
+        ");
+        $tables = [];
+        foreach ($rows as $row) {
+            $tables[$row->TABLE_NAME] = true;
+        }
+        return $tables;
+    }
+
+    /**
+     * 批量查询所有核心表的列元信息
+     * 一次 SQL 替代 N 次 Schema::hasColumn + N 次 SELECT COLUMN_TYPE
+     *
+     * @return array<string, array<string, \stdClass>> 结构：[table => [column => row]]
+     */
+    private function getColumnsMeta(): array
+    {
+        return $this->getColumnsMetaForTables(array_keys($this->comments));
+    }
+
+    /**
+     * 查询指定表列表的列元信息
+     *
+     * @param array<string> $tables
+     * @return array<string, array<string, \stdClass>>
+     */
+    private function getColumnsMetaForTables(array $tables): array
+    {
+        if (empty($tables)) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($tables), '?'));
+        $rows = DB::select("
+            SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME IN ({$placeholders})
+        ", $tables);
+
+        $meta = [];
+        foreach ($rows as $row) {
+            $meta[$row->TABLE_NAME][$row->COLUMN_NAME] = $row;
+        }
+        return $meta;
+    }
+
+    /**
+     * 设置表注释
+     */
     private function addTableComment(string $table, string $comment): void
     {
         $escaped = str_replace("'", "\\'", $comment);
         DB::statement("ALTER TABLE `{$table}` COMMENT '{$escaped}'");
     }
 
-    private function addColumnComment(string $table, string $column, string $comment): void
+    /**
+     * 批量为同表的多个列添加注释
+     * 将 N 次 ALTER TABLE MODIFY COLUMN 合并为单条 ALTER TABLE，降低表锁次数
+     *
+     * @param string $table
+     * @param array<string,string> $columns 列名 => 注释
+     * @param array<string, array<string, \stdClass>> $columnsMeta 列元信息
+     * @param bool $clearComment 是否清空注释（down 方法用）
+     */
+    private function addColumnCommentsBatch(string $table, array $columns, array $columnsMeta, bool $clearComment = false): void
     {
-        if (!Schema::hasColumn($table, $column)) {
+        $tableMeta = $columnsMeta[$table] ?? [];
+        if (empty($tableMeta)) {
             return;
         }
 
-        $row = DB::selectOne("
-            SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA
-            FROM information_schema.COLUMNS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = ?
-              AND COLUMN_NAME = ?
-        ", [$table, $column]);
+        $modifyParts = [];
+        foreach ($columns as $column => $comment) {
+            $row = $tableMeta[$column] ?? null;
+            if (!$row) {
+                continue;
+            }
 
-        if (!$row) {
+            $part = $this->buildModifyColumnSql($column, $row, $clearComment ? '' : $comment);
+            if ($part !== null) {
+                $modifyParts[] = $part;
+            }
+        }
+
+        if (empty($modifyParts)) {
             return;
         }
 
+        // 合并同表的多个 MODIFY COLUMN 为单条 ALTER TABLE，一次表锁完成
+        $sql = "ALTER TABLE `{$table}` " . implode(', ', $modifyParts);
+        DB::statement($sql);
+    }
+
+    /**
+     * 构造单个列的 MODIFY COLUMN 子句
+     *
+     * @param string $column
+     * @param \stdClass $row information_schema.COLUMNS 查询结果
+     * @param string $comment
+     * @return string|null 无法构造时返回 null
+     */
+    private function buildModifyColumnSql(string $column, $row, string $comment): ?string
+    {
         $type = strtoupper($row->COLUMN_TYPE);
         $nullable = $row->IS_NULLABLE === 'YES' ? 'NULL' : 'NOT NULL';
         $isAutoIncrement = str_contains(strtoupper($row->EXTRA), 'AUTO_INCREMENT');
@@ -1515,7 +650,6 @@ return new class extends Migration
         }
 
         $escapedComment = str_replace("'", "\\'", $comment);
-        $sql = "ALTER TABLE `{$table}` MODIFY COLUMN `{$column}` {$type} {$nullable} {$defaultPart} {$extra} COMMENT '{$escapedComment}'";
-        DB::statement($sql);
+        return "MODIFY COLUMN `{$column}` {$type} {$nullable} {$defaultPart} {$extra} COMMENT '{$escapedComment}'";
     }
 };

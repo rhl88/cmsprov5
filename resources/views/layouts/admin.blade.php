@@ -39,6 +39,57 @@
         .layui-body .pear-container {
             padding: 20px;
         }
+        /* 系统升级提示 — 右下角浮动按钮 */
+        .upgrade-float-btn {
+            position: fixed;
+            right: 24px;
+            bottom: 24px;
+            z-index: 9999;
+            display: none;
+            align-items: center;
+            padding: 10px 18px;
+            padding-right: 34px;
+            background: linear-gradient(135deg, #ff6b6b, #ee5a24);
+            color: #fff;
+            font-size: 13px;
+            border-radius: 24px;
+            cursor: pointer;
+            text-decoration: none;
+            box-shadow: 0 4px 12px rgba(238, 90, 36, 0.35);
+            animation: upgradePulse 2s ease-in-out infinite;
+            transition: transform 0.2s, opacity 0.2s;
+        }
+        .upgrade-float-btn:hover {
+            transform: scale(1.05);
+            opacity: 0.9;
+        }
+        .upgrade-float-btn .layui-icon {
+            font-size: 16px;
+            margin-right: 5px;
+        }
+        .upgrade-float-close {
+            position: absolute;
+            right: 8px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 18px;
+            height: 18px;
+            line-height: 18px;
+            text-align: center;
+            font-size: 12px;
+            border-radius: 50%;
+            background: rgba(255,255,255,0.3);
+            color: #fff;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .upgrade-float-close:hover {
+            background: rgba(255,255,255,0.6);
+        }
+        @keyframes upgradePulse {
+            0%, 100% { box-shadow: 0 4px 12px rgba(238, 90, 36, 0.35); }
+            50% { box-shadow: 0 4px 20px rgba(238, 90, 36, 0.6); }
+        }
     </style>
 </head>
 <body class="layui-layout-body pear-admin">
@@ -102,8 +153,22 @@
     <div class="pear-collapsed-pe collapse">
         <a href="#" class="layui-icon layui-icon-shrink-right"></a>
     </div>
+    <a href="javascript:void(0);" class="upgrade-float-btn" id="upgradeFloatBtn" title="前往版本管理">
+        <i class="layui-icon layui-icon-upgrade"></i>
+        <span id="upgradeFloatText">新版本可用</span>
+        <span class="upgrade-float-close" id="upgradeFloatClose">&times;</span>
+    </a>
     <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
     <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
+    <script>
+    // 当前用户权限列表（超管为 ['*']），供子页面按钮权限控制
+    window.CMSPRO_PERMISSIONS = @json(auth('admin')->user() ? (auth('admin')->user()->isSuperAdmin() ? ['*'] : auth('admin')->user()->getAllPermissions()) : []);
+    window.hasPermission = function(code) {
+        if (!code) return true;
+        if (window.CMSPRO_PERMISSIONS.indexOf('*') !== -1) return true;
+        return window.CMSPRO_PERMISSIONS.indexOf(code) !== -1;
+    };
+    </script>
     <script>
     layui.use(['element', 'toast', 'admin', 'form', 'jquery', 'button', 'popup'], function() {
         var toast = layui.toast;
@@ -277,6 +342,79 @@
                 dataType: 'json'
             });
         })();
+
+        // 全局检查系统版本更新（每次进入后台都检测，服务端有缓存不会重复请求远程）
+        // 检测到新版本：先弹对话框提示，关闭后右下角常驻升级按钮
+        $.ajax({
+            url: '{{ url("/admin/versionmgr/api/check") }}',
+            type: 'GET',
+            dataType: 'json',
+            success: function(res) {
+                if (res.code === 0 && res.data && res.data.has_update && !res.data.is_skipped) {
+                    showUpgradeDialog(res.data);
+                }
+            },
+            error: function() {
+                // 应用未安装或接口不可用时静默忽略，不影响后台正常使用
+            }
+        });
+
+        function showUpgradeDialog(data) {
+            var version = data.latest_version || '';
+            var current = data.current_version || '';
+            layer.open({
+                type: 1,
+                title: '<i class="layui-icon layui-icon-upgrade" style="color:#ee5a24;margin-right:5px;"></i>发现新版本',
+                area: ['420px', 'auto'],
+                shade: [0.5, '#000'],
+                shadeClose: 0,
+                closeBtn: 1,
+                content: '<div style="padding:20px;line-height:1.8;">' +
+                    '<p style="font-size:15px;">系统检测到新版本 <strong style="color:#ee5a24;">v' + version + '</strong></p>' +
+                    '<p style="color:#999;margin-top:6px;">当前版本：v' + current + '</p>' +
+                    '</div>',
+                btn: ['前往升级', '稍后再说'],
+                yes: function(idx) {
+                    layer.close(idx);
+                    openVersionmgrTab();
+                },
+                btn2: function() {
+                    // 点击"稍后再说"关闭对话框，然后显示右下角常驻按钮
+                },
+                end: function() {
+                    // 对话框关闭后（无论是点按钮还是点X），都显示右下角按钮
+                    showUpgradeFloatBtn(version);
+                }
+            });
+        }
+
+        function showUpgradeFloatBtn(version) {
+            $('#upgradeFloatText').text('v' + version + ' 可升级');
+            $('#upgradeFloatBtn').css('display', 'flex');
+        }
+
+        // 在多选项卡中打开版本管理页（与左侧菜单点击效果一致）
+        function openVersionmgrTab() {
+            var url = '{{ url("/admin/versionmgr") }}';
+            if (window.PearAdmin) {
+                PearAdmin.changePage({ id: 'versionmgr_upgrade', title: '版本总览', url: url, type: '_iframe', close: true });
+            } else {
+                window.location.href = url;
+            }
+        }
+
+        // 关闭右下角浮动按钮
+        $('#upgradeFloatClose').on('click', function(e) {
+            e.stopPropagation();
+            e.preventDefault();
+            $('#upgradeFloatBtn').hide();
+        });
+
+        // 右下角浮动按钮点击打开多选项卡
+        $('#upgradeFloatBtn').on('click', function(e) {
+            e.preventDefault();
+            openVersionmgrTab();
+        });
     });
     </script>
     @yield('script')

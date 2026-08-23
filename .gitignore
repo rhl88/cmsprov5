@@ -46,10 +46,15 @@ Thumbs.db
 /storage/aidev_backups/
 /storage/app_backups/
 /storage/app_market/
+/storage/app_migrator/
 /storage/app_packages/
 /storage/app_versionmgr/
 /storage/app_versionsvr/
 /storage/stripe-webhooks-catchup/
+
+# 运行时生成的临时脚本与状态文件
+/storage/fix_patch.py
+/storage/install_progress.json
 
 # 应用目录仅保留 Versionmgr（随框架发布），其余应用独立管理，不入框架仓库
 /app/Apps/*

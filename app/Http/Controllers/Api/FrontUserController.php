@@ -36,6 +36,7 @@ class FrontUserController extends Controller
             'signature' => 'nullable|string|max:255',
             'group_id' => 'nullable|integer|exists:user_groups,id',
             'status' => 'nullable|integer|in:0,1',
+            'ext_fields' => 'nullable|array',
         ]);
 
         $result = $this->frontUserService->store($validated);
@@ -63,6 +64,7 @@ class FrontUserController extends Controller
             'signature' => 'nullable|string|max:255',
             'group_id' => 'nullable|integer|exists:user_groups,id',
             'status' => 'nullable|integer|in:0,1',
+            'ext_fields' => 'nullable|array',
         ]);
 
         $result = $this->frontUserService->update($id, $validated);

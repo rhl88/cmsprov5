@@ -55,15 +55,17 @@ class AttachmentController extends Controller
                 'files' => 'required|array',
                 'files.*' => 'file',
                 'group_id' => 'nullable|integer',
+                'app_id' => 'nullable|string|max:64',
             ]);
 
             $groupId = $request->input('group_id');
+            $appId = $request->input('app_id');
             $files = $request->file('files');
             $results = [];
             $errors = [];
 
             foreach ($files as $file) {
-                $result = $this->attachmentService->upload($file, $groupId);
+                $result = $this->attachmentService->upload($file, $groupId, $appId);
                 if ($result['code'] !== 0) {
                     $errors[] = [
                         'name' => $file->getClientOriginalName(),

@@ -30,4 +30,18 @@ class ServerInfoController extends Controller
             return response()->json(ApiResponse::error(50001, '获取服务器信息失败：' . $e->getMessage()));
         }
     }
+
+    /**
+     * 检测与中心服务器的通讯状态
+     */
+    public function checkCommunication(): JsonResponse
+    {
+        try {
+            $result = $this->serverInfoService->checkServerCommunication();
+
+            return response()->json(ApiResponse::success($result));
+        } catch (\Throwable $e) {
+            return response()->json(ApiResponse::error(50002, '通讯检测失败：' . $e->getMessage()));
+        }
+    }
 }

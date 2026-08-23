@@ -89,6 +89,7 @@
     .layui-tag-red { background: #cf1322; color: #fff; padding: 2px 8px; border-radius: 3px; font-size: 12px; }
     .layui-tag-orange { background: #fa8c16; color: #fff; padding: 2px 8px; border-radius: 3px; font-size: 12px; }
 </style>
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container">
@@ -138,8 +139,8 @@
 
     <script type="text/html" id="log-bar">
         <a class="layui-btn layui-btn-xs" lay-event="view">查看</a>
-        <a class="layui-btn layui-btn-xs layui-btn-warm" lay-event="download">下载</a>
-        <a class="layui-btn layui-btn-xs layui-btn-danger" lay-event="delete">删除</a>
+        <a class="layui-btn layui-btn-xs layui-btn-warm" lay-event="download" data-permission="admin.log.download">下载</a>
+        <a class="layui-btn layui-btn-xs layui-btn-danger" lay-event="delete" data-permission="admin.log.destroy">删除</a>
     </script>
     @endverbatim
 </div>
@@ -165,6 +166,15 @@
                 }
             }
         });
+
+        // 根据权限隐藏行内操作按钮
+        var hidePermButtons = function() {
+            $('td [data-permission]').each(function() {
+                if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
+                    $(this).hide();
+                }
+            });
+        };
 
         var currentLogFile = '';
         var logPagination = {
@@ -196,6 +206,9 @@
                     "data": res.data || []
                 };
             },
+            done: function() {
+                hidePermButtons();
+            },
             page: false
         });
 
@@ -210,8 +223,16 @@
             if (obj.event === 'view') {
                 openLogViewer(obj.data.name);
             } else if (obj.event === 'download') {
+                if (!window.hasPermission || !window.hasPermission('admin.log.download')) {
+                    layer.msg('无操作权限', { icon: 2, time: 1000 });
+                    return;
+                }
                 downloadLogFile(obj.data.name);
             } else if (obj.event === 'delete') {
+                if (!window.hasPermission || !window.hasPermission('admin.log.destroy')) {
+                    layer.msg('无操作权限', { icon: 2, time: 1000 });
+                    return;
+                }
                 deleteLogFile(obj.data.name);
             }
         });
@@ -297,6 +318,10 @@
                     });
 
                     layero.find('#btn-clear-log').on('click', function() {
+                        if (!window.hasPermission || !window.hasPermission('admin.log.clear')) {
+                            layer.msg('无操作权限', { icon: 2, time: 1000 });
+                            return;
+                        }
                         clearLogFile();
                     });
 
