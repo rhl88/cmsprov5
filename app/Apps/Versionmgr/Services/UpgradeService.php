@@ -829,14 +829,17 @@ class UpgradeService
     }
 
     /**
-     * 强制清除升级锁，同时处理 cache 表和 cache_locks 表
+     * 强制清除升级锁，兼容 database / redis / file 等缓存驱动
+     *
+     * 注意：
+     *  - Cache::forget() 走普通缓存连接（cache store），而 Redis 驱动下
+     *    RedisStore::lock() 走 lockConnection（默认 default 库），两者可能是不同的
+     *    Redis 数据库。因此仅 Cache::forget() 删不掉残留锁，必须通过
+     *    Cache::lock(...)->forceRelease()（内部走 lockConnection）删除。
      */
     protected function forceClearUpgradeLock(): void
     {
-        // 清除缓存 key
-        Cache::forget('system_upgrade');
-
-        // database 驱动下，锁存储在 cache_locks 表，直接删除所有可能的锁记录
+        // 1) database 驱动下，锁存储在 cache_locks 表，直接删除相关锁记录
         try {
             $store = Cache::getStore();
             if ($store instanceof \Illuminate\Cache\DatabaseStore) {
@@ -845,13 +848,23 @@ class UpgradeService
                 $connection->table('cache_locks')
                     ->where('key', 'like', '%system_upgrade%')
                     ->delete();
-                // 也清除以锁 key 命名的缓存条目
-                $connection->table('cache')
-                    ->where('key', 'like', '%system_upgrade%')
-                    ->delete();
             }
         } catch (\Throwable $e) {
-            Log::warning('强制清除升级锁失败', ['error' => $e->getMessage()]);
+            Log::warning('强制清除升级锁失败（cache_locks 表）', ['error' => $e->getMessage()]);
         }
+
+        // 2) 兼容 LockProvider 驱动（redis / database / file 等）：无视 owner 强制释放
+        //    锁 key = 前缀 + 'system_upgrade'，与 Cache::forget() 的 key 一致。
+        //    redis 驱动下 forceRelease 走 lockConnection，可正确删除 lockConnection 中的锁；
+        //    database / file 驱动下同样通过各自实现删除。
+        try {
+            $lock = Cache::lock('system_upgrade', 3600);
+            $lock->forceRelease();
+        } catch (\Throwable $e) {
+            Log::warning('强制清除升级锁失败（forceRelease）', ['error' => $e->getMessage()]);
+        }
+
+        // 3) 兜底清理缓存条目（非锁场景的遗留 key）
+        Cache::forget('system_upgrade');
     }
 }
