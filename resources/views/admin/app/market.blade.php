@@ -30,8 +30,12 @@
     .market-sort-btn:hover { color: #1e9fff; }
     .market-sort-btn.active { background: #fff; color: #1e9fff; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
     .market-sort-btn .arrow { font-size: 12px; line-height: 1; }
-    .market-sort-bar .layui-form-select { width: 145px; }
-    .market-sort-bar .layui-form-select .layui-input { height: 30px; line-height: 30px; font-size: 13px; }
+    .market-sort-time-wrap { position: relative; }
+    .market-time-sort-btn .arrow { font-size: 10px; color: #999; }
+    .market-time-sort-dropdown { position: absolute; top: calc(100% + 6px); left: 0; z-index: 99; min-width: 140px; background: #fff; border: 1px solid #e6e6e6; border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.12); padding: 4px; display: none; }
+    .market-time-sort-item { display: block; padding: 7px 12px; font-size: 13px; color: #666; border-radius: 4px; cursor: pointer; white-space: nowrap; text-decoration: none; }
+    .market-time-sort-item:hover { background: #f5f5f5; color: #1e9fff; }
+    .market-time-sort-item.active { background: #e8f5e9; color: #4caf50; font-weight: 600; }
     .market-app-card { background: #fff; border-radius: 8px; border: 1px solid #e6e6e6; padding: 20px; margin-bottom: 15px; display: flex; gap: 15px; transition: all 0.2s; }
     .market-app-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
     .market-app-icon { width: 56px; height: 56px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 28px; color: #fff; flex-shrink: 0; background: #f0f0f0; overflow: hidden; }
@@ -124,15 +128,19 @@
                         </div>
                         <div class="market-sort-bar">
                             <span class="market-sort-label">排序</span>
-                            <form class="layui-form" style="margin:0;width:145px;">
-                                <select id="marketTimeSort" lay-filter="marketTimeSort">
-                                    <option value="updated_desc" selected>更新时间 降序</option>
-                                    <option value="updated_asc">更新时间 升序</option>
-                                    <option value="created_desc">发布时间 降序</option>
-                                    <option value="created_asc">发布时间 升序</option>
-                                </select>
-                            </form>
                             <div class="market-sort-group" id="marketSortGroup">
+                                <div class="market-sort-time-wrap">
+                                    <a href="javascript:;" class="market-sort-btn market-time-sort-btn" id="marketTimeSortBtn" title="时间排序">
+                                        <span class="sort-time-label" id="marketTimeSortLabel">更新时间 降序</span>
+                                        <span class="arrow">▼</span>
+                                    </a>
+                                    <div class="market-time-sort-dropdown" id="marketTimeSortDropdown">
+                                        <a href="javascript:;" class="market-time-sort-item" data-value="updated_desc">更新时间 ↓</a>
+                                        <a href="javascript:;" class="market-time-sort-item" data-value="updated_asc">更新时间 ↑</a>
+                                        <a href="javascript:;" class="market-time-sort-item" data-value="created_desc">发布时间 ↓</a>
+                                        <a href="javascript:;" class="market-time-sort-item" data-value="created_asc">发布时间 ↑</a>
+                                    </div>
+                                </div>
                                 <a href="javascript:;" class="market-sort-btn" data-sort="downloads">安装量</a>
                                 <a href="javascript:;" class="market-sort-btn" data-sort="views">访问量</a>
                                 <a href="javascript:;" class="market-sort-btn" data-sort="rating">评分</a>
@@ -160,14 +168,10 @@
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
 <script>
-layui.use(['jquery', 'layer', 'laypage', 'form'], function(){
+layui.use(['jquery', 'layer', 'laypage'], function(){
     var $ = layui.jquery,
         layer = layui.layer,
-        laypage = layui.laypage,
-        form = layui.form;
-
-    // 渲染时间排序下拉框（Layui form.select）
-    form.render('select');
+        laypage = layui.laypage;
 
     $.ajaxSetup({
         headers: {
@@ -187,21 +191,60 @@ layui.use(['jquery', 'layer', 'laypage', 'form'], function(){
     var currentPage = 1;
     var currentTab = 'market';
     var purchasedItems = []; // 已购应用全部数据（客户端分页用）
-    // 排序状态：时间排序走下拉框（updated/created × desc/asc），其余为 downloads/views/rating 按钮
+    // 排序状态：时间排序走下拉浮层（updated/created × desc/asc），其余为 downloads/views/rating 按钮
     var currentSort = 'updated';
     var currentOrder = 'desc';
 
-    // 时间排序下拉框：选项值为 字段_方向（updated_desc/updated_asc/created_desc/created_asc）
-    // 提前到回调开头绑定，避免中间代码异常导致监听丢失
-    form.on('select(marketTimeSort)', function(data) {
-        console.log('marketTimeSort selected:', data.value);
-        var parts = (data.value || 'updated_desc').split('_');
+    // 时间排序下拉浮层：点击按钮弹出，选项点击生效；当前为时间排序时按钮高亮（↓ 降序、↑ 升序）
+    var timeSortLabels = {
+        updated_desc: '更新时间 ↓',
+        updated_asc: '更新时间 ↑',
+        created_desc: '发布时间 ↓',
+        created_asc: '发布时间 ↑'
+    };
+    function renderTimeSortBtn() {
+        var key = currentSort + '_' + currentOrder;
+        if (timeSortLabels[key]) {
+            $('#marketTimeSortLabel').text(timeSortLabels[key]);
+            $('#marketTimeSortBtn').addClass('active');
+        } else {
+            $('#marketTimeSortLabel').text('更新时间 ↓');
+            $('#marketTimeSortBtn').removeClass('active');
+        }
+        // 右侧始终为下拉指示箭头
+        $('#marketTimeSortBtn .arrow').html('▼');
+        $('#marketTimeSortDropdown .market-time-sort-item').each(function() {
+            $(this).toggleClass('active', $(this).data('value') === key);
+        });
+    }
+    function closeTimeSortDropdown() {
+        $('#marketTimeSortDropdown').hide();
+    }
+    $('#marketTimeSortBtn').on('click', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        renderTimeSortBtn();
+        $('#marketTimeSortDropdown').toggle();
+    });
+    $('#marketTimeSortDropdown').on('click', '.market-time-sort-item', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var parts = ($(this).data('value') || 'updated_desc').split('_');
         currentSort = parts[0];
         currentOrder = parts[1];
         // 切换到时间排序时清除其它排序按钮的激活态
-        $('#marketSortGroup .market-sort-btn').removeClass('active').find('.arrow').remove();
+        $('#marketSortGroup .market-sort-btn:not(.market-time-sort-btn)').removeClass('active').find('.arrow').remove();
+        renderTimeSortBtn();
+        closeTimeSortDropdown();
         loadMarketApps(1);
     });
+    $(document).on('click', function(e) {
+        if (!$(e.target).closest('.market-sort-time-wrap').length) {
+            closeTimeSortDropdown();
+        }
+    });
+    // 初始渲染时间排序按钮（默认 更新时间 降序 高亮）
+    renderTimeSortBtn();
 
     function switchTab(tab) {
         currentTab = tab;
@@ -586,31 +629,24 @@ layui.use(['jquery', 'layer', 'laypage', 'form'], function(){
         }
     });
 
-    // 时间排序下拉框：选项值为 字段_方向（updated_desc/updated_asc/created_desc/created_asc）
-    form.on('select(marketTimeSort)', function(data) {
-        var parts = (data.value || 'updated_desc').split('_');
-        currentSort = parts[0];
-        currentOrder = parts[1];
-        // 切换到时间排序时清除其它排序按钮的激活态
-        $('#marketSortGroup .market-sort-btn').removeClass('active').find('.arrow').remove();
-        loadMarketApps(1);
-    });
-
     // 排序按钮：同字段点击切换升降序，不同字段默认降序
     $('#marketSortGroup').on('click', '.market-sort-btn', function() {
         var $btn = $(this);
         var sort = $btn.data('sort');
+        if (!sort) return; // 时间排序按钮由浮层逻辑处理（无 data-sort）
         if (sort === currentSort) {
             currentOrder = currentOrder === 'desc' ? 'asc' : 'desc';
         } else {
             currentSort = sort;
             currentOrder = 'desc';
         }
-        // 非时间排序时，将时间下拉框重置为默认"更新时间 降序"，避免误导（Layui select 需重新渲染同步显示）
-        $('#marketTimeSort').val('updated_desc');
-        form.render('select');
-        // 更新按钮 UI：清除所有 active 和箭头，给当前按钮加 active 和方向箭头
-        $('#marketSortGroup .market-sort-btn').removeClass('active').find('.arrow').remove();
+        // 非时间排序时，重置时间排序按钮显示并关闭浮层，避免误导
+        $('#marketTimeSortBtn').removeClass('active');
+        $('#marketTimeSortLabel').text('更新时间 ↓');
+        $('#marketTimeSortBtn .arrow').html('▼');
+        closeTimeSortDropdown();
+        // 更新按钮 UI：清除其它按钮的 active 和箭头，给当前按钮加 active 和方向箭头
+        $('#marketSortGroup .market-sort-btn:not(.market-time-sort-btn)').removeClass('active').find('.arrow').remove();
         $btn.addClass('active').append('<span class="arrow">' + (currentOrder === 'asc' ? '↑' : '↓') + '</span>');
         loadMarketApps(1);
     });
