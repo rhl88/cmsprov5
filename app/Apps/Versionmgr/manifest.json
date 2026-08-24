@@ -2,7 +2,7 @@
     "id": "versionmgr",
     "name": "版本管理",
     "description": "CmsPro系统版本管理应用，支持版本检查、升级、回滚全流程管理",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "icon": "layui-icon layui-icon-refresh",
     "author": "CmsPro",
     "require": {
@@ -81,6 +81,63 @@
         {
             "code": "versionmgr.repair",
             "name": "版本修复"
+        }
+    ],
+    "runtime_files": [
+        {
+            "key": "packages",
+            "name": "系统升级包",
+            "dir": "app_versionmgr/packages",
+            "type": "package",
+            "description": "本地上传或远程下载的系统升级包",
+            "cleanable": true,
+            "strategy": "keep_latest",
+            "keep": 3,
+            "pattern": ["*.zip"],
+            "protected": false
+        },
+        {
+            "key": "temp",
+            "name": "临时目录",
+            "dir": "app_versionmgr/temp",
+            "type": "temp",
+            "description": "升级包解压、备份还原等过程的临时文件",
+            "cleanable": true,
+            "strategy": "ttl",
+            "ttl_days": 7,
+            "protected": false
+        },
+        {
+            "key": "backups",
+            "name": "升级前备份",
+            "dir": "app_versionmgr/backups",
+            "type": "backup",
+            "description": "升级前自动生成的系统备份",
+            "cleanable": true,
+            "strategy": "keep_latest",
+            "keep": 5,
+            "protected": false
+        },
+        {
+            "key": "repair",
+            "name": "版本修复工作目录",
+            "dir": "app_versionmgr/repair",
+            "type": "temp",
+            "description": "版本修复任务的工作目录",
+            "cleanable": true,
+            "strategy": "ttl",
+            "ttl_days": 7,
+            "protected": false
+        },
+        {
+            "key": "task_state",
+            "name": "升级任务状态文件",
+            "dir": "app_versionmgr/upgrade_task.json",
+            "type": "other",
+            "description": "升级任务进行中的状态记录文件",
+            "cleanable": false,
+            "strategy": "manual",
+            "protected": true
         }
     ]
 }
