@@ -471,6 +471,15 @@ function generateEnvFile(array $config)
     $cacheStore = $useRedis ? 'redis' : 'file';
     $queueConnection = $useRedis ? 'redis' : 'sync';
 
+    // 仅对含特殊字符（空格、#、$、引号、反斜杠等）的值加双引号，
+    // 常规值不加引号——避免部分 PHP 环境下带引号的 .env 值被原样读取导致配置不生效
+    $envQuote = function ($value) {
+        if ($value === '' || preg_match('/^[A-Za-z0-9_\-.\/@:]+$/', $value)) {
+            return $value;
+        }
+        return '"' . addcslashes($value, '"\\$') . '"';
+    };
+
     // 根据 APP_URL 提取域名，生成唯一的 Session Cookie 名称
     // 避免同一主域名的多站点（HTTP/HTTPS混合）之间 Cookie 冲突导致无法登录
     $appUrlHost = parse_url($config['app_url'], PHP_URL_HOST) ?: 'localhost';
@@ -512,55 +521,53 @@ function generateEnvFile(array $config)
     ];
 
     foreach ($replacements as $key => $value) {
-        $quoted = '"' . addcslashes($value, '"\\$') . '"';
         $content = preg_replace(
             "/^{$key}=.*/m",
-            "{$key}={$quoted}",
+            "{$key}=" . $envQuote($value),
             $content
         );
     }
 
     if (empty($content)) {
-        $q = function ($v) { return '"' . addcslashes($v, '"\\$') . '"'; };
         // Redis 密码为空时写 null（不带引号），Laravel 会识别为 PHP null
-        $redisPass = empty($config['redis_password']) ? 'null' : $q($config['redis_password']);
-        $content = "APP_NAME={$q($config['app_name'])}\n"
-            . "APP_ENV=\"production\"\n"
+        $redisPass = empty($config['redis_password']) ? 'null' : $envQuote($config['redis_password']);
+        $content = "APP_NAME=" . $envQuote($config['app_name']) . "\n"
+            . "APP_ENV=production\n"
             . "APP_KEY=\n"
-            . "APP_DEBUG=\"false\"\n"
-            . "APP_URL={$q($config['app_url'])}\n"
-            . "APP_VERSION={$q($appVersion)}\n\n"
-            . "APP_LOCALE=\"zh_CN\"\n"
-            . "APP_FALLBACK_LOCALE=\"zh_CN\"\n"
+            . "APP_DEBUG=false\n"
+            . "APP_URL=" . $envQuote($config['app_url']) . "\n"
+            . "APP_VERSION=" . $envQuote($appVersion) . "\n\n"
+            . "APP_LOCALE=zh_CN\n"
+            . "APP_FALLBACK_LOCALE=zh_CN\n"
             . "APP_MAINTENANCE_DRIVER=file\n\n"
             . "BCRYPT_ROUNDS=12\n\n"
-            . "DB_CONNECTION=\"mysql\"\n"
-            . "DB_HOST={$q($config['db_host'])}\n"
-            . "DB_PORT={$q($config['db_port'])}\n"
-            . "DB_DATABASE={$q($config['db_database'])}\n"
-            . "DB_USERNAME={$q($config['db_username'])}\n"
-            . "DB_PASSWORD={$q($config['db_password'])}\n\n"
-            . "SESSION_DRIVER=\"{$sessionDriver}\"\n"
+            . "DB_CONNECTION=mysql\n"
+            . "DB_HOST=" . $envQuote($config['db_host']) . "\n"
+            . "DB_PORT=" . $envQuote($config['db_port']) . "\n"
+            . "DB_DATABASE=" . $envQuote($config['db_database']) . "\n"
+            . "DB_USERNAME=" . $envQuote($config['db_username']) . "\n"
+            . "DB_PASSWORD=" . $envQuote($config['db_password']) . "\n\n"
+            . "SESSION_DRIVER=" . $envQuote($sessionDriver) . "\n"
             . "SESSION_LIFETIME=120\n"
             . "SESSION_ENCRYPT=false\n"
             . "SESSION_PATH=/\n"
             . "SESSION_DOMAIN=null\n"
-            . "SESSION_COOKIE=\"{$sessionCookie}\"\n\n"
+            . "SESSION_COOKIE=" . $envQuote($sessionCookie) . "\n\n"
             . "BROADCAST_CONNECTION=log\n"
             . "FILESYSTEM_DISK=local\n"
-            . "QUEUE_CONNECTION=\"{$queueConnection}\"\n\n"
-            . "CACHE_STORE=\"{$cacheStore}\"\n"
-            . "CACHE_PREFIX=\"cmspro_{$config['db_database']}_\"\n\n"
-            . "REDIS_CLIENT=\"phpredis\"\n"
-            . "REDIS_HOST={$q($config['redis_host'])}\n"
+            . "QUEUE_CONNECTION=" . $envQuote($queueConnection) . "\n\n"
+            . "CACHE_STORE=" . $envQuote($cacheStore) . "\n"
+            . "CACHE_PREFIX=" . $envQuote("cmspro_{$config['db_database']}_") . "\n\n"
+            . "REDIS_CLIENT=phpredis\n"
+            . "REDIS_HOST=" . $envQuote($config['redis_host']) . "\n"
             . "REDIS_PASSWORD={$redisPass}\n"
-            . "REDIS_PORT={$q($config['redis_port'])}\n\n"
-            . "MAIL_MAILER=\"log\"\n"
-            . "LOG_CHANNEL=\"stack\"\n"
+            . "REDIS_PORT=" . $envQuote($config['redis_port']) . "\n\n"
+            . "MAIL_MAILER=log\n"
+            . "LOG_CHANNEL=stack\n"
             . "LOG_STACK=daily\n"
-            . "LOG_LEVEL=\"error\"\n\n"
+            . "LOG_LEVEL=error\n\n"
             . "APP_MARKET_ENABLED=true\n"
-            . "APP_MARKET_URL=\"https://v5.cmspro.cn\"\n"
+            . "APP_MARKET_URL=" . $envQuote('https://v5.cmspro.cn') . "\n"
             . "APP_MARKET_KEY=\n";
     }
 
@@ -1340,6 +1347,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 .result-item.running{border-left:3px solid #165DFF}
 .result-item.running .icon{color:#165DFF}
 .install-result-area{margin-top:16px}
+.install-footer{position:fixed;bottom:8px;left:0;width:100%;text-align:center;font-size:12px;color:#86909c;z-index:10}
+.install-footer a{color:#165DFF;text-decoration:none}
+.install-footer a:hover{text-decoration:underline}
 </style>
 </head>
 <body>
