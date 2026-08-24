@@ -167,6 +167,11 @@ Versionmgr/
 **Q7：版本修复提示「当前状态不允许执行修复」（60013）？**
 - 必须先调用 `prepare` 完成对比（状态为 `awaiting_selection`）后才能执行 `execute`。
 
+**Q8：升级/回滚报 `Class "App\Helpers\AppPathHelper" not found`？**
+- 说明旧版本框架缺少框架级 `App\Helpers\AppPathHelper` 类。
+- 本应用已内置自足路径助手 `App\Apps\Versionmgr\Support\AppPathHelper`（不依赖框架级类），将版本管理应用升级到新版本后即可正常升级/回滚。
+- 若升级后仍报错，确认应用已含 `Support/AppPathHelper.php`，并执行 `php artisan optimize:clear` 清理缓存。
+
 ---
 
 ## 七、版本历史

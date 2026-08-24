@@ -3,7 +3,9 @@
 namespace App\Services;
 
 use App\Http\Responses\ApiResponse;
+use App\Models\AdminUser;
 use App\Models\Attachment;
+use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -84,7 +86,7 @@ class AttachmentService
 
     public function index(array $params)
     {
-        $query = Attachment::with(['user:id,username,name', 'frontUser:id,username,name', 'attachmentGroup:id,name']);
+        $query = Attachment::with(['user:id,username,name', 'frontUser:id,username,nickname', 'attachmentGroup:id,name']);
 
         if (! empty($params['keyword'])) {
             $query->where('name', 'like', "%{$params['keyword']}%");
@@ -92,6 +94,31 @@ class AttachmentService
 
         if (! empty($params['category'])) {
             $query->where('category', $params['category']);
+        }
+
+        if (! empty($params['app_id'])) {
+            $query->where('app_id', $params['app_id']);
+        }
+
+        if (! empty($params['user_id'])) {
+            $userId = trim((string) $params['user_id']);
+            if (ctype_digit($userId)) {
+                // 纯数字：按用户 ID 精确匹配
+                $query->where('user_id', $userId);
+            } else {
+                // 用户名/昵称：后台(admin_users)与前台(users)一并模糊匹配
+                $name = $userId;
+                $adminIds = AdminUser::query()
+                    ->where('username', 'like', "%{$name}%")
+                    ->orWhere('name', 'like', "%{$name}%")
+                    ->pluck('id');
+                $frontIds = User::query()
+                    ->where('username', 'like', "%{$name}%")
+                    ->orWhere('nickname', 'like', "%{$name}%")
+                    ->pluck('id');
+                $ids = $adminIds->merge($frontIds)->unique()->values();
+                $query->whereIn('user_id', $ids);
+            }
         }
 
         if (isset($params['group_id']) && $params['group_id'] !== '') {

@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/admin.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
-    <link rel="stylesheet" href="{{ asset('apps/cmspro.mddoc/lib/highlight.js/styles/github-dark.min.css') }}">
+    <link rel="stylesheet" href="{{ asset('CmsProUi/component/highlight.js/styles/github-dark.min.css') }}">
     <style>
     .layui-layer-loading .layui-layer-content { white-space: nowrap; }
     .layui-btn+.layui-btn { margin-left: 0px; }
@@ -127,14 +127,14 @@
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/marked/marked.min.js') }}"></script>
-<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/highlight.min.js') }}"></script>
-<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/bash.min.js') }}"></script>
-<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/css.min.js') }}"></script>
-<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/javascript.min.js') }}"></script>
-<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/json.min.js') }}"></script>
-<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/php.min.js') }}"></script>
-<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/sql.min.js') }}"></script>
-<script src="{{ asset('apps/cmspro.mddoc/lib/highlight.js/languages/xml.min.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/highlight.js/highlight.min.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/highlight.js/languages/bash.min.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/highlight.js/languages/css.min.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/highlight.js/languages/javascript.min.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/highlight.js/languages/json.min.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/highlight.js/languages/php.min.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/highlight.js/languages/sql.min.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/highlight.js/languages/xml.min.js') }}"></script>
 <script>
 layui.use(['jquery', 'layer', 'form'], function(){
     var $ = layui.jquery,

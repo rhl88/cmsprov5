@@ -2,7 +2,7 @@
 
 namespace App\Apps\Versionmgr\Models;
 
-use App\Helpers\AppPathHelper;
+use App\Apps\Versionmgr\Support\AppPathHelper;
 use App\Models\BaseModel;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 

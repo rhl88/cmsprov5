@@ -133,6 +133,8 @@ $status = $upgradeService->getUpgradeStatus();
 
 本应用未提供全局辅助函数（helper）。所有扩展能力均通过 Service 层方法与模型层暴露。
 
+**内置路径助手（应用自足，非全局）**：`App\Apps\Versionmgr\Support\AppPathHelper` 提供 `storage()` / `toStorageRelative()` / `isAbsolute()` 三个静态方法。该助手是**应用内置实现**，不依赖框架级 `App\Helpers\AppPathHelper`，确保本应用在缺失该框架类的旧版本系统上仍能正常升级/回滚。扩展或修改本应用时，路径解析一律通过此内置类完成，禁止改回框架级类依赖。
+
 ---
 
 ## 六、模型引用
@@ -167,11 +169,12 @@ $package = UpgradePackage::findByVersions('5.0.1', '5.0.3');
 ## 七、注意事项
 
 1. **远程版本服务**：版本检查/修复依赖 `apps.market.enabled` 与 `apps.market.api_url` 配置，未启用时返回错误码 60011。
-2. **升级锁**：升级任务通过 `Cache::lock('system_upgrade', 3600)` 保障互斥，异常残留通过 `forceClearUpgradeLock()` 兜底清理。
+2. **升级锁**：升级任务通过 `Cache::lock('system_upgrade', 3600)` 保障互斥，异常残留通过 `forceClearUpgradeLock()` 兜底清理（`redis` 驱动下走后端锁连接释放，避免清理不到残留锁）。
 3. **受保护文件**：升级包与修复均禁止修改 `.env`、`config/auth.php`、`config/database.php` 等受保护文件。
-4. **备份保留**：备份目录 `storage/app_versionmgr/backups/` 仅保留最近 5 份。
-5. **日期格式**：所有日期字段通过模型 `$casts` 输出 `Y-m-d H:i:s` 格式。
-6. **升级任务状态**：任务状态写入 `storage/app_versionmgr/upgrade_task.json`，供前端轮询。
+4. **路径解析**：所有路径解析统一使用应用内置 `Support\AppPathHelper`，禁止依赖框架级 `App\Helpers\AppPathHelper`，以兼容缺失该类的旧版本框架。
+5. **备份保留**：备份目录 `storage/app_versionmgr/backups/` 仅保留最近 5 份。
+6. **日期格式**：所有日期字段通过模型 `$casts` 输出 `Y-m-d H:i:s` 格式。
+7. **升级任务状态**：任务状态写入 `storage/app_versionmgr/upgrade_task.json`，供前端轮询。
 
 ---
 

@@ -3,7 +3,7 @@
 namespace App\Apps\Versionmgr\Services;
 
 use App\Apps\Versionmgr\Models\UpgradePackage;
-use App\Helpers\AppPathHelper;
+use App\Apps\Versionmgr\Support\AppPathHelper;
 use App\Http\Responses\ApiResponse;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;

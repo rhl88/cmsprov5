@@ -88,6 +88,8 @@ Versionmgr/
 ├── Routes/web.php           # 后台路由（web + auth:admin 中间件）
 ├── Controllers/             # Dashboard / Version / Package / Repair / History 控制器
 ├── Services/                # VersionCheck / Upgrade / Package / Backup / Repair 服务
+├── Support/
+│   └── AppPathHelper.php    # 应用内置路径解析助手（自足，兼容旧版本框架）
 ├── Jobs/UpgradeJob.php      # 升级队列任务（当前升级改为同步执行，任务类保留）
 ├── Models/                  # SystemVersion / UpgradePackage / SkipRecord
 ├── Migrations/              # 建表迁移
@@ -118,7 +120,7 @@ Versionmgr/
 - 任一步骤失败自动触发 `executeRollback()`：从备份恢复代码、标记失败记录、恢复上一版本状态
 - `rollback()`：手动回滚，基于当前版本 `backup_path` 恢复代码与数据库（数据库恢复用 mysql 命令导入）
 - 任务状态写入 `storage/app_versionmgr/upgrade_task.json`，`getUpgradeStatus()` 供前端轮询（含进度百分比）
-- 升级锁：`Cache::lock('system_upgrade', 3600)`，异常残留通过 `forceClearUpgradeLock()` 兜底清理（database 驱动下同时清理 `cache_locks`/`cache` 表记录）
+- 升级锁：`Cache::lock('system_upgrade', 3600)`，异常残留通过 `forceClearUpgradeLock()` 兜底清理（`database` 驱动下同时清理 `cache_locks`/`cache` 表记录；`redis` 驱动下通过 `lock()->forceRelease()` 走 lockConnection 释放，避免普通缓存连接与锁连接库不一致导致清不掉）
 
 #### PackageService（升级包管理）
 - `uploadPackage()`：本地 zip 上传至 `storage/app_versionmgr/packages/`，校验：
@@ -142,7 +144,26 @@ Versionmgr/
 - `execute()`：仅允许修复差异列表内文件，二次校验黑名单与目标路径逃逸（realpath 校验），修复前将被覆盖文件打入备份 zip（含 `_repair_manifest.json`），选中的迁移文件（`database/migrations/`）单独 staging 后执行 `migrate --force`
 - 失败保留现场（extract_dir、zip_path）供诊断，可调用 cleanup 接口手动清理
 
-### 3.4 数据表（Migrations）
+### 3.4 旧版本框架兼容（自足路径解析）
+
+> **背景**：版本管理应用常需部署在旧版本 CmsPro 系统上，以完成「旧版本 → 最新版本」的在线升级。若应用代码硬依赖较新框架才提供的类，会在升级与回滚阶段因「类不存在」直接失败，形成**升级死锁**。
+>
+> **已知问题（重要）**：2026-08 实例曾因旧版本框架缺少框架级 `App\Helpers\AppPathHelper` 类，导致升级下载升级包、回滚备份均报 `Class "App\Helpers\AppPathHelper" not found`，最终升级失败、无法提升到新版本框架。
+
+本应用为规避该问题，将路径解析逻辑**内置于应用自身**，不依赖任何框架级 Helper 或版本号较新的框架能力，从而在任何旧版本系统上都能独立、正常地执行升级与回滚：
+
+- 应用内置类：`App\Apps\Versionmgr\Support\AppPathHelper`（文件 `app/Apps/Versionmgr/Support/AppPathHelper.php`）
+- 提供与新版框架一致的静态方法：
+  - `storage(?string $path): ?string`：解析 storage 下相对路径；绝对路径当前环境存在则直接返回；不存在（换服务器残留旧路径）则剥取 `/storage/` 片段回退
+  - `toStorageRelative(?string $path): ?string`：将 storage 下绝对路径转为入库用的相对路径
+  - `isAbsolute(string $path): bool`：判断路径是否绝对路径
+- 应用内所有对路径解析的引用（模型 `resolveBackupPath()` / `resolvePackagePath()`、`PackageService`、`UpgradeService`）统一使用上述内置类，**禁止引用框架级 `App\Helpers\AppPathHelper`**
+
+> **开发要求**：
+> 1. 新增/修改版本管理应用内代码时，路径解析一律通过本应用内置 `Support\AppPathHelper`，不要引入对框架级 `App\Helpers\AppPathHelper` 的依赖，以保持对旧版本框架的兼容。
+> 2. 若依赖的框架能力版本较新，需评估旧版本兼容性并提供自足实现，否则升级死锁将重演。
+
+### 3.5 数据表（Migrations）
 
 | 表名 | 说明 |
 |------|------|
@@ -328,6 +349,11 @@ GET /admin/versionmgr/api/upgrade/status
 
 **Q7：版本修复提示「当前状态不允许执行修复」（60013）**
 - 必须先调用 `prepare` 完成对比（状态为 `awaiting_selection`）后才能执行 `execute`
+
+**Q8：升级/回滚报 `Class "App\Helpers\AppPathHelper" not found`？**
+- 说明运行环境的旧版本框架缺少框架级 `App\Helpers\AppPathHelper` 类（该升级包依赖了新框架能力）。
+- 本应用已内置自足路径助手 `App\Apps\Versionmgr\Support\AppPathHelper`，升级到本应用新版本后无需框架级类即可正常升级/回滚。
+- 若仍出现，核对运行的应用是否已是新版本（含 `Support/AppPathHelper.php`），并执行 `php artisan optimize:clear` 清理缓存。
 
 ---
 

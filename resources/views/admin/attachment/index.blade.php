@@ -11,9 +11,16 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
     <style>
     .attachment-wrap { display: flex; gap: 12px; height: calc(100vh - 60px); }
+    .group-panel-toggle { margin-left: -12px;width: 16px; min-width: 16px; background: #fff; border-radius: 4px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #999; transition: background .2s; }
+    .group-panel-toggle:hover { color: #16b777; }
     .group-panel { width: 220px; min-width: 220px; background: #fff; border-radius: 6px; display: flex; flex-direction: column; }
-    .group-panel .panel-header { padding: 12px 15px; border-bottom: 1px solid #f0f0f0; font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+    .group-panel.collapsed { display: none; }
+    .group-panel .panel-header { padding: 12px 15px; border-bottom: 1px solid #f0f0f0; font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; align-items: center; white-space: nowrap; }
     .group-panel .panel-header .add-btn { cursor: pointer; color: #16b777; font-size: 18px; }
+    .group-panel .panel-header { cursor: pointer; user-select: none; }
+    .group-panel .panel-header .toggle-arrow { font-size: 13px; color: #999; }
+    .group-panel.collapsed .header-text, .group-panel.collapsed .panel-header .add-btn { display: none; }
+    .group-panel.collapsed .panel-body { display: none; }
     .group-panel .panel-body { flex: 1; overflow-y: auto; padding: 8px 0; }
     .group-item { padding: 9px 15px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: #333; transition: background .2s; }
     .group-item:hover { background: #f6f6f6; }
@@ -61,12 +68,15 @@
 <body>
 <div class="pear-container" style="padding: 12px;">
     <div class="attachment-wrap">
-        <div class="group-panel">
+        <div class="group-panel collapsed">
             <div class="panel-header">
-                <span>分组列表</span>
+                <span class="header-text"><i class="fa fa-folder-open-o"></i> 分组列表</span>
                 <i class="layui-icon layui-icon-add-1 add-btn" id="addGroupBtn" title="新增分组"></i>
             </div>
             <div class="panel-body" id="groupList"></div>
+        </div>
+        <div class="group-panel-toggle" id="groupPanelToggle" title="展开/收起分组面板">
+            <i class="fa fa-chevron-right"></i>
         </div>
 
         <div class="content-panel">
@@ -76,6 +86,16 @@
                         <div class="layui-inline">
                             <div class="layui-input-inline">
                                 <input type="text" name="keyword" placeholder="文件名" class="layui-input">
+                            </div>
+                        </div>
+                        <div class="layui-inline">
+                            <div class="layui-input-inline" style="width:120px;">
+                                <input type="text" name="app_id" placeholder="应用ID" class="layui-input">
+                            </div>
+                        </div>
+                        <div class="layui-inline">
+                            <div class="layui-input-inline" style="width:120px;">
+                                <input type="text" name="user_id" placeholder="用户ID/用户名" class="layui-input">
                             </div>
                         </div>
                         <div class="layui-inline">
@@ -215,6 +235,23 @@
             }
         });
 
+        // 分组面板默认收起，点击标题栏展开/收起（新增分组按钮不触发展收）
+        // 单点绑定：用 JS 直接控制内联样式，避免重复绑定与外置 CSS 依赖
+        var $groupPanel = $('.group-panel');
+        var $toggleBar = $('#groupPanelToggle');
+        var $toggleIcon = $toggleBar.find('i');
+        function setGroupCollapsed(collapsed) {
+            $groupPanel.toggleClass('collapsed', collapsed);
+            // 完全收起/展开分组面板：收起时整条隐藏，右侧铺满
+            $groupPanel.css('display', collapsed ? 'none' : '');
+            $toggleIcon.removeClass('fa-chevron-right fa-chevron-left');
+            $toggleIcon.addClass(collapsed ? 'fa-chevron-right' : 'fa-chevron-left');
+        }
+        setGroupCollapsed(true); // 默认收起
+        $('#groupPanelToggle').on('click', function() {
+            setGroupCollapsed(!$groupPanel.hasClass('collapsed'));
+        });
+
         var currentGroupId = '';
         var isPickerMode = location.search.indexOf('picker=1') !== -1;
 
@@ -342,8 +379,8 @@
             { title: '文件', field: 'name', align: 'center', minWidth: 200, templet: '#att-name-tpl' },
             { title: '大小', field: 'size', align: 'center', width: 100, templet: '#att-size-tpl' },
             { title: '类型', field: 'category', align: 'center', width: 80, templet: '#att-category-tpl' },
-            { title: '分组', field: 'attachment_group', align: 'center', width: 100, templet: '#att-group-tpl' },
-            { title: '上传人', field: 'uploader_name', align: 'center', width: 120, templet: function(d) {
+            { title: '应用ID', field: 'app_id', align: 'center', width: 110, templet: function(d) { return d.app_id || '-'; } },
+            { title: '上传人', field: 'uploader_name', align: 'center',  templet: function(d) {
                 if (!d.uploader_name) { return '-'; }
                 return d.uploader_type_label ? d.uploader_name + ' (' + d.uploader_type_label + ')' : d.uploader_name;
             }},
@@ -738,6 +775,7 @@
                 });
             });
         }
+
     });
 </script>
 </body>

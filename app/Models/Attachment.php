@@ -68,7 +68,7 @@ class Attachment extends BaseModel
         return Attribute::make(
             get: function () {
                 if ($this->uploader_type === 'user') {
-                    return $this->frontUser ? $this->frontUser->name : null;
+                    return $this->frontUser ? ($this->frontUser->nickname ?: $this->frontUser->username) : null;
                 }
 
                 if ($this->uploader_type === 'system') {

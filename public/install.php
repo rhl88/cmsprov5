@@ -1632,6 +1632,7 @@ $composerMissing = !file_exists($vendorAutoload);
 <?php endif; ?>
 </div>
 </div>
+<div class="install-footer">© 2015-<?php echo date('Y'); ?> <a href="https://www.cmspro.cn/" target="_blank">CMSPRO</a>. All Rights Reserved.</div>
 
 </div>
 </div>
