@@ -65,7 +65,12 @@ class AttachmentController extends Controller
             $errors = [];
 
             foreach ($files as $file) {
-                $result = $this->attachmentService->upload($file, $groupId, $appId);
+                $trace = [
+                    'channel' => (string) $request->input('channel', ''),
+                    'ip' => $request->ip(),
+                    'user_agent' => (string) $request->userAgent(),
+                ];
+                $result = $this->attachmentService->upload($file, $groupId, $appId, $trace);
                 if ($result['code'] !== 0) {
                     $errors[] = [
                         'name' => $file->getClientOriginalName(),

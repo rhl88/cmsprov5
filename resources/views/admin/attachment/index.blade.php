@@ -343,9 +343,12 @@
             { title: '大小', field: 'size', align: 'center', width: 100, templet: '#att-size-tpl' },
             { title: '类型', field: 'category', align: 'center', width: 80, templet: '#att-category-tpl' },
             { title: '分组', field: 'attachment_group', align: 'center', width: 100, templet: '#att-group-tpl' },
-            { title: '上传人', field: 'user', align: 'center', width: 90, templet: function(d) {
-                return d.user ? d.user.name : '-';
+            { title: '上传人', field: 'uploader_name', align: 'center', width: 120, templet: function(d) {
+                if (!d.uploader_name) { return '-'; }
+                return d.uploader_type_label ? d.uploader_name + ' (' + d.uploader_type_label + ')' : d.uploader_name;
             }},
+            { title: 'IP', field: 'ip', align: 'center', width: 130 },
+            { title: '渠道', field: 'channel', align: 'center', width: 90 },
             { title: '上传时间', field: 'create_time', align: 'center', width: 170 },
             { title: '操作', toolbar: '#att-bar', align: 'center', width: 250, fixed: 'right' }
         ]];

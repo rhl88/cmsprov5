@@ -1,0 +1,98 @@
+<?php
+
+namespace Tests\Unit;
+
+use App\Models\AdminUser;
+use App\Models\Attachment;
+use App\Services\AttachmentService;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class AttachmentServiceTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected AttachmentService $service;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // attachments 表由 install.sql 建立、不在 migrations 中，测试库需手动建表
+        if (! Schema::hasTable('attachments')) {
+            Schema::create('attachments', function (Blueprint $table) {
+                $table->id();
+                $table->unsignedBigInteger('user_id')->nullable();
+                $table->string('uploader_type', 20)->nullable();
+                $table->string('ip', 45)->nullable();
+                $table->string('channel', 50)->nullable();
+                $table->string('user_agent', 400)->nullable();
+                $table->string('name')->nullable();
+                $table->string('path')->nullable();
+                $table->string('url')->nullable();
+                $table->string('mime_type')->nullable();
+                $table->string('extension')->nullable();
+                $table->bigInteger('size')->default(0);
+                $table->string('hash', 64)->nullable()->index();
+                $table->string('disk', 30)->nullable();
+                $table->string('category', 20)->nullable();
+                $table->unsignedBigInteger('group_id')->nullable();
+                $table->string('app_id', 64)->nullable();
+                $table->tinyInteger('status')->default(1);
+                $table->timestamp('create_time')->nullable();
+                $table->timestamp('update_time')->nullable();
+            });
+        }
+        Storage::fake('public_uploads');
+        $this->service = new AttachmentService;
+    }
+
+    private function fakePngFile(): UploadedFile
+    {
+        return UploadedFile::fake()->create('demo.png', 10);
+    }
+
+    public function test_public_upload_without_app_id_and_channel_is_rejected(): void
+    {
+        // 未登录（system）上传，未提供 app_id 与 channel，应被拒绝以保证可追溯
+        $result = $this->service->upload($this->fakePngFile());
+
+        $this->assertNotEquals(0, $result['code'] ?? 0);
+        $this->assertEmpty(Attachment::all());
+    }
+
+    public function test_public_upload_records_system_uploader_with_app_and_channel(): void
+    {
+        $result = $this->service->upload($this->fakePngFile(), null, 'cmspro.blog', ['channel' => 'plugin']);
+
+        $this->assertEquals(0, $result['code']);
+        $attachment = Attachment::find($result['data']['id']);
+        $this->assertSame('system', $attachment->uploader_type);
+        $this->assertNull($attachment->user_id);
+        $this->assertSame('plugin', $attachment->channel);
+        $this->assertSame('cmspro.blog', $attachment->app_id);
+    }
+
+    public function test_admin_upload_records_admin_uploader(): void
+    {
+        $admin = AdminUser::create([
+            'username' => 'uploader_admin',
+            'password' => Hash::make('secret'),
+            'name' => '测试管理员',
+        ]);
+        $this->actingAs($admin, 'admin');
+
+        $result = $this->service->upload($this->fakePngFile());
+
+        $this->assertEquals(0, $result['code']);
+        $attachment = Attachment::find($result['data']['id']);
+        $this->assertSame('admin', $attachment->uploader_type);
+        $this->assertSame($admin->id, $attachment->user_id);
+        // 登录用户未显式传渠道时，按其账号体系兜底为 admin
+        $this->assertSame('admin', $attachment->channel);
+    }
+}

@@ -84,7 +84,7 @@ class AttachmentService
 
     public function index(array $params)
     {
-        $query = Attachment::with(['user:id,username,name', 'attachmentGroup:id,name']);
+        $query = Attachment::with(['user:id,username,name', 'frontUser:id,username,name', 'attachmentGroup:id,name']);
 
         if (! empty($params['keyword'])) {
             $query->where('name', 'like', "%{$params['keyword']}%");
@@ -116,8 +116,39 @@ class AttachmentService
         return ApiResponse::paginate($paginator);
     }
 
-    public function upload(UploadedFile $file, ?int $groupId = null, ?string $appId = null): array
+    /**
+     * 上传附件，并记录完整上传回溯信息（谁/IP/渠道/应用/UA）。
+     *
+     * @param array $trace 上传上下文：ip、channel、user_agent
+     */
+    public function upload(UploadedFile $file, ?int $groupId = null, ?string $appId = null, array $trace = []): array
     {
+        // 解析上传者：admin → developer → user → system
+        $userId = null;
+        $uploaderType = 'system';
+        if (auth('admin')->check()) {
+            $uploaderType = 'admin';
+            $userId = auth('admin')->id();
+        } elseif (auth('developer')->check()) {
+            $uploaderType = 'developer';
+            $userId = auth('developer')->id();
+        } elseif (auth('web')->check()) {
+            $uploaderType = 'user';
+            $userId = auth('web')->id();
+        }
+
+        // 渠道：显式传入优先；未传时登录用户按其账号体系兜底，系统级必须显式提供
+        $channel = (($trace['channel'] ?? '') !== '')
+            ? $trace['channel']
+            : ($uploaderType === 'system' ? null : $uploaderType);
+        $ip = $trace['ip'] ?? null;
+        $userAgent = $trace['user_agent'] ?? null;
+
+        // 公共上传（未登录/系统级）必须附带应用归属与渠道，否则无法追溯，拒绝上传
+        if ($uploaderType === 'system' && ($channel === null || $appId === null)) {
+            return ApiResponse::error(40203, '公共上传必须携带 app_id 与 channel，以记录上传来源');
+        }
+
         $extension = strtolower($file->getClientOriginalExtension());
         $category = $this->getCategoryByExtension($extension);
 
@@ -148,7 +179,11 @@ class AttachmentService
         $path = $file->storeAs($storePath, $fileName, 'public_uploads');
 
         $attachment = Attachment::create([
-            'user_id' => (auth('admin')->check() ? auth('admin')->id() : (auth('developer')->check() ? auth('developer')->id() : null)),
+            'user_id' => $userId,
+            'uploader_type' => $uploaderType,
+            'ip' => $ip,
+            'channel' => $channel,
+            'user_agent' => $userAgent,
             'name' => $file->getClientOriginalName(),
             'path' => $path,
             'url' => '/uploads/'.$path,
