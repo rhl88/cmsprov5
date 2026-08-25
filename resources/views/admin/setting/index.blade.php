@@ -151,6 +151,9 @@
                 case 'number':
                     html += '<input type="number" name="config_' + item.id + '" value="' + val + '" class="layui-input" data-id="' + item.id + '">';
                     break;
+                case 'password':
+                    html += '<input type="password" name="config_' + item.id + '" value="' + val + '" class="layui-input" data-id="' + item.id + '">';
+                    break;
                 case 'image':
                     html += '<div class="image-input-wrap">';
                     html += '<input type="text" name="config_' + item.id + '" value="' + val + '" class="layui-input" placeholder="图片URL" data-id="' + item.id + '" data-type="image">';

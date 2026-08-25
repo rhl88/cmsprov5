@@ -30,6 +30,7 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->applySystemTimezone();
         $this->applySessionLifetime();
+        $this->applyMailConfig();
         $this->registerEnabledApps();
         $this->registerDomainRoutesEarly();
     }
@@ -110,6 +111,50 @@ class AppServiceProvider extends ServiceProvider
         }
 
         config(['session.lifetime' => $minutes]);
+    }
+
+    protected function applyMailConfig(): void
+    {
+        try {
+            $items = DB::table('config_items')
+                ->whereIn('code', [
+                    'mail_mailer', 'mail_host', 'mail_port', 'mail_username',
+                    'mail_password', 'mail_scheme', 'mail_from_address', 'mail_from_name',
+                ])
+                ->where('status', 1)
+                ->pluck('value', 'code');
+        } catch (\Throwable) {
+            return;
+        }
+
+        if ($items->isEmpty()) {
+            return;
+        }
+
+        if (! empty($items['mail_mailer'])) {
+            config(['mail.default' => $items['mail_mailer']]);
+        }
+        if (! empty($items['mail_host'])) {
+            config(['mail.mailers.smtp.host' => $items['mail_host']]);
+        }
+        if (isset($items['mail_port']) && $items['mail_port'] !== '') {
+            config(['mail.mailers.smtp.port' => (int) $items['mail_port']]);
+        }
+        if (isset($items['mail_username']) && $items['mail_username'] !== '') {
+            config(['mail.mailers.smtp.username' => $items['mail_username']]);
+        }
+        if (isset($items['mail_password']) && $items['mail_password'] !== '') {
+            config(['mail.mailers.smtp.password' => $items['mail_password']]);
+        }
+        if (isset($items['mail_scheme']) && $items['mail_scheme'] !== '' && $items['mail_scheme'] !== 'null') {
+            config(['mail.mailers.smtp.scheme' => $items['mail_scheme']]);
+        }
+        if (! empty($items['mail_from_address'])) {
+            config(['mail.from.address' => $items['mail_from_address']]);
+        }
+        if (! empty($items['mail_from_name'])) {
+            config(['mail.from.name' => $items['mail_from_name']]);
+        }
     }
 
     protected function applySystemTimezone(): void

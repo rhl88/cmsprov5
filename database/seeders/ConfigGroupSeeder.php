@@ -13,6 +13,7 @@ class ConfigGroupSeeder extends Seeder
             ['name' => '基础配置', 'code' => 'basic', 'sort' => 0],
             ['name' => '上传配置', 'code' => 'upload', 'sort' => 1],
             ['name' => '安全配置', 'code' => 'security', 'sort' => 2],
+            ['name' => '邮箱配置', 'code' => 'email', 'sort' => 3],
         ];
 
         foreach ($groups as $group) {
