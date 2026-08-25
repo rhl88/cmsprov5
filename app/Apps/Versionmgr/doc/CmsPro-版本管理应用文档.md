@@ -159,6 +159,7 @@ Versionmgr/
   - `toStorageRelative(?string $path): ?string`：将 storage 下绝对路径转为入库用的相对路径
   - `isAbsolute(string $path): bool`：判断路径是否绝对路径
 - 应用内所有对路径解析的引用（模型 `resolveBackupPath()` / `resolvePackagePath()`、`PackageService`、`UpgradeService`）统一使用上述内置类，**禁止引用框架级 `App\Helpers\AppPathHelper`**
+- 同理，升级/回滚后同步 `.env` 的 `APP_VERSION` 也由应用内置 `UpgradeService::writeEnvAppVersion()` 自足实现，**禁止调用框架级同名 helper 函数**（框架 `app/helpers.php` 中较新版本才提供）；有静态测试（`tests/Unit/Versionmgr/EnvVersionSyncTest.php`）守护该约束
 
 > **开发要求**：
 > 1. 新增/修改版本管理应用内代码时，路径解析一律通过本应用内置 `Support\AppPathHelper`，不要引入对框架级 `App\Helpers\AppPathHelper` 的依赖，以保持对旧版本框架的兼容。

@@ -429,9 +429,41 @@ class UpgradeService
      */
     protected function syncEnvAppVersion(string $version): void
     {
-        if (!update_env_app_version($version)) {
+        if (!self::writeEnvAppVersion($version)) {
             throw new \RuntimeException("同步 .env APP_VERSION={$version} 失败，请检查项目根目录 .env 写权限");
         }
+    }
+
+    /**
+     * 自足实现 .env 的 APP_VERSION 写入
+     *
+     * 严禁改为调用框架级同名 helper 函数：本应用需运行在旧版本框架上
+     * 执行升级（见应用文档 3.4 节），依赖较新框架才有的函数会导致升级死锁。
+     * 与框架 helpers.php 中的同名逻辑保持一致，精确匹配行首 APP_VERSION=。
+     *
+     * @param string      $version 目标版本号
+     * @param string|null $envPath .env 路径，默认项目根 .env（测试时可指定临时文件）
+     */
+    protected static function writeEnvAppVersion(string $version, ?string $envPath = null): bool
+    {
+        $envPath ??= base_path('.env');
+
+        if (!is_file($envPath) || !is_readable($envPath)) {
+            return false;
+        }
+
+        $content = file_get_contents($envPath);
+        if ($content === false) {
+            return false;
+        }
+
+        if (preg_match('/^APP_VERSION=.*$/m', $content)) {
+            $updated = preg_replace('/^APP_VERSION=.*$/m', "APP_VERSION={$version}", $content);
+        } else {
+            $updated = rtrim($content) . "\nAPP_VERSION={$version}\n";
+        }
+
+        return file_put_contents($envPath, $updated) !== false;
     }
 
     protected function applyCodeFiles(string $extractDir, array $upgradeJson): void
@@ -683,7 +715,7 @@ class UpgradeService
             }
 
             // 恢复 .env 的 APP_VERSION 为回滚目标版本（失败仅记日志，不阻断回滚流程）
-            if (!update_env_app_version($step['from'])) {
+            if (!self::writeEnvAppVersion($step['from'])) {
                 Log::warning('回滚后同步 .env APP_VERSION 失败', ['version' => $step['from']]);
             }
 
@@ -735,7 +767,7 @@ class UpgradeService
             $previousVersion->update(['status' => 1]);
 
             // 恢复 .env 的 APP_VERSION 为回滚目标版本（失败仅记日志，不阻断回滚流程）
-            if (!update_env_app_version($previousVersion->version)) {
+            if (!self::writeEnvAppVersion($previousVersion->version)) {
                 Log::warning('回滚后同步 .env APP_VERSION 失败', ['version' => $previousVersion->version]);
             }
 
