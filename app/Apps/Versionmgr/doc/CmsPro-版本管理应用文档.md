@@ -117,8 +117,9 @@ Versionmgr/
   7. 删除文件（`files/delete`）
   8. 执行升级后脚本（`scripts/after_upgrade.php`）
   9. 更新系统版本记录（`updateOrCreate`，version+build 唯一），清理缓存
-- 任一步骤失败自动触发 `executeRollback()`：从备份恢复代码、标记失败记录、恢复上一版本状态
-- `rollback()`：手动回滚，基于当前版本 `backup_path` 恢复代码与数据库（数据库恢复用 mysql 命令导入）
+  10. 同步 `.env` 的 `APP_VERSION` 为目标版本（`syncEnvAppVersion()`，失败抛异常触发回滚），并 `config:clear` 清除配置缓存——安装时版本号固化在 `.env`，`config('app.version')` 优先读取该值，升级包不携带 `.env`，不同步会导致应用安装的版本依赖检测读到旧版本
+- 任一步骤失败自动触发 `executeRollback()`：从备份恢复代码、标记失败记录、恢复上一版本状态，并同步 `.env` 的 `APP_VERSION` 为回滚目标版本
+- `rollback()`：手动回滚，基于当前版本 `backup_path` 恢复代码与数据库（数据库恢复用 mysql 命令导入），完成后同步 `.env` 的 `APP_VERSION` 为回滚目标版本
 - 任务状态写入 `storage/app_versionmgr/upgrade_task.json`，`getUpgradeStatus()` 供前端轮询（含进度百分比）
 - 升级锁：`Cache::lock('system_upgrade', 3600)`，异常残留通过 `forceClearUpgradeLock()` 兜底清理（`database` 驱动下同时清理 `cache_locks`/`cache` 表记录；`redis` 驱动下通过 `lock()->forceRelease()` 走 lockConnection 释放，避免普通缓存连接与锁连接库不一致导致清不掉）
 

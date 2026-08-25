@@ -71,6 +71,43 @@ if (!function_exists('system_build')) {
     }
 }
 
+if (!function_exists('update_env_app_version')) {
+    /**
+     * 同步 .env 中的 APP_VERSION（系统升级/回滚后调用）
+     *
+     * 背景：install.php 安装时会把版本号写入 .env 的 APP_VERSION，
+     * 而 config('app.version') 优先读取该值；升级包不携带 .env，若不
+     * 同步更新，升级后 config('app.version') 仍返回旧版本，导致应用
+     * 安装时的版本依赖检测（AppInstallerService::checkRequirements）误判失败。
+     *
+     * @param  string      $version 目标版本号（如 5.1.1）
+     * @param  string|null $envPath .env 文件路径，默认项目根 .env（测试时可指定临时文件）
+     * @return bool 写入成功返回 true；文件不存在或读写失败返回 false
+     */
+    function update_env_app_version(string $version, ?string $envPath = null): bool
+    {
+        $envPath ??= base_path('.env');
+
+        if (!is_file($envPath) || !is_readable($envPath)) {
+            return false;
+        }
+
+        $content = file_get_contents($envPath);
+        if ($content === false) {
+            return false;
+        }
+
+        // 精确匹配行首 APP_VERSION=，避免误伤 APP_VERSION_XXX 等其他变量
+        if (preg_match('/^APP_VERSION=.*$/m', $content)) {
+            $updated = preg_replace('/^APP_VERSION=.*$/m', "APP_VERSION={$version}", $content);
+        } else {
+            $updated = rtrim($content) . "\nAPP_VERSION={$version}\n";
+        }
+
+        return file_put_contents($envPath, $updated) !== false;
+    }
+}
+
 if (!function_exists('is_active_menu')) {
     function is_active_menu(string $path): bool
     {

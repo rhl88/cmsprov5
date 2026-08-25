@@ -364,9 +364,16 @@ class UpgradeService
             Log::info('更新系统版本记录');
             $this->updateSystemVersion($step['to'], $upgradeJson, $backupPath);
 
+            // 11. 同步 .env 的 APP_VERSION（安装时固化在 .env，升级包不携带 .env，
+            //     必须同步，否则升级后 config('app.version') 仍返回旧版本）
+            Log::info('同步 .env APP_VERSION', ['version' => $step['to']]);
+            $this->syncEnvAppVersion($step['to']);
+
             Cache::forget('system_current_version');
             Cache::forget('system_current_build');
             Artisan::call('cache:clear');
+            // 清除 config 缓存（若存在），确保后续请求从 .env 读取新版本号
+            Artisan::call('config:clear');
 
             $this->packageService->cleanupExtract($extractDir);
 
@@ -408,6 +415,22 @@ class UpgradeService
             }
 
             return false;
+        }
+    }
+
+    /**
+     * 同步 .env 的 APP_VERSION 为指定版本
+     *
+     * 安装时版本号固化在 .env（install.php 写入），config('app.version') 优先
+     * 读取该值；升级包不携带 .env，须在升级完成时同步，否则应用安装时的版本
+     * 依赖检测（AppInstallerService::checkRequirements）读到旧版本导致误判。
+     *
+     * 失败时抛出异常，由外层触发回滚，避免代码已升级而版本号不一致的中间态。
+     */
+    protected function syncEnvAppVersion(string $version): void
+    {
+        if (!update_env_app_version($version)) {
+            throw new \RuntimeException("同步 .env APP_VERSION={$version} 失败，请检查项目根目录 .env 写权限");
         }
     }
 
@@ -659,9 +682,15 @@ class UpgradeService
                 $previousRecord->update(['status' => 1]);
             }
 
+            // 恢复 .env 的 APP_VERSION 为回滚目标版本（失败仅记日志，不阻断回滚流程）
+            if (!update_env_app_version($step['from'])) {
+                Log::warning('回滚后同步 .env APP_VERSION 失败', ['version' => $step['from']]);
+            }
+
             Cache::forget('system_current_version');
             Cache::forget('system_current_build');
             Artisan::call('cache:clear');
+            Artisan::call('config:clear');
 
             $this->updateUpgradeTask($taskId, ['status' => 'rolled_back']);
         } catch (\Throwable $e) {
@@ -705,9 +734,15 @@ class UpgradeService
             $current->update(['status' => 0, 'upgrade_result' => 0]);
             $previousVersion->update(['status' => 1]);
 
+            // 恢复 .env 的 APP_VERSION 为回滚目标版本（失败仅记日志，不阻断回滚流程）
+            if (!update_env_app_version($previousVersion->version)) {
+                Log::warning('回滚后同步 .env APP_VERSION 失败', ['version' => $previousVersion->version]);
+            }
+
             Cache::forget('system_current_version');
             Cache::forget('system_current_build');
             Artisan::call('cache:clear');
+            Artisan::call('config:clear');
 
             $lock->release();
 

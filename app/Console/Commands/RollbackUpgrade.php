@@ -69,6 +69,7 @@ class RollbackUpgrade extends Command
         }
 
         $this->removeAddedFiles($manifest);
+        $this->syncEnvAppVersion($manifest['from_version']);
         $this->call('optimize:clear');
         $this->call('config:cache');
         $this->call('route:cache');
@@ -157,6 +158,21 @@ class RollbackUpgrade extends Command
         }
 
         $this->info("已从备份恢复 {$restored} 个文件");
+    }
+
+    /**
+     * 同步 .env 的 APP_VERSION 为回滚目标版本
+     *
+     * 与 DeployUpgrade::syncEnvAppVersion 对应：部署时同步过 .env，
+     * 回滚后必须恢复为 from_version，保持版本显示与实际代码一致。
+     */
+    private function syncEnvAppVersion(string $version): void
+    {
+        if (update_env_app_version($version)) {
+            $this->info("已同步 .env APP_VERSION={$version}");
+        } else {
+            $this->warn("同步 .env APP_VERSION 失败，请手动将 .env 中 APP_VERSION 更新为 {$version}");
+        }
     }
 
     private function removeAddedFiles(array $manifest): void

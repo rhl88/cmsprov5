@@ -74,6 +74,7 @@ class DeployUpgrade extends Command
         }
 
         $this->executeAfterScript($packageDir, $manifest);
+        $this->syncEnvAppVersion($manifest['to_version']);
         $this->rebuildCache();
 
         $this->info("升级部署完成：v{$manifest['to_version']}");
@@ -272,6 +273,22 @@ class DeployUpgrade extends Command
         $this->call('config:cache');
         $this->call('route:cache');
         $this->call('view:cache');
+    }
+
+    /**
+     * 同步 .env 的 APP_VERSION 为部署目标版本
+     *
+     * 安装时版本号固化在 .env（install.php 写入），config('app.version') 优先
+     * 读取该值；升级包不携带 .env，须在重建 config 缓存前手动同步，否则升级
+     * 后版本依赖检测（AppInstallerService::checkRequirements）仍读到旧版本。
+     */
+    private function syncEnvAppVersion(string $version): void
+    {
+        if (update_env_app_version($version)) {
+            $this->info("已同步 .env APP_VERSION={$version}");
+        } else {
+            $this->warn("同步 .env APP_VERSION 失败，请手动将 .env 中 APP_VERSION 更新为 {$version}");
+        }
     }
 
     private function executePhpScript(string $scriptPath): void
