@@ -14,7 +14,8 @@ use Illuminate\Http\Request;
  * 使用 withCredentials=true 时，Access-Control-Allow-Origin 不能为 *，
  * 必须设置为请求来源的具体 origin。
  *
- * 当前仅放行签到状态查询 API，便于论坛子域名签到弹窗关闭后刷新状态。
+ * 当前放行签到状态查询 API 及统一登录（SSO）的注册验证码、找回密码公开接口，
+ * 供子域名应用页面跨域调用主域名 API。
  */
 class AllowSubdomainCors
 {
@@ -23,6 +24,10 @@ class AllowSubdomainCors
      */
     protected array $allowedPaths = [
         'api/user/cmspro/signin/status',
+        // 统一登录（SSO）子域名模式：注册邮箱验证码、找回密码接口需跨域请求主域名
+        'api/user/register/email-code',
+        'api/user/password/email-code',
+        'api/user/password/reset-by-code',
     ];
 
     /**
