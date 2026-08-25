@@ -159,6 +159,9 @@
         <button class="layui-btn layui-btn-danger layui-btn-sm" lay-event="batchRemove" data-permission="admin.attachment.batch-delete">
             <i class="layui-icon layui-icon-delete"></i> 批量删除
         </button>
+        <button class="layui-btn layui-btn-sm layui-btn-normal batch-select-btn" lay-event="batchSelect" style="display:none;">
+            <i class="layui-icon layui-icon-ok"></i> 批量选择
+        </button>
     </script>
 
     @verbatim
@@ -410,6 +413,7 @@
             done: function() {
                 if (isPickerMode) {
                     $('.picker-select-btn').show();
+                    $('.batch-select-btn').show();
                 }
                 // 根据权限隐藏行内操作按钮
                 $('td [data-permission]').each(function() {
@@ -437,6 +441,7 @@
             if (obj.event === 'upload') { openUploadDialog(); }
             else if (obj.event === 'moveGroup') { openMoveGroupDialog(); }
             else if (obj.event === 'batchRemove') { batchRemove(); }
+            else if (obj.event === 'batchSelect') { batchSelect(); }
             else if (obj.event === 'refresh') { table.reload('att-table'); }
         });
 
@@ -621,6 +626,19 @@
             parent.layer.close(parentIndex);
         }
 
+        // 批量选择（picker 模式）：将选中附件 URL 以 JSON 数组写入 selectedAttachmentUrls 后关闭弹窗
+        function batchSelect() {
+            var checkData = table.checkStatus('att-table').data;
+            if (checkData.length === 0) { layer.msg('未选中数据', { icon: 3 }); return; }
+            var urls = [];
+            for (var i = 0; i < checkData.length; i++) {
+                if (checkData[i].url) { urls.push(checkData[i].url); }
+            }
+            sessionStorage.setItem('selectedAttachmentUrls', JSON.stringify(urls));
+            var parentIndex = parent.layer.getFrameIndex(window.name);
+            parent.layer.close(parentIndex);
+        }
+
         function previewFile(d) {
             if (d.category === 'image') {
                 layer.open({
@@ -637,6 +655,17 @@
                 window.open(d.url, '_blank');
             }
         }
+
+        // 点击文件列缩略图：图片类型弹出预览层（.att-preview 仅图片渲染，委托绑定兼容表格重载）
+        $(document).on('click', '.att-preview', function() {
+            var $img = $(this);
+            var name = $img.closest('.att-name').find('span').attr('title') || '图片预览';
+            layer.open({
+                type: 1, title: name, area: ['auto', 'auto'],
+                maxWidth: 900, maxHeight: 600,
+                content: '<div style="padding:10px;text-align:center;"><img src="' + $img.attr('src') + '" style="max-width:860px;max-height:560px;"></div>'
+            });
+        });
 
         function downloadFile(d) {
             var xhr = new XMLHttpRequest();
