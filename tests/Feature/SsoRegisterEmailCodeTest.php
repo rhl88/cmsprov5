@@ -115,10 +115,14 @@ class SsoRegisterEmailCodeTest extends TestCase
         $origin = 'http://sso.test.com';
 
         // 预检请求（浏览器跨域 POST application/json 前置触发）
+        // 页面 $.ajaxSetup 全局携带 X-CSRF-TOKEN，预检会要求服务端放行该头
         $this->call('OPTIONS', 'api/user/register/email-code', [], [], [], [
             'HTTP_ORIGIN' => $origin,
             'CONTENT_TYPE' => 'application/json',
-        ])->assertStatus(204)->assertHeader('Access-Control-Allow-Origin', $origin);
+            'HTTP_ACCESS_CONTROL_REQUEST_HEADERS' => 'content-type, x-csrf-token',
+        ])->assertStatus(204)
+            ->assertHeader('Access-Control-Allow-Origin', $origin)
+            ->assertHeader('Access-Control-Allow-Credentials', 'true');
 
         // 找回密码两个接口的预检同样放行
         $this->call('OPTIONS', 'api/user/password/email-code', [], [], [], [

@@ -86,7 +86,8 @@ class AllowSubdomainCors
                 'Access-Control-Allow-Origin' => $allowedOrigin,
                 'Access-Control-Allow-Credentials' => 'true',
                 'Access-Control-Allow-Methods' => 'GET, POST, OPTIONS',
-                'Access-Control-Allow-Headers' => 'Content-Type, X-Requested-With, Authorization',
+                // 页面 $.ajaxSetup 全局携带 X-CSRF-TOKEN 头，跨域预检会要求放行该头
+                'Access-Control-Allow-Headers' => 'Content-Type, X-Requested-With, Authorization, X-CSRF-TOKEN, X-XSRF-TOKEN',
                 'Access-Control-Max-Age' => '86400',
             ]);
         }
