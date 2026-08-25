@@ -65,6 +65,7 @@ Route::post('/admin/logout', [ViewController::class, 'logout'])->name('admin.log
 // 前台用户认证（公开）
 Route::prefix('api/user')->group(function () {
     Route::post('register', [UserAuthController::class, 'register']);
+    Route::post('register/email-code', [UserAuthController::class, 'sendRegisterEmailCode']);
     Route::post('login', [UserAuthController::class, 'login']);
     Route::post('password/email-code', [UserAuthController::class, 'sendResetEmailCode']);
     Route::post('password/reset-by-code', [UserAuthController::class, 'resetPasswordByCode']);

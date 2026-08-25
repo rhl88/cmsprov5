@@ -105,18 +105,41 @@
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
 <script>
-$.ajaxSetup({
-    headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' }
-});
 layui.use(['toast', 'form', 'jquery'], function() {
     var toast = layui.toast;
     var form = layui.form;
     var $ = layui.jquery;
 
-    function sendCode() {
-        if (! form.checkInput(document.querySelector('#sendCodeForm input[name=email]'))) return;
+    $.ajaxSetup({
+        headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' }
+    });
 
+    // 从统一响应结构提取用户可读的错误信息：优先取 data 中的字段校验错误明细，否则回落 message
+    function extractError(res) {
+        if (res && res.data && typeof res.data === 'object') {
+            for (var key in res.data) {
+                if (Array.isArray(res.data[key]) && res.data[key].length) {
+                    return res.data[key][0];
+                }
+                if (typeof res.data[key] === 'string' && res.data[key]) {
+                    return res.data[key];
+                }
+            }
+        }
+        return (res && res.message) ? res.message : '请求失败';
+    }
+
+    function sendCode() {
         var email = $('input[name=email]').val();
+        if (!email) {
+            toast.error({ title: '邮箱不能为空' });
+            return;
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            toast.error({ title: '邮箱格式不正确' });
+            return;
+        }
+
         var btn = $('#sendCodeBtn');
         btn.text('发送中...').addClass('disabled');
 
@@ -135,13 +158,13 @@ layui.use(['toast', 'form', 'jquery'], function() {
                     $('#step2').addClass('active');
                     toast.success({ title: res.message || '验证码已发送' });
                 } else {
-                    toast.error({ title: res.message || '发送失败' });
+                    toast.error({ title: extractError(res) });
                     btn.removeClass('disabled');
                 }
             },
             error: function(xhr) {
                 btn.text('发送验证码').removeClass('disabled');
-                toast.error({ title: xhr.responseJSON?.message || '请求失败' });
+                toast.error({ title: extractError(xhr.responseJSON) });
             }
         });
     }
@@ -164,13 +187,13 @@ layui.use(['toast', 'form', 'jquery'], function() {
                     toast.success({ title: res.message || '验证码已重发' });
                     startCountdown(btn);
                 } else {
-                    toast.error({ title: res.message || '发送失败' });
+                    toast.error({ title: extractError(res) });
                     btn.text('重新发送').removeClass('disabled');
                 }
             },
             error: function(xhr) {
                 btn.text('重新发送').removeClass('disabled');
-                toast.error({ title: xhr.responseJSON?.message || '请求失败' });
+                toast.error({ title: extractError(xhr.responseJSON) });
             }
         });
     }
@@ -220,17 +243,19 @@ layui.use(['toast', 'form', 'jquery'], function() {
             data: JSON.stringify(formData),
             success: function(res) {
                 if (res.code === 0) {
-                    toast.success({ title: res.message || '密码重置成功' }, function() {
+                    toast.success({ title: res.message || '密码重置成功' });
+                    // toast 组件不支持回调，延时后跳转登录页
+                    setTimeout(function() {
                         window.location.href = '{{ url('/user/login') }}';
-                    });
+                    }, 1500);
                 } else {
-                    toast.error({ title: res.message || '重置失败' });
+                    toast.error({ title: extractError(res) });
                     btn.text('重置密码').removeClass('disabled');
                 }
             },
             error: function(xhr) {
                 btn.text('重置密码').removeClass('disabled');
-                toast.error({ title: xhr.responseJSON?.message || '请求失败' });
+                toast.error({ title: extractError(xhr.responseJSON) });
             }
         });
     }

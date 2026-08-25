@@ -58,7 +58,8 @@ class EmailConfigTest extends TestCase
         $this->assertSame(587, config('mail.mailers.smtp.port'));
         $this->assertSame('user@example.com', config('mail.mailers.smtp.username'));
         $this->assertSame('secret', config('mail.mailers.smtp.password'));
-        $this->assertSame('tls', config('mail.mailers.smtp.scheme'));
+        // tls 映射为 Symfony Mailer 的 smtp scheme（STARTTLS）
+        $this->assertSame('smtp', config('mail.mailers.smtp.scheme'));
         $this->assertSame('no-reply@example.com', config('mail.from.address'));
         $this->assertSame('CmsPro', config('mail.from.name'));
     }

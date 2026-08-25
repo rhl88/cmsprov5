@@ -147,7 +147,10 @@ class AppServiceProvider extends ServiceProvider
             config(['mail.mailers.smtp.password' => $items['mail_password']]);
         }
         if (isset($items['mail_scheme']) && $items['mail_scheme'] !== '' && $items['mail_scheme'] !== 'null') {
-            config(['mail.mailers.smtp.scheme' => $items['mail_scheme']]);
+            // 界面语义（ssl/tls）映射为 Symfony Mailer 支持的 scheme：ssl→smtps（隐式 TLS），tls→smtp（STARTTLS）
+            $schemeMap = ['ssl' => 'smtps', 'tls' => 'smtp'];
+            $scheme = $schemeMap[$items['mail_scheme']] ?? $items['mail_scheme'];
+            config(['mail.mailers.smtp.scheme' => $scheme]);
         }
         if (! empty($items['mail_from_address'])) {
             config(['mail.from.address' => $items['mail_from_address']]);

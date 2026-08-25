@@ -202,6 +202,18 @@ function app_id_to_route_prefix(string $appId): string
     return str_replace('.', '/', $appId);
 }
 
+if (!function_exists('mail_configured')) {
+    /**
+     * 判断后台是否已配置邮箱（SMTP 参数已填写）
+     *
+     * 以 SMTP 用户名已填写为标准：未配置时注册页不要求邮箱验证码
+     */
+    function mail_configured(): bool
+    {
+        return ! empty(config('mail.mailers.smtp.username'));
+    }
+}
+
 if (!function_exists('resolve_app_id_from_path')) {
     /**
      * 从请求路径反推应用 ID（兼容新旧格式）

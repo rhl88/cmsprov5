@@ -25,7 +25,7 @@ class ViewController extends Controller
             return redirect('/user/');
         }
 
-        return view('user.register');
+        return view('user.register', ['mailConfigured' => mail_configured()]);
     }
 
     public function forgotPassword()

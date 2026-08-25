@@ -19,17 +19,33 @@ class UserAuthController extends Controller
 {
     public function register(Request $request)
     {
+        $requireEmailCode = mail_configured();
+
         $validated = $request->validate([
             'username' => 'required|string|max:50|alpha_dash',
             'email' => 'nullable|string|max:100|email',
             'phone' => 'nullable|string|max:20',
             'password' => 'required|string|min:6|max:20|confirmed',
+            'email_code' => ($requireEmailCode ? 'required|string|size:6' : 'nullable|string|size:6'),
+        ], [
+            'email_code.required' => '邮箱验证码不能为空',
+            'email_code.size' => '邮箱验证码必须是6位',
         ]);
 
         if (empty($validated['email']) && empty($validated['phone'])) {
             throw ValidationException::withMessages([
                 'email' => ['邮箱和手机号至少填写一个'],
             ]);
+        }
+
+        // 校验注册邮箱验证码：不正确或未输入不予注册（后台未配置邮箱时跳过）
+        if ($requireEmailCode) {
+            $cachedCode = Cache::get('user_register_code:'.$validated['email']);
+            if (! $cachedCode || ! hash_equals((string) $cachedCode, (string) $validated['email_code'])) {
+                throw ValidationException::withMessages([
+                    'email_code' => ['邮箱验证码不正确或已过期'],
+                ]);
+            }
         }
 
         $usernameExists = User::where('username', $validated['username'])->exists();
@@ -73,6 +89,8 @@ class UserAuthController extends Controller
         ]);
 
         $hookManager->doAction('user.after_register', $user);
+
+        Cache::forget('user_register_code:'.$validated['email']);
 
         Auth::guard('web')->login($user);
 
@@ -271,17 +289,76 @@ class UserAuthController extends Controller
         );
 
         try {
-            Mail::raw($validated['email'], function ($message) use ($code, $user) {
-                $message->subject('【用户中心】密码重置验证码')
-                    ->view('emails.password-reset-code', [
-                        'code' => $code,
-                        'nickname' => $user->nickname ?? $user->username,
-                        'minutes' => 10,
-                    ]);
+            Mail::send('emails.password-reset-code', [
+                'code' => $code,
+                'nickname' => $user->nickname ?? $user->username,
+                'minutes' => 10,
+            ], function ($message) use ($validated) {
+                $message->to($validated['email'])->subject('【用户中心】密码重置验证码');
             });
         } catch (\Throwable $e) {
+            \Log::error('密码重置验证码邮件发送失败', [
+                'email' => $validated['email'],
+                'error' => $e->getMessage(),
+            ]);
             throw ValidationException::withMessages([
-                'email' => ['邮件发送失败，请检查邮件配置或稍后重试'],
+                'email' => ['邮件发送失败：'.$e->getMessage()],
+            ]);
+        }
+
+        return response()->json(ApiResponse::success(null, '验证码已发送'));
+    }
+
+    /**
+     * 发送注册验证码邮件
+     */
+    public function sendRegisterEmailCode(Request $request)
+    {
+        if (! mail_configured()) {
+            throw ValidationException::withMessages([
+                'email' => ['邮件功能未配置，请先在后台系统设置中完成邮箱配置'],
+            ]);
+        }
+
+        $validated = $request->validate([
+            'email' => 'required|email|max:100',
+        ]);
+
+        if (User::where('email', $validated['email'])->exists()) {
+            throw ValidationException::withMessages([
+                'email' => ['该邮箱已被注册'],
+            ]);
+        }
+
+        $throttleKey = 'register_email:'.strtolower($validated['email']);
+
+        if (RateLimiter::tooManyAttempts($throttleKey, 3)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+            throw ValidationException::withMessages([
+                'email' => ["发送过于频繁，请 {$seconds} 秒后再试"],
+            ]);
+        }
+
+        RateLimiter::hit($throttleKey, 60);
+
+        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+
+        Cache::put('user_register_code:'.$validated['email'], $code, now()->addMinutes(10));
+
+        try {
+            Mail::send('emails.register-code', [
+                'code' => $code,
+                'minutes' => 10,
+            ], function ($message) use ($validated) {
+                $message->to($validated['email'])->subject('【用户中心】注册验证码');
+            });
+        } catch (\Throwable $e) {
+            \Log::error('注册验证码邮件发送失败', [
+                'email' => $validated['email'],
+                'error' => $e->getMessage(),
+            ]);
+            throw ValidationException::withMessages([
+                'email' => ['邮件发送失败：'.$e->getMessage()],
             ]);
         }
 

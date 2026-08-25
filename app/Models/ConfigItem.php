@@ -14,6 +14,20 @@ class ConfigItem extends BaseModel
 
     public const UPDATED_AT = 'update_time';
 
+    /**
+     * 解码选项：options 为 JSON 字符串（DB::table 直查场景）
+     */
+    public function getOptionsAttribute($value)
+    {
+        if (is_string($value)) {
+            $decoded = json_decode($value, true);
+
+            return $decoded === null && strtolower($value) !== 'null' ? $value : $decoded;
+        }
+
+        return $value;
+    }
+
     protected $fillable = [
         'group_id',
         'name',
