@@ -28,6 +28,8 @@ class AllowSubdomainCors
         'api/user/register/email-code',
         'api/user/password/email-code',
         'api/user/password/reset-by-code',
+        // 应用图标公开 GET 接口：无副作用，作为子域名应用跨域调用主域名 API 的标准探测端点
+        'api/app/*',
     ];
 
     /**
