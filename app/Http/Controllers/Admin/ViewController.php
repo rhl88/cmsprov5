@@ -30,6 +30,17 @@ class ViewController extends Controller
         if (Auth::guard('admin')->attempt($credentials)) {
             $request->session()->regenerate();
 
+            // 记录登录信息（与 AuthService::login 的 API 登录保持一致）
+            $user = Auth::guard('admin')->user();
+            if ($user) {
+                $user->update([
+                    'last_login_at' => now(),
+                    'last_login_ip' => $request->ip(),
+                    'login_count' => $user->login_count + 1,
+                ]);
+                $this->hookManager()->doAction('admin.after_login', $user);
+            }
+
             $redirect = $request->input('redirect');
             if ($redirect && str_starts_with($redirect, '/')) {
                 return redirect($redirect);
@@ -50,6 +61,14 @@ class ViewController extends Controller
         $request->session()->regenerateToken();
 
         return redirect('/admin/login');
+    }
+
+    /**
+     * 获取 HookManager 实例（通过容器获取，与 Service 层保持一致）
+     */
+    protected function hookManager(): \App\Services\HookManager
+    {
+        return app(\App\Services\HookManager::class);
     }
 
     public function index()
