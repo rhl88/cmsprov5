@@ -17,6 +17,12 @@ abstract class ForumTestCase extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        // 加载论坛助手函数（forum_config/forum_url/forum_display_user 等）。
+        // 生产环境由 ServiceProvider::register 中 require_once 加载，
+        // Unit 测试不注册应用 ServiceProvider，此处手动加载以保证 Service 层可用。
+        require_once base_path('app/Apps/CmsproForum/helpers.php');
+
         $this->createAllTables();
     }
 
@@ -54,6 +60,8 @@ abstract class ForumTestCase extends TestCase
             'app_cmspro_forum_topics',
             'app_cmspro_forum_categories',
             'app_cmspro_forum_stats',
+            'app_cmspro_forum_user_settings',
+            'app_cmspro_forum_blacklists',
             'config_items',
             'config_groups',
             'users',
@@ -475,6 +483,7 @@ abstract class ForumTestCase extends TestCase
             Schema::create('app_cmspro_forum_topics', function ($table) {
                 $table->unsignedBigInteger('id', true);
                 $table->unsignedBigInteger('category_id');
+                $table->unsignedBigInteger('classification_id')->nullable();
                 $table->unsignedBigInteger('user_id');
                 $table->string('title', 200);
                 $table->longText('content');
@@ -488,6 +497,10 @@ abstract class ForumTestCase extends TestCase
                 $table->unsignedTinyInteger('is_hidden')->default(0);
                 $table->integer('reward_points')->default(0);
                 $table->unsignedTinyInteger('status')->default(1);
+                $table->string('ip_address', 45)->default('');
+                $table->string('ip_province', 50)->default('');
+                $table->string('ip_city', 50)->default('');
+                $table->string('ip_isp', 50)->default('');
                 $table->timestamp('last_reply_time')->nullable();
                 $table->unsignedBigInteger('last_reply_user_id')->nullable();
                 $table->timestamp('create_time')->nullable();
@@ -506,6 +519,10 @@ abstract class ForumTestCase extends TestCase
                 $table->integer('like_count')->default(0);
                 $table->unsignedTinyInteger('is_best')->default(0);
                 $table->unsignedTinyInteger('status')->default(1);
+                $table->string('ip_address', 45)->default('');
+                $table->string('ip_province', 50)->default('');
+                $table->string('ip_city', 50)->default('');
+                $table->string('ip_isp', 50)->default('');
                 $table->timestamp('create_time')->nullable();
                 $table->timestamp('update_time')->nullable();
             });
@@ -632,6 +649,34 @@ abstract class ForumTestCase extends TestCase
                 $table->timestamp('expired_at')->nullable();
                 $table->timestamp('create_time')->nullable();
                 $table->timestamp('update_time')->nullable();
+            });
+        }
+
+        // 用户设置表（p3f 新增：通知/隐私/偏好 JSON 设置 + 账号停用时间，与迁移 timestamps 列一致）
+        if (!Schema::hasTable('app_cmspro_forum_user_settings')) {
+            Schema::create('app_cmspro_forum_user_settings', function ($table) {
+                $table->unsignedBigInteger('id', true);
+                $table->unsignedBigInteger('user_id');
+                $table->json('notify_settings')->nullable();
+                $table->json('privacy_settings')->nullable();
+                $table->json('preference_settings')->nullable();
+                $table->timestamp('deactivated_at')->nullable();
+                $table->timestamp('created_at')->nullable();
+                $table->timestamp('updated_at')->nullable();
+                $table->unique('user_id');
+            });
+        }
+
+        // 黑名单表（p3f 新增：用户屏蔽关系）
+        if (!Schema::hasTable('app_cmspro_forum_blacklists')) {
+            Schema::create('app_cmspro_forum_blacklists', function ($table) {
+                $table->unsignedBigInteger('id', true);
+                $table->unsignedBigInteger('user_id');
+                $table->unsignedBigInteger('blocked_user_id');
+                $table->string('reason', 200)->default('');
+                $table->timestamp('created_at')->nullable();
+                $table->timestamp('updated_at')->nullable();
+                $table->unique(['user_id', 'blocked_user_id']);
             });
         }
     }

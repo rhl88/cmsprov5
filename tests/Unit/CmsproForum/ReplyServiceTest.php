@@ -192,10 +192,29 @@ class ReplyServiceTest extends ForumTestCase
             'user_id' => $this->user->id,
         ]);
 
-        $result = $this->service->deleteReply($reply->id);
+        $result = $this->service->deleteReply($reply->id, $this->user->id);
 
         $this->assertEquals(0, $result['code']);
         $this->assertDatabaseMissing('app_cmspro_forum_replies', ['id' => $reply->id]);
+    }
+
+    // R-SVC-10b: 非作者且非管理员删除回复被拒
+    public function test_delete_reply_by_other_user_fails(): void
+    {
+        $reply = $this->createReply([
+            'topic_id' => $this->topic->id,
+            'user_id' => $this->user->id,
+        ]);
+        $other = \App\Models\User::create([
+            'username' => 'reply_other_user',
+            'password' => bcrypt('123456'),
+            'status' => 1,
+        ]);
+
+        $result = $this->service->deleteReply($reply->id, $other->id);
+
+        $this->assertEquals(40301, $result['code']);
+        $this->assertDatabaseHas('app_cmspro_forum_replies', ['id' => $reply->id]);
     }
 
     // R-SVC-11: 删除回复时更新帖子回复计数
@@ -208,7 +227,7 @@ class ReplyServiceTest extends ForumTestCase
         ]);
         $this->topic->update(['reply_count' => 1]);
 
-        $this->service->deleteReply($reply->id);
+        $this->service->deleteReply($reply->id, $this->user->id);
 
         $this->assertEquals(0, $this->topic->fresh()->reply_count);
     }
@@ -226,7 +245,7 @@ class ReplyServiceTest extends ForumTestCase
             'parent_id' => $parentReply->id,
         ]);
 
-        $this->service->deleteReply($parentReply->id);
+        $this->service->deleteReply($parentReply->id, $this->user->id);
 
         $this->assertDatabaseMissing('app_cmspro_forum_replies', ['id' => $parentReply->id]);
         $this->assertDatabaseMissing('app_cmspro_forum_replies', ['id' => $childReply->id]);

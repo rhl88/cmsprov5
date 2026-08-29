@@ -125,7 +125,7 @@ class TopicServiceTest extends ForumTestCase
             'category_id' => $this->category->id,
             'title' => '带标签的帖子',
             'content' => '测试标签关联',
-            'tag_ids' => [$tag1->id, $tag2->id],
+            'tag_names' => $tag1->name . ',' . $tag2->name,
         ]);
 
         $this->assertEquals(0, $result['code']);
@@ -197,7 +197,7 @@ class TopicServiceTest extends ForumTestCase
 
         // 更新为 tag2, tag3（移除 tag1，新增 tag3）
         $result = $this->service->updateTopic($topic->id, $this->user->id, [
-            'tag_ids' => [$tag2->id, $tag3->id],
+            'tag_names' => $tag2->name . ',' . $tag3->name,
         ]);
 
         $this->assertEquals(0, $result['code']);

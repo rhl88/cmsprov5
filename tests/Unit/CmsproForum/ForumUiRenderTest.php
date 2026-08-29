@@ -3,19 +3,22 @@
 namespace Tests\Unit\CmsproForum;
 
 /**
- * 论坛前端 UI 美化资源完整性测试
+ * 论坛前端 UI 样式资源完整性测试
  *
- * 验证 UI 美化改造产出的静态资源文件：
- * - UI-R-01: 增强样式文件存在且引用关键组件类
- * - UI-R-02: 布局视图引用增强样式
- * - UI-R-03: TOC 浮动宽度调整为 300px
- * - UI-R-04: 增强样式无空规则、括号配对
+ * 说明：早期"增强样式" forum-enhance.css 已在 UI 1:1 还原中合并进
+ * forum.css（shell 布局）与 forum-legacy.css（home 布局）后删除，
+ * 本测试改为守护当前双样式体系：
+ * - UI-R-01: forum.css 存在且覆盖设计令牌与关键组件
+ * - UI-R-02: forum-legacy.css 存在且覆盖 legacy 组件
+ * - UI-R-03: 布局视图按需引用对应样式并带版本号
+ * - UI-R-04: 样式无括号失配
+ * - UI-R-05: TOC 组件样式与初始化逻辑存在
  */
 class ForumUiRenderTest extends ForumTestCase
 {
-    private string $enhanceCssPath;
+    private string $shellCssPath;
 
-    private string $layoutPath;
+    private string $legacyCssPath;
 
     private string $jsPath;
 
@@ -24,68 +27,79 @@ class ForumUiRenderTest extends ForumTestCase
         parent::setUp();
 
         $appPath = base_path('app/Apps/CmsproForum');
-        $this->enhanceCssPath = $appPath . '/Assets/css/forum-enhance.css';
-        $this->layoutPath = $appPath . '/Views/layouts/home.blade.php';
+        $this->shellCssPath = $appPath . '/Assets/css/forum.css';
+        $this->legacyCssPath = $appPath . '/Assets/css/forum-legacy.css';
         $this->jsPath = $appPath . '/Assets/js/forum.js';
     }
 
-    // UI-R-01: 增强样式文件存在且覆盖关键组件
-    public function test_enhance_css_exists_and_covers_key_components(): void
+    // UI-R-01: forum.css（shell 布局）存在且覆盖设计令牌与关键组件
+    public function test_shell_css_exists_and_covers_key_components(): void
     {
-        $this->assertFileExists($this->enhanceCssPath);
+        $this->assertFileExists($this->shellCssPath);
 
-        $css = file_get_contents($this->enhanceCssPath);
+        $css = file_get_contents($this->shellCssPath);
 
         // 设计令牌
-        $this->assertStringContainsString('--forum-primary', $css);
-        $this->assertStringContainsString('--forum-ease', $css);
-        $this->assertStringContainsString('--forum-border', $css);
+        $this->assertStringContainsString('--brand-500', $css);
+        $this->assertStringContainsString('--neutral-0', $css);
+        $this->assertStringContainsString('--radius-md', $css);
+        $this->assertStringContainsString('--shadow-overlay', $css);
 
         // 关键组件覆盖
-        $this->assertStringContainsString('.forum-header', $css);
-        $this->assertStringContainsString('.forum-topic-item', $css);
-        $this->assertStringContainsString('.forum-action-btn', $css);
-        $this->assertStringContainsString('.forum-form-input', $css);
         $this->assertStringContainsString('.forum-modal', $css);
         $this->assertStringContainsString('.forum-markdown-body', $css);
-        $this->assertStringContainsString('.forum-profile-menu-list', $css);
-        $this->assertStringContainsString('.EasyMDEContainer', $css);
+        $this->assertStringContainsString('.forum-empty', $css);
+        $this->assertStringContainsString('.forum-btn-primary', $css);
 
         // 响应式与无障碍
         $this->assertStringContainsString('prefers-reduced-motion', $css);
         $this->assertStringContainsString(':focus-visible', $css);
     }
 
-    // UI-R-02: 布局视图引用增强样式（含版本号）
-    public function test_layout_references_enhance_css(): void
+    // UI-R-02: forum-legacy.css（home 布局）存在且覆盖 legacy 组件
+    public function test_legacy_css_exists_and_covers_key_components(): void
     {
-        $this->assertFileExists($this->layoutPath);
+        $this->assertFileExists($this->legacyCssPath);
 
-        $layout = file_get_contents($this->layoutPath);
+        $css = file_get_contents($this->legacyCssPath);
 
-        $this->assertStringContainsString('forum-enhance.css', $layout);
-        $this->assertStringContainsString('?v=', $layout);
+        $this->assertStringContainsString('.forum-topic-item', $css);
+        $this->assertStringContainsString('.forum-form-input', $css);
+        $this->assertStringContainsString('.forum-action-btn', $css);
     }
 
-    // UI-R-03: TOC 浮动宽度调整为 300px
-    public function test_toc_floating_width_is_300px(): void
+    // UI-R-03: 布局视图按需引用对应样式并带版本号
+    public function test_layouts_reference_their_stylesheets_with_version(): void
     {
+        $shell = file_get_contents(base_path('app/Apps/CmsproForum/Views/layouts/shell.blade.php'));
+        $this->assertStringContainsString('css/forum.css', $shell);
+        $this->assertStringContainsString("forum_asset_version('css/forum.css')", $shell);
+
+        $home = file_get_contents(base_path('app/Apps/CmsproForum/Views/layouts/home.blade.php'));
+        $this->assertStringContainsString('css/forum-legacy.css', $home);
+        $this->assertStringContainsString("forum_asset_version('css/forum-legacy.css')", $home);
+    }
+
+    // UI-R-05: TOC 组件样式与初始化逻辑存在
+    public function test_toc_styles_and_init_exist(): void
+    {
+        $this->assertFileExists($this->legacyCssPath);
+        $css = file_get_contents($this->legacyCssPath);
+        $this->assertStringContainsString('.forum-toc-list', $css);
+
         $this->assertFileExists($this->jsPath);
-
         $js = file_get_contents($this->jsPath);
-
-        $this->assertStringContainsString("'300px'", $js);
-        $this->assertStringNotContainsString("'268px'", $js);
+        $this->assertStringContainsString('initToc', $js);
     }
 
-    // UI-R-04: 增强样式无空规则、括号配对
-    public function test_enhance_css_braces_balanced(): void
+    // UI-R-04: 双样式文件花括号均配对
+    public function test_stylesheets_braces_balanced(): void
     {
-        $css = file_get_contents($this->enhanceCssPath);
-
-        $openCount = substr_count($css, '{');
-        $closeCount = substr_count($css, '}');
-
-        $this->assertEquals($closeCount, $openCount, 'CSS 花括号必须配对');
+        foreach ([$this->shellCssPath, $this->legacyCssPath] as $path) {
+            $css = file_get_contents($path);
+            $openCount = substr_count($css, '{');
+            $closeCount = substr_count($css, '}');
+            $this->assertEquals($closeCount, $openCount, basename($path) . ' 花括号必须配对');
+        }
     }
 }

@@ -96,16 +96,22 @@
     <div class="layui-card">
         <div class="layui-card-body">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:-20px;">
-                <div class="app-stats" id="appStats">
-                    <div class="app-stats-item"><span id="totalCount">0</span>个应用</div>
-                    <div class="app-stats-item"><span id="installedCount">0</span>已安装</div>
-                    <div class="app-stats-item"><span id="uninstalledCount">0</span>未安装</div>
-                    <div class="app-stats-item"><span id="enabledCount">0</span>已启用</div>
-                    <div class="app-stats-item"><span id="disabledCount">0</span>已禁用</div>
+                <div style="display:flex;align-items:center;gap:14px;flex:0 0 auto;">
+                    <div class="app-stats" id="appStats">
+                        <div class="app-stats-item"><span id="totalCount">0</span>个应用</div>
+                        <div class="app-stats-item"><span id="installedCount">0</span>已安装</div>
+                        <div class="app-stats-item"><span id="uninstalledCount">0</span>未安装</div>
+                        <div class="app-stats-item"><span id="enabledCount">0</span>已启用</div>
+                        <div class="app-stats-item"><span id="disabledCount">0</span>已禁用</div>
+                    </div>
+                    <div style="position:relative;width:180px;flex-shrink:0;">
+                        <i class="fa fa-search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:#b0b0b0;font-size:13px;pointer-events:none;"></i>
+                        <input type="text" id="appSearch" placeholder="搜索应用" autocomplete="off" style="width:100%;height:34px;padding:0 10px 0 30px;border:1px solid #e6e6e6;border-radius:4px;font-size:13px;color:#333;outline:none;">
+                    </div>
                 </div>
-                <div>
-                    <button class="layui-btn layui-btn-sm" id="btnUpload"><i class="fa fa-upload"></i> 上传安装</button>
-                    <button class="layui-btn layui-btn-sm layui-btn-normal" id="btnCheckUpdates"><i class="fa fa-refresh"></i> 检查更新</button>
+                <div style="display:flex;align-items:center;gap:10px;flex:0 0 auto;">
+                    <button class="layui-btn layui-btn-sm" id="btnUpload" style="flex-shrink:0;"><i class="fa fa-upload"></i> 上传安装</button>
+                    <button class="layui-btn layui-btn-sm layui-btn-normal" id="btnCheckUpdates" style="flex-shrink:0;"><i class="fa fa-refresh"></i> 检查更新</button>
                 </div>
             </div>
             <div class="app-tabs" id="appTabs">
@@ -171,6 +177,39 @@ layui.use(['jquery', 'layer', 'form'], function(){
         if (!icon) return '<i class="fa fa-puzzle-piece"></i>';
         if (/^(fa |layui-icon)/.test(icon)) return '<i class="' + icon + '"></i>';
         return '<img src="'+resolveIconUrl(icon)+'" onerror="this.style.display=\'none\';this.nextElementSibling||(this.parentNode.innerHTML+=\'<i class=\\\'fa fa-puzzle-piece\\\'></i>\');">';
+    }
+
+    // 应用安装成功后，询问是否现在启用当前应用（点击"是"则启用，否则不做任何操作）
+    function promptEnableApp(appId, appName) {
+        layer.confirm('「' + appName + '」安装成功，是否现在启用当前应用？', {
+            icon: 0,
+            title: '启用应用',
+            btn: ['是', '取消']
+        }, function(idx) {
+            layer.close(idx);
+            var loadIdx = layer.load(2);
+            $.post('/api/admin/apps/' + appId + '/enable', function(res) {
+                layer.close(loadIdx);
+                if (res.code === 0) {
+                    layer.msg('应用已启用', {icon: 1});
+                } else {
+                    layer.msg(res.message || '启用失败', {icon: 2});
+                }
+                loadApps();
+                if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+            });
+        });
+    }
+
+    // 上传安装（非手动升级）成功后，定位本次新安装的应用（已安装未启用 status===0）并询问是否启用
+    function promptEnableFirstInstalledApp() {
+        $.get('/api/admin/apps', function(res) {
+            if (res.code !== 0) return;
+            var fresh = (res.data || []).filter(function(a) { return a.status === 0; });
+            if (fresh.length === 1) {
+                promptEnableApp(fresh[0].app_id, fresh[0].name);
+            }
+        });
     }
 
     // 错误信息弹窗：替代 layer.msg，长错误信息（如路由冲突明细）不会一闪而过
@@ -303,10 +342,13 @@ layui.use(['jquery', 'layer', 'form'], function(){
                         success: function(res) {
                             layer.close(loadIdx);
                             if (res.code === 0) {
-                                layer.msg(onSuccess ? onSuccess(res) : '操作成功', {icon:1, time:1500}, function() {
+                                var msg = onSuccess ? onSuccess(res) : '操作成功';
+                                layer.msg(msg, {icon:1, time:1500}, function() {
                                     layer.closeAll();
                                     loadApps();
                                     if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                                    // 非手动升级（未指定 app_id）的上传安装成功后，询问是否启用新装应用
+                                    if (!extraData || !extraData.app_id) promptEnableFirstInstalledApp();
                                 });
                             } else {
                                 showErrorDialog(res.message || '操作失败');
@@ -319,10 +361,12 @@ layui.use(['jquery', 'layer', 'form'], function(){
                             try {
                                 var res = JSON.parse(xhr.responseText);
                                 if (res && res.code === 0) {
-                                    layer.msg(onSuccess ? onSuccess(res) : '操作成功', {icon:1, time:1500}, function() {
+                                    var msg = onSuccess ? onSuccess(res) : '操作成功';
+                                    layer.msg(msg, {icon:1, time:1500}, function() {
                                         layer.closeAll();
                                         loadApps();
                                         if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                                        if (!extraData || !extraData.app_id) promptEnableFirstInstalledApp();
                                     });
                                     return;
                                 }
@@ -341,6 +385,18 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
     var currentTab = 'installed';
     var allAvailableApps = null;
+    var installedAppsCache = [];
+    var appSearchKeyword = '';
+
+    // 按关键词过滤应用（匹配名称/ID/描述/作者）
+    function applySearch(apps) {
+        var kw = (appSearchKeyword || '').trim().toLowerCase();
+        if (!kw) return apps;
+        return apps.filter(function(app) {
+            var hay = [(app.name||''), (app.app_id||''), (app.description||''), (app.author||'')].join('|').toLowerCase();
+            return hay.indexOf(kw) !== -1;
+        });
+    }
 
     function loadApps() {
         var installedDefer = $.get('/api/admin/apps');
@@ -367,6 +423,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
             $('#disabledCount').text(disabled);
 
             allAvailableApps = availableData;
+            installedAppsCache = apps;
 
             // 保存当前版本映射，供升级对话框显示
             window.currentAppVersions = {};
@@ -407,12 +464,25 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
     function renderInstalledApps(apps) {
         var enabled = 0, disabled = 0;
+        apps.forEach(function(app) {
+            if (app.status === 1) enabled++;
+            else if (app.status === 0 || app.status === 2) disabled++;
+        });
+
+        apps = applySearch(apps);
 
         if (apps.length === 0) {
             $('#appList').html('');
             $('#appEmpty').show();
-            $('#emptyText').text('暂无已安装的应用');
-            $('#emptyHint').text('点击"上传安装"或前往"应用市场"安装应用');
+            if (appSearchKeyword) {
+                $('#emptyText').text('未找到匹配「' + appSearchKeyword + '」的应用');
+                $('#emptyHint').text('请更换关键词重试');
+            } else {
+                $('#emptyText').text('暂无已安装的应用');
+                $('#emptyHint').text('点击"上传安装"或前往"应用市场"安装应用');
+            }
+            $('#enabledCount').text(enabled);
+            $('#disabledCount').text(disabled);
             return;
         }
         $('#appEmpty').hide();
@@ -420,9 +490,9 @@ layui.use(['jquery', 'layer', 'form'], function(){
         var html = '';
         apps.forEach(function(app, idx) {
                 var statusBadge = '';
-                if (app.status === 1) { statusBadge = '<span class="app-card-badge enabled">已启用</span>'; enabled++; }
-                else if (app.status === 0) { statusBadge = '<span class="app-card-badge installed">已安装</span>'; disabled++; }
-                else if (app.status === 2) { statusBadge = '<span class="app-card-badge disabled">已禁用</span>'; disabled++; }
+                if (app.status === 1) { statusBadge = '<span class="app-card-badge enabled">已启用</span>'; }
+                else if (app.status === 0) { statusBadge = '<span class="app-card-badge installed">已安装</span>'; }
+                else if (app.status === 2) { statusBadge = '<span class="app-card-badge disabled">已禁用</span>'; }
 
                 var systemTag = app.is_system ? '<span class="app-card-system">系统</span>' : '';
                 var updateBadge = app.has_update ? '<span class="app-card-update" style="background:#fff3e0;color:#ff9800;">有更新</span>' : '';
@@ -476,11 +546,18 @@ layui.use(['jquery', 'layer', 'form'], function(){
     }
 
     function renderUninstalledApps(apps) {
+        apps = applySearch(apps);
+
         if (apps.length === 0) {
             $('#appList').html('');
             $('#appEmpty').show();
-            $('#emptyText').text('暂无未安装的应用');
-            $('#emptyHint').text('所有可用应用均已安装');
+            if (appSearchKeyword) {
+                $('#emptyText').text('未找到匹配「' + appSearchKeyword + '」的应用');
+                $('#emptyHint').text('请更换关键词重试');
+            } else {
+                $('#emptyText').text('暂无未安装的应用');
+                $('#emptyHint').text('所有可用应用均已安装');
+            }
             return;
         }
         $('#appEmpty').hide();
@@ -524,10 +601,9 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 success: function(res) {
                     layer.close(loadIdx);
                     if (res.code === 0) {
-                        layer.msg('安装成功', {icon:1, time:1500}, function() {
-                            loadApps();
-                            if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                        });
+                        loadApps();
+                        if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                        promptEnableApp(appId, appName);
                     } else {
                         showErrorDialog(res.message || '安装失败');
                     }
@@ -539,10 +615,9 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     try {
                         var res = JSON.parse(xhr.responseText);
                         if (res && res.code === 0) {
-                            layer.msg('安装成功', {icon:1, time:1500}, function() {
-                                loadApps();
-                                if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                            });
+                            loadApps();
+                            if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                            promptEnableApp(appId, appName);
                             return;
                         }
                         if (res && res.message) {
@@ -630,6 +705,15 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
     loadApps();
 
+    $('#appSearch').on('input', function() {
+        appSearchKeyword = this.value;
+        if (currentTab === 'installed') {
+            renderInstalledApps(installedAppsCache);
+        } else {
+            renderUninstalledApps(allAvailableApps.uninstalled_apps || []);
+        }
+    });
+
     $('#btnUpload').on('click', function() {
         openUploadDialog('上传安装应用', '/api/admin/apps/upload', function(res) { return res.message || '操作成功'; });
     });
@@ -708,6 +792,31 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     };
 
+    // 卸载被拦截：应用仍为启用状态时，弹出对话框引导用户先禁用；点"禁用应用"则直接禁用，否则不做操作
+    function handleUninstallBlocked(appId, appName, message) {
+        var pattern = /请先禁用应用/;
+        if (!message || !pattern.test(String(message))) return false;
+        layer.confirm('「' + appName + '」当前仍处于启用状态，请先禁用应用再进行卸载操作。', {
+            icon: 0,
+            title: '操作提示',
+            btn: ['禁用应用', '取消']
+        }, function(idx) {
+            layer.close(idx);
+            var loadIdx = layer.load(2);
+            $.post('/api/admin/apps/'+appId+'/disable', function(res) {
+                layer.close(loadIdx);
+                if (res.code === 0) {
+                    layer.msg('已禁用应用，可再次点击「卸载」继续操作', {icon:1});
+                } else {
+                    layer.msg(res.message || '禁用失败', {icon:2});
+                }
+                loadApps();
+                if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+            });
+        });
+        return true;
+    }
+
     window.toggleApp = function(appId, action) {
         var actionLabel = action === 'enable' ? '启用' : '禁用';
         layer.confirm('确定要'+actionLabel+'此应用吗？', {icon:3}, function(idx) {
@@ -777,6 +886,8 @@ layui.use(['jquery', 'layer', 'form'], function(){
                                     loadApps();
                                     if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
                                 });
+                            } else if (handleUninstallBlocked(appId, appName, res && res.message)) {
+                                // 已用"请先禁用应用"对话框接管，无需额外提示
                             } else {
                                 layer.msg(res.message || '卸载失败', {icon:2, time:3000});
                             }
@@ -796,7 +907,9 @@ layui.use(['jquery', 'layer', 'form'], function(){
                                     return;
                                 }
                                 if (res && res.message) {
-                                    layer.msg(res.message, {icon:2, time:3000});
+                                    if (!handleUninstallBlocked(appId, appName, res.message)) {
+                                        layer.msg(res.message, {icon:2, time:3000});
+                                    }
                                     return;
                                 }
                             } catch(e) {}

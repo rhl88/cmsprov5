@@ -663,6 +663,41 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         });
     }
 
+    // 应用安装成功后，询问是否现在启用当前应用（点击"是"则启用，否则不做任何操作）
+    function promptEnableApp(appId, appName) {
+        layer.confirm('「' + appName + '」安装成功，是否现在启用当前应用？', {
+            icon: 0,
+            title: '启用应用',
+            btn: ['是', '取消']
+        }, function(idx) {
+            layer.close(idx);
+            var loadIdx = layer.load(2);
+            $.post('/api/admin/apps/' + appId + '/enable', function(res) {
+                layer.close(loadIdx);
+                if (res.code === 0) {
+                    layer.msg('应用已启用', {icon:1});
+                } else {
+                    layer.msg(res.message || '启用失败', {icon:2});
+                }
+                loadMarketApps(currentPage);
+                if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+            });
+        });
+    }
+
+    // 安装完成后，定位刚安装的应用名称并询问是否立即启用；仅当处于"已安装未启用"（status===0）时触发
+    function promptEnableAfterInstall(appId) {
+        var idLower = (appId || '').toLowerCase();
+        $.get('/api/admin/apps', function(res) {
+            if (res.code !== 0) return;
+            (res.data || []).forEach(function(app) {
+                if (app.app_id.toLowerCase() === idLower && app.status === 0) {
+                    promptEnableApp(app.app_id, app.name);
+                }
+            });
+        });
+    }
+
     window.installFromMarket = function(appId) {
         layer.confirm('确定要从市场安装此应用吗？', {icon:3}, function(idx) {
             layer.close(idx);
@@ -681,6 +716,8 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                         }
                         loadMarketApps(currentPage);
                     });
+                    // 若本次为新安装（处于"已安装未启用"状态），询问是否现在启用
+                    promptEnableAfterInstall(appId);
                 } else {
                     showErrorDialog(res.message || '安装失败');
                 }
