@@ -218,10 +218,12 @@ class AppInstallerService
                 return ApiResponse::error(50002, "应用包不匹配：当前操作的是「{$targetAppId}」应用，但上传的包是「{$manifest['id']}」");
             }
 
+            $wrapperPrefix = $validation['data']['wrapper_prefix'] ?? '';
+
             $existing = AppModel::where('app_id', $manifest['id'])->first();
 
             if ($existing) {
-                $result = $this->executeUpgrade($existing, $zipPath, $manifest);
+                $result = $this->executeUpgrade($existing, $zipPath, $manifest, $wrapperPrefix);
             } else {
                 $result = $this->installFromZip($zipPath);
             }
@@ -248,6 +250,11 @@ class AppInstallerService
             return ApiResponse::error(50005, '应用已安装，请使用升级功能');
         }
 
+        $formatCheck = $this->checkNewAppIdFormat($manifest);
+        if ($formatCheck !== null) {
+            return $formatCheck;
+        }
+
         $requireCheck = $this->checkRequirements($manifest);
         if ($requireCheck !== null) {
             return $requireCheck;
@@ -263,7 +270,7 @@ class AppInstallerService
             return $routeConflictCheck;
         }
 
-        return $this->executeInstall($zipPath, $manifest);
+        return $this->executeInstall($zipPath, $manifest, $validation['data']['wrapper_prefix'] ?? '');
     }
 
     public function installFromMarket(string $appId): array
@@ -308,6 +315,11 @@ class AppInstallerService
         $existing = AppModel::where('app_id', $manifest['id'])->first();
         if ($existing) {
             return ApiResponse::error(50005, '应用已安装，请使用升级功能');
+        }
+
+        $formatCheck = $this->checkNewAppIdFormat($manifest);
+        if ($formatCheck !== null) {
+            return $formatCheck;
         }
 
         $requireCheck = $this->checkRequirements($manifest);
@@ -406,7 +418,7 @@ class AppInstallerService
 
             $newManifest = $validation['data']['manifest'];
 
-            return $this->executeUpgrade($app, $zipPath, $newManifest);
+            return $this->executeUpgrade($app, $zipPath, $newManifest, $validation['data']['wrapper_prefix'] ?? '');
         } finally {
             if (File::exists($zipPath)) {
                 File::delete($zipPath);
@@ -425,45 +437,74 @@ class AppInstallerService
             return ApiResponse::error(50001, '应用包格式无效，无法解压');
         }
 
-        $manifestContent = $zip->getFromName('manifest.json');
-        if ($manifestContent === false) {
-            $zip->close();
-
-            return ApiResponse::error(50002, '应用包缺少 manifest.json');
-        }
-
-        $manifest = json_decode($manifestContent, true);
-        if (! $manifest || ! is_array($manifest)) {
-            $zip->close();
-
-            return ApiResponse::error(50002, 'manifest.json 格式错误');
-        }
-
-        $manifestValidation = $this->validateManifest($manifest);
-        if ($manifestValidation !== null) {
-            $zip->close();
-
-            return $manifestValidation;
-        }
-
-        $hasProvider = false;
-        for ($i = 0; $i < $zip->numFiles; $i++) {
-            $name = $zip->getNameIndex($i);
-            if (str_ends_with($name, 'ServiceProvider.php')) {
-                $hasProvider = true;
-                break;
+        try {
+            // 安全校验：拒绝路径穿越与绝对路径条目，防止解压逃逸
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = str_replace('\\', '/', (string) $zip->getNameIndex($i));
+                if ($name === '' || $name === '..'
+                    || str_starts_with($name, '../')
+                    || str_contains($name, '/../')
+                    || str_starts_with($name, '/')
+                    || preg_match('#^[a-zA-Z]:#', $name)) {
+                    return ApiResponse::error(50001, "应用包包含非法路径条目：{$name}");
+                }
             }
-        }
 
-        if (! $hasProvider) {
+            // manifest.json 位置解析：必须位于根目录，兼容单一顶层目录包装的包
+            $wrapperPrefix = '';
+            $manifestContent = $zip->getFromName('manifest.json');
+
+            if ($manifestContent === false) {
+                $topLevels = [];
+                for ($i = 0; $i < $zip->numFiles; $i++) {
+                    $name = str_replace('\\', '/', (string) $zip->getNameIndex($i));
+                    $top = strtok($name, '/');
+                    if ($top === false || $top === '' || $top === '.') {
+                        continue;
+                    }
+                    // 跳过打包工具产生的元数据目录
+                    if (str_starts_with($top, '__MACOSX')) {
+                        continue;
+                    }
+                    $topLevels[$top] = true;
+                }
+
+                if (count($topLevels) === 1) {
+                    $candidate = array_key_first($topLevels);
+                    $innerManifest = $zip->getFromName($candidate.'/manifest.json');
+                    if ($innerManifest !== false) {
+                        $wrapperPrefix = $candidate;
+                        $manifestContent = $innerManifest;
+                    }
+                }
+            }
+
+            if ($manifestContent === false) {
+                return ApiResponse::error(50002, '应用包缺少 manifest.json（必须位于压缩包根目录）');
+            }
+
+            $manifest = json_decode($manifestContent, true);
+            if (! $manifest || ! is_array($manifest)) {
+                return ApiResponse::error(50002, 'manifest.json 格式错误');
+            }
+
+            $manifestValidation = $this->validateManifest($manifest);
+            if ($manifestValidation !== null) {
+                return $manifestValidation;
+            }
+
+            $structureValidation = $this->validatePackageStructure($zip, $manifest, $wrapperPrefix);
+            if ($structureValidation !== null) {
+                return $structureValidation;
+            }
+
+            return ApiResponse::success([
+                'manifest' => $manifest,
+                'wrapper_prefix' => $wrapperPrefix,
+            ], '验证通过');
+        } finally {
             $zip->close();
-
-            return ApiResponse::error(50001, '应用包缺少 ServiceProvider.php');
         }
-
-        $zip->close();
-
-        return ApiResponse::success(['manifest' => $manifest], '验证通过');
     }
 
     public function validateManifest(array $manifest): ?array
@@ -479,11 +520,185 @@ class AppInstallerService
             return ApiResponse::error(50002, '应用ID格式无效，需为 小写字母开头 或 开发者标识.应用名 格式');
         }
 
+        if (strlen($manifest['id']) > 64) {
+            return ApiResponse::error(50002, '应用ID过长，不允许超过 64 字符');
+        }
+
         if (! preg_match('/^\d+\.\d+\.\d+/', $manifest['version'])) {
             return ApiResponse::error(50002, '版本号格式无效，需遵循语义化版本规范');
         }
 
+        // providers：非空字符串数组
+        if (! is_array($manifest['providers'])) {
+            return ApiResponse::error(50002, 'manifest.json 的 providers 字段必须为数组');
+        }
+        foreach ($manifest['providers'] as $provider) {
+            if (! is_string($provider) || trim($provider) === '') {
+                return ApiResponse::error(50002, 'manifest.json 的 providers 数组中存在无效的类名');
+            }
+        }
+
+        // 可选数组字段类型校验
+        $arrayFields = ['menus', 'user_menus', 'home_menus', 'config_groups', 'permissions', 'runtime_files'];
+        foreach ($arrayFields as $field) {
+            if (isset($manifest[$field]) && ! is_array($manifest[$field])) {
+                return ApiResponse::error(50002, "manifest.json 的 {$field} 字段必须为数组");
+            }
+        }
+
+        if (isset($manifest['home_routes']) && ! is_array($manifest['home_routes'])) {
+            return ApiResponse::error(50002, 'manifest.json 的 home_routes 字段必须为对象（路由路径 => 中文名称）');
+        }
+
+        if (isset($manifest['require']) && ! is_array($manifest['require'])) {
+            return ApiResponse::error(50002, 'manifest.json 的 require 字段必须为对象');
+        }
+
+        if (isset($manifest['hooks']) && (! is_string($manifest['hooks']) || trim($manifest['hooks']) === '')) {
+            return ApiResponse::error(50002, 'manifest.json 的 hooks 字段必须为非空字符串');
+        }
+
+        if (isset($manifest['install']) && (! is_string($manifest['install']) || trim($manifest['install']) === '')) {
+            return ApiResponse::error(50002, 'manifest.json 的 install 字段必须为非空字符串');
+        }
+
+        // dependencies 结构校验
+        if (isset($manifest['dependencies'])) {
+            if (! is_array($manifest['dependencies'])) {
+                return ApiResponse::error(50002, 'manifest.json 的 dependencies 字段必须为对象');
+            }
+            if (isset($manifest['dependencies']['app_ids'])) {
+                if (! is_array($manifest['dependencies']['app_ids'])) {
+                    return ApiResponse::error(50002, 'manifest.json 的 dependencies.app_ids 字段必须为数组');
+                }
+                foreach ($manifest['dependencies']['app_ids'] as $depId) {
+                    if (! is_string($depId) || $depId === '') {
+                        return ApiResponse::error(50002, 'manifest.json 的 dependencies.app_ids 中存在无效的应用ID');
+                    }
+                }
+            }
+            if (isset($manifest['dependencies']['versions']) && ! is_array($manifest['dependencies']['versions'])) {
+                return ApiResponse::error(50002, 'manifest.json 的 dependencies.versions 字段必须为对象');
+            }
+        }
+
         return null;
+    }
+
+    /**
+     * 校验应用包内部结构是否符合标准应用规范（参考 docs/CmsPro-v5-应用开发文档.md）。
+     *
+     * - manifest 中声明的 providers / hooks / install 类文件必须存在于包内
+     * - Provider 类命名空间必须以 App\Apps\{目录名} 开头，目录名由
+     *   app_id_to_class_name(app_id) 精确生成，大小写必须完全一致
+     *   （Linux 大小写敏感，不一致会导致 Laravel 启动失败、全站 500）
+     */
+    protected function validatePackageStructure(ZipArchive $zip, array $manifest, string $wrapperPrefix): ?array
+    {
+        $prefix = $wrapperPrefix !== '' ? $wrapperPrefix.'/' : '';
+        $dirName = app_id_to_class_name($manifest['id']);
+
+        foreach ($manifest['providers'] as $provider) {
+            $relativePath = str_replace('\\', '/', trim($provider)).'.php';
+            $content = $zip->getFromName($prefix.$relativePath);
+
+            if ($content === false) {
+                $content = $this->findZipFileBySuffix($zip, $prefix, $relativePath);
+            }
+
+            if ($content === false) {
+                return ApiResponse::error(50002, "应用包缺少服务提供者文件：{$relativePath}");
+            }
+
+            $expectedNamespace = 'App\\\\Apps\\\\'.preg_quote($dirName, '/');
+            if (! preg_match('/namespace\s+'.$expectedNamespace.'(\\\\[A-Za-z0-9_]+)*\s*;/', $content)) {
+                return ApiResponse::error(
+                    50002,
+                    "{$relativePath} 的命名空间声明与目录名不一致：必须位于 App\\Apps\\{$dirName} 命名空间下。" .
+                    '目录名由 app_id 通过 app_id_to_class_name() 精确生成，严禁手动调整大小写；' .
+                    '不一致在 Linux 大小写敏感文件系统上会导致 Laravel 启动失败（全站 500）'
+                );
+            }
+        }
+
+        // hooks：声明了则类文件必须存在
+        if (! empty($manifest['hooks'])) {
+            $hooksPath = str_replace('\\', '/', trim($manifest['hooks'])).'.php';
+            if ($zip->getFromName($prefix.$hooksPath) === false
+                && $this->findZipFileBySuffix($zip, $prefix, $hooksPath) === false) {
+                return ApiResponse::error(50002, "应用包缺少 Hooks 类文件：{$hooksPath}");
+            }
+        }
+
+        // install：显式声明了非默认类名则类文件必须存在（默认 Install.php 可选）
+        if (! empty($manifest['install']) && $manifest['install'] !== 'Install') {
+            $installPath = str_replace('\\', '/', trim($manifest['install'])).'.php';
+            if ($zip->getFromName($prefix.$installPath) === false
+                && $this->findZipFileBySuffix($zip, $prefix, $installPath) === false) {
+                return ApiResponse::error(50002, "应用包缺少安装脚本类文件：{$installPath}");
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 在包内按声明路径定位文件，找不到时按路径后缀模糊匹配
+     * （兼容 providers 声明了子命名空间、文件实际位于子目录的情况）。
+     */
+    protected function findZipFileBySuffix(ZipArchive $zip, string $prefix, string $relativePath): string|false
+    {
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = str_replace('\\', '/', (string) $zip->getNameIndex($i));
+            if ($prefix !== '' && str_starts_with($name, $prefix)) {
+                $name = substr($name, strlen($prefix));
+            }
+            if ($name === $relativePath || str_ends_with($name, '/'.$relativePath)) {
+                return (string) $zip->getFromIndex($i);
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 新应用（本地无安装记录）app_id 强制使用「开发者标识.应用标识」两段式格式。
+     * 单段式旧格式仅允许存量应用通过升级/覆盖安装流程使用。
+     */
+    protected function checkNewAppIdFormat(array $manifest): ?array
+    {
+        if (! str_contains($manifest['id'], '.')) {
+            return ApiResponse::error(
+                50002,
+                "新应用 app_id 必须采用「开发者标识.应用标识」两段式格式（如 cmspro.{$manifest['id']}），" .
+                "单段式「{$manifest['id']}」仅限存量应用升级使用"
+            );
+        }
+
+        return null;
+    }
+
+    /**
+     * 解除应用包顶层包装目录。
+     *
+     * 部分打包工具会把应用文件放进一个顶层目录（如 MyPlugin/manifest.json），
+     * 直接解压到应用根目录会导致系统按标准布局加载失败。
+     * 解压后将包装目录内容上移到应用根目录，再删除包装目录。
+     */
+    protected function stripPackageWrapper(string $appPath, string $wrapperPrefix): void
+    {
+        $wrapperPrefix = trim($wrapperPrefix, '/');
+        if ($wrapperPrefix === '') {
+            return;
+        }
+
+        $innerPath = $appPath.'/'.$wrapperPrefix;
+        if (! File::isDirectory($innerPath)) {
+            return;
+        }
+
+        File::copyDirectory($innerPath, $appPath);
+        File::deleteDirectory($innerPath);
     }
 
     protected function resolveAppIcon(string $appId, ?string $manifestIcon, ?string $currentIcon = null): ?string
@@ -708,7 +923,7 @@ class AppInstallerService
         return ApiResponse::success(null, '应用安装成功');
     }
 
-    protected function executeInstall(string $zipPath, array $manifest): array
+    protected function executeInstall(string $zipPath, array $manifest, string $wrapperPrefix = ''): array
     {
         $appId = $manifest['id'];
         $appPath = config('apps.path').'/'.app_id_to_class_name($appId);
@@ -722,6 +937,9 @@ class AppInstallerService
                 throw new \RuntimeException('ZIP 解压失败，请检查目录权限');
             }
             $zip->close();
+
+            // 兼容带顶层包装目录的包：解压后上移内容到应用根目录
+            $this->stripPackageWrapper($appPath, $wrapperPrefix);
 
             $this->fixExtractedPaths($appPath);
 
@@ -987,7 +1205,7 @@ class AppInstallerService
         }
     }
 
-    protected function executeUpgrade(AppModel $app, string $zipPath, array $newManifest): array
+    protected function executeUpgrade(AppModel $app, string $zipPath, array $newManifest, string $wrapperPrefix = ''): array
     {
         $appId = $app->app_id;
         $oldVersion = $app->version;
@@ -1004,6 +1222,9 @@ class AppInstallerService
                 throw new \RuntimeException('ZIP 解压失败，请检查目录权限');
             }
             $zip->close();
+
+            // 兼容带顶层包装目录的包：解压后上移内容到应用根目录
+            $this->stripPackageWrapper($appPath, $wrapperPrefix);
 
             $this->fixExtractedPaths($appPath);
 
