@@ -30,6 +30,11 @@ class AppInstallerService
 
     protected AppMarketService $marketService;
 
+    /**
+     * 本地应用目录 manifest 名称缓存（app_id 小写 => name），null 表示未扫描
+     */
+    protected ?array $localAppNameCache = null;
+
     public function __construct(HookManager $hookManager, AppMarketService $marketService)
     {
         $this->hookManager = $hookManager;
@@ -752,12 +757,102 @@ class AppInstallerService
             $depApp = AppModel::where('app_id', $depAppId)->first();
 
             if (! $depApp) {
-                return ApiResponse::error(50004, "依赖应用「{$depAppId}」未安装");
+                $name = $this->resolveAppDisplayName($depAppId);
+
+                return ApiResponse::error(50004, "依赖应用「{$name}」未安装");
             }
 
             if ($depApp->status !== AppStatus::ENABLED) {
-                return ApiResponse::error(50017, "依赖应用「{$depAppId}」未启用，请先启用后再安装");
+                $name = $this->resolveAppDisplayName($depAppId);
+
+                return ApiResponse::error(50017, "依赖应用「{$name}」未启用，请先启用后再安装");
             }
+        }
+
+        return null;
+    }
+
+    /**
+     * 解析依赖应用的展示名称，用于错误提示（如「友情链接」而非 friendlink）。
+     *
+     * 解析顺序：数据库已安装记录 → 本地应用目录 manifest.json → 应用市场
+     * 搜索（app_id 不区分大小写精确匹配）→ 回退返回 app_id 本身。
+     * 任何一环失败都不阻断安装校验流程。
+     */
+    protected function resolveAppDisplayName(string $appId): string
+    {
+        // 1. 数据库已安装记录
+        $name = AppModel::where('app_id', $appId)->value('name');
+        if (is_string($name) && $name !== '') {
+            return $name;
+        }
+
+        // 2. 本地应用目录（已下载未安装的应用），实例级缓存扫描结果
+        if ($this->localAppNameCache === null) {
+            $this->localAppNameCache = [];
+            $appsPath = app_path('Apps');
+            foreach (scandir($appsPath) ?: [] as $dir) {
+                if ($dir === '.' || $dir === '..') {
+                    continue;
+                }
+                $manifestPath = $appsPath.DIRECTORY_SEPARATOR.$dir.DIRECTORY_SEPARATOR.'manifest.json';
+                if (! is_file($manifestPath)) {
+                    continue;
+                }
+                $manifest = json_decode((string) file_get_contents($manifestPath), true);
+                if (! empty($manifest['id']) && ! empty($manifest['name']) && is_string($manifest['name'])) {
+                    $this->localAppNameCache[strtolower($manifest['id'])] = $manifest['name'];
+                }
+            }
+        }
+        if (isset($this->localAppNameCache[strtolower($appId)])) {
+            return $this->localAppNameCache[strtolower($appId)];
+        }
+
+        // 3. 应用市场
+        $marketName = $this->resolveAppNameFromMarket($appId);
+        if ($marketName !== null) {
+            return $marketName;
+        }
+
+        // 4. 回退：显示 app_id
+        return $appId;
+    }
+
+    /**
+     * 通过应用市场搜索接口解析依赖应用名称。
+     *
+     * 市场端 app_id 大小写可能与 manifest 声明不一致（如 Friendlink vs
+     * friendlink），因此按 app_id 不区分大小写精确匹配，避免关键词
+     * 命中名称相似的其他应用。市场不可达或未启用时返回 null。
+     */
+    protected function resolveAppNameFromMarket(string $appId): ?string
+    {
+        if (! config('apps.market.enabled')) {
+            return null;
+        }
+
+        try {
+            $result = $this->marketService->getApps([
+                'page' => 1,
+                'per_page' => 10,
+                'keyword' => $appId,
+                'sort' => 'updated',
+                'order' => 'desc',
+            ]);
+
+            if (($result['code'] ?? 1) !== 0) {
+                return null;
+            }
+
+            foreach ($result['data']['items'] ?? [] as $item) {
+                if (strcasecmp((string) ($item['app_id'] ?? ''), $appId) === 0
+                    && ! empty($item['name']) && is_string($item['name'])) {
+                    return $item['name'];
+                }
+            }
+        } catch (\Throwable) {
+            // 市场服务异常不影响安装校验流程
         }
 
         return null;
