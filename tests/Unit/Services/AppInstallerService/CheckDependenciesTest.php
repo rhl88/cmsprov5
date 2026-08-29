@@ -77,8 +77,10 @@ class CheckDependenciesTest extends AppInstallerServiceTestCase
             'dependencies' => ['app_ids' => ['friendlink']],
         ]);
 
+        // 已安装未启用：提示启用，不引导重新安装
         $this->assertSame(50017, $result['code']);
-        $this->assertSame('依赖应用「友情链接」未启用，请先启用后再安装', $result['message']);
+        $this->assertSame('依赖应用「友情链接」已安装但未启用，请先在「应用管理」中启用后重试', $result['message']);
+        $this->assertStringNotContainsString('市场', $result['message']);
     }
 
     public function test_local_manifest_name_used_when_not_installed(): void
@@ -89,8 +91,9 @@ class CheckDependenciesTest extends AppInstallerServiceTestCase
             'dependencies' => ['app_ids' => ['test.resolvedeps']],
         ]);
 
+        // 未安装：引导到应用市场安装并启用
         $this->assertSame(50004, $result['code']);
-        $this->assertSame('依赖应用「依赖解析测试」未安装', $result['message']);
+        $this->assertSame('依赖应用「依赖解析测试」未安装，请到应用市场搜索「依赖解析测试」安装并启用后重试', $result['message']);
     }
 
     public function test_fallback_to_app_id_when_unresolvable(): void
@@ -100,7 +103,7 @@ class CheckDependenciesTest extends AppInstallerServiceTestCase
         ]);
 
         $this->assertSame(50004, $result['code']);
-        $this->assertSame('依赖应用「no.where.to.find」未安装', $result['message']);
+        $this->assertSame('依赖应用「no.where.to.find」未安装，请到应用市场搜索「no.where.to.find」安装并启用后重试', $result['message']);
     }
 
     public function test_no_dependencies_passes(): void

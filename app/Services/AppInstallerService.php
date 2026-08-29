@@ -759,13 +759,19 @@ class AppInstallerService
             if (! $depApp) {
                 $name = $this->resolveAppDisplayName($depAppId);
 
-                return ApiResponse::error(50004, "依赖应用「{$name}」未安装");
+                return ApiResponse::error(
+                    50004,
+                    "依赖应用「{$name}」未安装，请到应用市场搜索「{$name}」安装并启用后重试"
+                );
             }
 
             if ($depApp->status !== AppStatus::ENABLED) {
-                $name = $this->resolveAppDisplayName($depAppId);
+                $name = $depApp->name ?: $depAppId;
 
-                return ApiResponse::error(50017, "依赖应用「{$name}」未启用，请先启用后再安装");
+                return ApiResponse::error(
+                    50017,
+                    "依赖应用「{$name}」已安装但未启用，请先在「应用管理」中启用后重试"
+                );
             }
         }
 
