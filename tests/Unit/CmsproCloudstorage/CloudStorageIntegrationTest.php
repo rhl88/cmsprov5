@@ -173,6 +173,86 @@ class CloudStorageIntegrationTest extends CloudStorageTestCase
             ->assertJsonPath('code', 0);
     }
 
+    // I-06a: 配置三向同步 —— 新增补建 / 保留用户值 / 删除残留
+    public function test_seed_default_configs_syncs_three_ways(): void
+    {
+        $this->syncConfigGroups();
+
+        // ① 保留：用户改过的值不得被 manifest 默认值覆盖
+        $this->setSetting('dir_image', 'my-images');
+
+        // ② 删除残留：manifest 中已不存在配置项
+        \App\Models\ConfigItem::updateOrCreate(
+            ['group_id' => 0, 'code' => SettingService::CONFIG_PREFIX . 'legacy_removed_key'],
+            ['name' => 'legacy_removed_key', 'value' => 'x', 'type' => 'text', 'status' => 1, 'sort' => 0]
+        );
+
+        // ③ 新增：删除一个真实配置项，交给同步补建
+        \App\Models\ConfigItem::where('code', SettingService::CONFIG_PREFIX . 'dir_video')->delete();
+        $this->assertNull(
+            \App\Models\ConfigItem::where('code', SettingService::CONFIG_PREFIX . 'dir_video')->first(),
+            '前置条件：dir_video 应已被删除'
+        );
+
+        (new \App\Apps\CmsproCloudstorage\Install())->upgrade('1.1.0', '1.2.0');
+
+        // 保留用户值
+        $this->assertSame(
+            'my-images',
+            \App\Models\ConfigItem::where('code', SettingService::CONFIG_PREFIX . 'dir_image')->value('value'),
+            '同步不得覆盖运维在后台改过的配置'
+        );
+
+        // 补建缺失项（值取 manifest 默认值 media）
+        $video = \App\Models\ConfigItem::where('code', SettingService::CONFIG_PREFIX . 'dir_video')->first();
+        $this->assertNotNull($video, 'manifest 中声明的配置项缺失时应自动补建');
+        $this->assertSame('media', (string) $video->value);
+
+        // 清理残留项
+        $this->assertNull(
+            \App\Models\ConfigItem::where('code', SettingService::CONFIG_PREFIX . 'legacy_removed_key')->first(),
+            'manifest 中已不存在的配置项应被清理'
+        );
+    }
+
+    // I-06b: 附件列表响应结构必须能被 Layui 表格的 parseData 正确映射
+    //
+    // 回归防线：表格依赖 { data.items } 与 { data.pagination.total }，
+    // 仅断言「接口 200 + code=0」发现不了映射缺失导致的空表格。
+    public function test_attachment_list_matches_table_parse_data_contract(): void
+    {
+        $this->app->register(ServiceProvider::class);
+        $admin = $this->createSuperAdmin();
+
+        Attachment::create([
+            'name' => 'cloud.png',
+            'path' => 'images/cmspro.demo/2026/08/30/a.png',
+            'url' => 'https://cdn.test/images/cmspro.demo/2026/08/30/a.png',
+            'disk' => CloudStorageManager::DISK,
+            'category' => 'image',
+            'extension' => 'png',
+            'size' => 1024,
+            'status' => 1,
+        ]);
+
+        $response = $this->actingAs($admin, 'admin')
+            ->getJson('/admin/cmspro/cloudstorage/api/attachments');
+
+        $response->assertStatus(200)->assertJsonPath('code', 0);
+
+        // parseData 读取的两个字段必须存在且结构正确
+        $response->assertJsonStructure([
+            'data' => [
+                'items',
+                'pagination' => ['total'],
+            ],
+        ]);
+
+        $this->assertIsArray($response->json('data.items'), 'items 必须是数组，否则表格无数据可渲染');
+        $this->assertSame(1, $response->json('data.pagination.total'), 'total 用于分页，缺失会导致分页失效');
+        $this->assertSame('cloud.png', $response->json('data.items.0.name'));
+    }
+
     // I-07: 设置保存白名单与校验
     public function test_settings_update_validates_input(): void
     {
