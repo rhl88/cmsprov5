@@ -300,6 +300,127 @@ return new class extends Migration
                 $table->index('create_time');
             });
         }
+
+        // 附件表（install.sql 同构补建）
+        if (!Schema::hasTable('attachments')) {
+            Schema::create('attachments', function (Blueprint $table) {
+                $table->unsignedBigInteger('id', true);
+                $table->unsignedBigInteger('user_id')->nullable();
+                $table->string('name', 255);
+                $table->string('path', 500);
+                $table->string('url', 500)->nullable();
+                $table->string('mime_type', 100)->nullable();
+                $table->string('extension', 10)->nullable();
+                $table->unsignedBigInteger('size')->default(0);
+                $table->string('hash', 64)->nullable();
+                $table->string('disk', 20)->default('local');
+                $table->string('category', 50)->nullable();
+                $table->unsignedBigInteger('group_id')->nullable();
+                $table->string('app_id', 64)->nullable()->comment('所属应用ID');
+                $table->unsignedTinyInteger('status')->default(1);
+                $table->timestamp('create_time')->nullable();
+                $table->timestamp('update_time')->nullable();
+                $table->index('user_id');
+                $table->index('hash');
+            });
+        }
+
+        // 附件分组表
+        if (!Schema::hasTable('attachment_groups')) {
+            Schema::create('attachment_groups', function (Blueprint $table) {
+                $table->unsignedBigInteger('id', true);
+                $table->string('name', 50);
+                $table->string('code', 50);
+                $table->string('description', 255)->nullable();
+                $table->unsignedInteger('sort')->default(0);
+                $table->unsignedTinyInteger('status')->default(1);
+                $table->timestamp('create_time')->nullable();
+                $table->timestamp('update_time')->nullable();
+                $table->unique('code');
+            });
+        }
+
+        // 内容模型表（install.sql 同构补建，供 RefreshDatabase 测试环境使用）
+        if (!Schema::hasTable('content_models')) {
+            Schema::create('content_models', function (Blueprint $table) {
+                $table->unsignedBigInteger('id', true);
+                $table->string('name', 50);
+                $table->string('alias', 50)->nullable();
+                $table->string('description', 255)->nullable();
+                $table->string('table_name', 50)->nullable();
+                $table->unsignedInteger('sort')->default(0);
+                $table->unsignedTinyInteger('status')->default(1);
+                $table->unsignedTinyInteger('is_default')->default(0);
+                $table->json('field_config')->nullable();
+                $table->timestamp('create_time')->nullable();
+                $table->timestamp('update_time')->nullable();
+            });
+        }
+
+        // 内容模型字段表
+        if (!Schema::hasTable('content_model_fields')) {
+            Schema::create('content_model_fields', function (Blueprint $table) {
+                $table->unsignedBigInteger('id', true);
+                $table->unsignedBigInteger('model_id')->comment('关联content_models表');
+                $table->string('name', 50);
+                $table->string('field', 50);
+                $table->string('type', 20)->default('varchar');
+                $table->unsignedInteger('length')->nullable();
+                $table->unsignedInteger('decimal_precision')->nullable();
+                $table->string('default_value', 255)->nullable();
+                $table->string('form_type', 30)->nullable();
+                $table->json('form_config')->nullable();
+                $table->unsignedInteger('sort')->default(0);
+                $table->unsignedTinyInteger('status')->default(1);
+                $table->timestamp('create_time')->nullable();
+                $table->timestamp('update_time')->nullable();
+                $table->index('model_id');
+            });
+        }
+
+        // 内容分类表
+        if (!Schema::hasTable('content_categories')) {
+            Schema::create('content_categories', function (Blueprint $table) {
+                $table->unsignedBigInteger('id', true);
+                $table->unsignedBigInteger('parent_id')->default(0);
+                $table->unsignedBigInteger('model_id')->nullable()->comment('关联content_models表');
+                $table->string('name', 100);
+                $table->string('icon', 100)->nullable();
+                $table->string('image', 255)->nullable();
+                $table->string('description', 500)->nullable();
+                $table->unsignedInteger('sort')->default(0);
+                $table->unsignedTinyInteger('status')->default(1);
+                $table->timestamp('create_time')->nullable();
+                $table->timestamp('update_time')->nullable();
+                $table->index('parent_id');
+                $table->index('model_id');
+            });
+        }
+
+        // 内容表
+        if (!Schema::hasTable('contents')) {
+            Schema::create('contents', function (Blueprint $table) {
+                $table->unsignedBigInteger('id', true);
+                $table->unsignedBigInteger('category_id')->nullable();
+                $table->unsignedBigInteger('model_id')->nullable();
+                $table->string('title', 255)->default('');
+                $table->longText('content')->nullable();
+                $table->string('summary', 500)->nullable();
+                $table->string('image', 255)->nullable();
+                $table->string('author', 50)->nullable();
+                $table->string('source', 100)->nullable();
+                $table->timestamp('publish_at')->nullable();
+                $table->unsignedInteger('pv')->default(0);
+                $table->unsignedInteger('sort')->default(0);
+                $table->unsignedTinyInteger('status')->default(1)->comment('0-草稿 1-已发布 2-已下架');
+                $table->unsignedBigInteger('user_id')->nullable();
+                $table->timestamp('create_time')->nullable();
+                $table->timestamp('update_time')->nullable();
+                $table->index('category_id');
+                $table->index('status');
+                $table->index('create_time');
+            });
+        }
     }
 
     public function down(): void

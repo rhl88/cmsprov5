@@ -46,6 +46,8 @@ class GitWorktreeApiTest extends TestCase
             $this->execShell('git init');
         }
         $this->execShell('git -c user.email=aidev@test.local -c user.name=AidevTest commit --allow-empty -m init');
+        fwrite(STDERR, "SETUP_LOG: " . json_encode(@file_get_contents($this->tempAppDir . '/.git/logs/HEAD')) . "\n");
+        fwrite(STDERR, "SETUP_REFS: " . json_encode(@scandir($this->tempAppDir . '/.git/refs/heads')) . "\n");
 
         $this->projectId = (int) \DB::table('app_cmspro_aidev_projects')->insertGetId([
             'name' => 'Git隔离测试项目',
@@ -89,8 +91,21 @@ class GitWorktreeApiTest extends TestCase
             ->assertJsonPath('code', 0)
             ->assertJsonPath('data.current_branch', 'feat/isolation-test');
 
+        fwrite(STDERR, "REF_IMMEDIATE: " . json_encode(@file_get_contents($this->tempAppDir . '/.git/refs/heads/feat/isolation-test')) . "\n");
+        usleep(1000000);
+        fwrite(STDERR, "REF_AFTER_1S: " . json_encode(@file_get_contents($this->tempAppDir . '/.git/refs/heads/feat/isolation-test')) . "\n");
+        fwrite(STDERR, "FEAT_DIR_1S: " . json_encode(@scandir($this->tempAppDir . '/.git/refs/heads/feat')) . "\n");
+
         $status = $this->actingAs($this->admin, 'admin')
             ->getJson('/api/admin/cmspro/aidev/git/status?project_id=' . $this->projectId);
+        fwrite(STDERR, "\nSTATUS_RESPONSE: " . $status->getContent() . "\n");
+        fwrite(STDERR, "GIT_DIR_EXISTS: " . var_export(is_dir($this->tempAppDir . '/.git'), true) . "\n");
+        fwrite(STDERR, "GIT_FILES: " . json_encode(@scandir($this->tempAppDir . '/.git')) . "\n");
+        fwrite(STDERR, "HEAD_CONTENT: " . json_encode(@file_get_contents($this->tempAppDir . '/.git/HEAD')) . "\n");
+        fwrite(STDERR, "REFS_DIR: " . json_encode(@scandir($this->tempAppDir . '/.git/refs/heads')) . "\n");
+        fwrite(STDERR, "FEAT_DIR: " . json_encode(@scandir($this->tempAppDir . '/.git/refs/heads/feat')) . "\n");
+        fwrite(STDERR, "BRANCH_FILE: " . json_encode(@file_get_contents($this->tempAppDir . '/.git/refs/heads/feat/isolation-test')) . "\n");
+        fwrite(STDERR, "RAW_REVPARSE: " . json_encode(shell_exec('cd ' . escapeshellarg($this->tempAppDir) . ' && git rev-parse --abbrev-ref HEAD 2>&1')) . "\n");
         $this->assertSame('feat/isolation-test', $status->json('data.current_branch'));
         $this->assertContains('feat/isolation-test', $status->json('data.branches'));
 
