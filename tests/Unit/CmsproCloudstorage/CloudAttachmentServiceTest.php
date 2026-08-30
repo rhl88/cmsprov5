@@ -51,6 +51,76 @@ class CloudAttachmentServiceTest extends CloudStorageTestCase
         $this->app->instance(CloudStorageManager::class, $this->spy);
     }
 
+    // U-08: 附件上传记录规范 —— 「谁 / 从哪个 IP / 通过什么渠道 / 由哪个应用 / 传了什么 / 何时」全部可追溯
+    public function test_upload_record_is_fully_traceable(): void
+    {
+        $admin = \App\Models\AdminUser::create([
+            'username' => 'tester' . uniqid(),
+            'password' => bcrypt('password'),
+            'name' => '测试管理员',
+            'status' => 1,
+        ]);
+        $this->actingAs($admin, 'admin');
+
+        $service = $this->app->make(AttachmentService::class);
+        $file = UploadedFile::fake()->create('report.pdf', 30, 'application/pdf');
+
+        $result = $service->upload($file, null, 'cmspro.demo', [
+            'channel' => 'admin',
+            'ip' => '203.0.113.9',
+            'user_agent' => 'Mozilla/5.0 (Test Runner)',
+        ]);
+
+        $this->assertSame(0, $result['code'], $result['message'] ?? '');
+
+        $a = $result['data'];
+
+        // 谁上传：后台登录态 → user_id + uploader_type=admin
+        $this->assertSame($admin->id, (int) $a->user_id);
+        $this->assertSame('admin', $a->uploader_type);
+
+        // 来源 IP / 上传渠道 / UA
+        $this->assertSame('203.0.113.9', $a->ip);
+        $this->assertSame('admin', $a->channel);
+        $this->assertSame('Mozilla/5.0 (Test Runner)', $a->user_agent);
+
+        // 所属应用
+        $this->assertSame('cmspro.demo', $a->app_id);
+
+        // 传了什么：文件本体 + hash（用于去重与校验）
+        $this->assertSame('report.pdf', $a->name);
+        $this->assertSame('pdf', $a->extension);
+        $this->assertSame('application/pdf', $a->mime_type);
+        $this->assertGreaterThan(0, (int) $a->size);
+        $this->assertSame(32, strlen((string) $a->hash), '必须记录 32 位 MD5');
+        $this->assertSame(md5_file($file->getRealPath()), $a->hash);
+
+        // 何时：create_time 已写入且格式为 Y-m-d H:i:s
+        $this->assertNotNull($a->create_time);
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/',
+            (string) $a->create_time,
+            '日期时间必须统一 Y-m-d H:i:s，禁止 ISO 8601'
+        );
+    }
+
+    // U-09: 公共上传强制校验 —— system 类上传缺 app_id 或 channel 即拒绝
+    public function test_public_upload_requires_app_id_and_channel(): void
+    {
+        $service = $this->app->make(AttachmentService::class);
+        $file = UploadedFile::fake()->create('a.png', 12, 'image/png');
+
+        // 缺 channel
+        $missingChannel = $service->upload($file, null, 'cmspro.demo', []);
+        $this->assertSame(40203, $missingChannel['code']);
+
+        // 缺 app_id
+        $missingApp = $service->upload($file, null, null, ['channel' => 'public']);
+        $this->assertSame(40203, $missingApp['code']);
+
+        $this->assertSame(0, Attachment::count(), '被拒绝的上传不应留下任何记录');
+    }
+
     // U-01: 接管后上传写入云端
     public function test_upload_writes_to_cloud(): void
     {

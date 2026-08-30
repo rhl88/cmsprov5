@@ -86,30 +86,48 @@ class CloudStorageManagerTest extends CloudStorageTestCase
         $this->assertStringStartsWith('files/', $manager->buildKey('file', null, 'pdf'));
     }
 
-    // M-05: 关闭日期分层与应用隔离后的键结构
-    public function test_build_key_without_date_and_app_dir(): void
+    // M-05: 清空类型目录后，对象键严格退化为文档的规范路径
+    public function test_key_matches_doc_canonical_path_when_type_dirs_cleared(): void
     {
         $this->configureOss();
-        $this->setSetting('dir_with_date', '0');
-        $this->setSetting('with_app_dir', '0');
+        $this->setSetting('dir_image', '');
+        $this->setSetting('key_prefix', 'uploads');
 
         $manager = new CloudStorageManager();
-        $key = $manager->buildKey('image', 'cmspro.forum', 'jpg');
+        $key = $manager->buildKey('image', 'cmspro.forum', 'png');
 
-        $this->assertSame(1, preg_match('#^images/[A-Za-z0-9]{40}\.jpg$#', $key), '实际键：' . $key);
+        $this->assertSame(1, preg_match(
+            '#^uploads/cmspro\.forum/\d{4}/\d{2}/\d{2}/[A-Za-z0-9]{40}\.png$#',
+            $key
+        ), '应等于文档规范路径 uploads/{应用id}/{年}/{月}/{日}/{文件名}，实际：' . $key);
     }
 
-    // M-06: 全局前缀生效
-    public function test_build_key_with_global_prefix(): void
+    // M-06: 全局前缀生效，且未携带 app_id 时落到 system 一级目录
+    public function test_build_key_with_global_prefix_and_system_app_dir(): void
     {
         $this->configureOss();
         $this->setSetting('key_prefix', 'cmspro/');
-        $this->setSetting('dir_with_date', '0');
-        $this->setSetting('with_app_dir', '0');
 
         $manager = new CloudStorageManager();
 
-        $this->assertStringStartsWith('cmspro/images/', $manager->buildKey('image', null, 'png'));
+        $key = $manager->buildKey('image', null, 'png');
+        $this->assertStringStartsWith('cmspro/images/', $key);
+        $this->assertStringContainsString('/system/' . date('Y/m/d') . '/', $key, '实际键：' . $key);
+
+        // 空 app_id 同样保留一级目录，杜绝跨应用混放
+        $this->assertStringContainsString('/system/', $manager->buildKey('image', '', 'png'));
+    }
+
+    // M-10: 应用 id 中的路径穿越字符被过滤，只占单层目录
+    public function test_app_id_segment_is_sanitized(): void
+    {
+        $this->configureOss();
+
+        $manager = new CloudStorageManager();
+        $key = $manager->buildKey('image', '../../etc/passwd', 'png');
+
+        $this->assertStringNotContainsString('..', $key);
+        $this->assertStringStartsWith('images/etcpasswd/' . date('Y/m/d') . '/', $key, '实际键：' . $key);
     }
 
     // M-07: 各驱动 URL 生成
