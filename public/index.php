@@ -1,6 +1,6 @@
 <?php
-error_reporting(E_ALL);
-ini_set('display_errors', '1');
+error_reporting(E_ALL & ~E_NOTICE & ~E_DEPRECATED);
+ini_set('display_errors', '0');
 
 if (version_compare(PHP_VERSION, '8.3.0', '<')) {
     header('HTTP/1.1 500 Internal Server Error');
