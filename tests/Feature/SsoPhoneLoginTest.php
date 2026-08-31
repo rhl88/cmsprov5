@@ -151,6 +151,68 @@ class SsoPhoneLoginTest extends TestCase
             ->assertJsonPath('code', 422);
     }
 
+    public function test_登录成功后跳转到redirect参数指定地址(): void
+    {
+        User::create([
+            'username' => 'redirect_user',
+            'password' => bcrypt('123456'),
+            'nickname' => '跳转用户',
+            'phone'    => '13500135000',
+            'group_id' => UserGroup::where('code', 'default')->value('id'),
+            'status'   => 1,
+        ]);
+
+        $this->obtainCode('13500135000', '333333');
+
+        $this->postJson('/api/cmspro/sso/auth/phone/login', [
+            'phone'    => '13500135000',
+            'code'     => '333333',
+            'redirect' => '/forum',
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.redirect', '/forum');
+    }
+
+    public function test_外部域名的redirect被拒绝并回退默认跳转(): void
+    {
+        User::create([
+            'username' => 'redirect_safe_user',
+            'password' => bcrypt('123456'),
+            'nickname' => '安全用户',
+            'phone'    => '13400134000',
+            'group_id' => UserGroup::where('code', 'default')->value('id'),
+            'status'   => 1,
+        ]);
+
+        $this->obtainCode('13400134000', '444444');
+
+        $this->postJson('/api/cmspro/sso/auth/phone/login', [
+            'phone'    => '13400134000',
+            'code'     => '444444',
+            'redirect' => 'http://evil.example.com/steal',
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.redirect', '/');
+    }
+
+    public function test_新用户redirect透传到完善资料页(): void
+    {
+        $phone = '13300133000';
+        $this->obtainCode($phone, '555555');
+
+        $this->postJson('/api/cmspro/sso/auth/phone/login', [
+            'phone'    => $phone,
+            'code'     => '555555',
+            'redirect' => '/abc',
+        ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.is_new', true)
+            ->assertJsonPath('data.redirect', url('/sso/auth/wechat/complete') . '?redirect=%2Fabc');
+    }
+
     /**
      * 预置手机验证码到缓存（绕过真实短信发送）
      */
