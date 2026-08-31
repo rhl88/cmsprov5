@@ -197,6 +197,56 @@ class SsoPhoneLoginTest extends TestCase
             ->assertJsonPath('data.redirect', '/');
     }
 
+    public function test_同主域兄弟子域的redirect被放行(): void
+    {
+        User::create([
+            'username' => 'redirect_subdomain_user',
+            'password' => bcrypt('123456'),
+            'nickname' => '子域用户',
+            'phone'    => '13200132000',
+            'group_id' => UserGroup::where('code', 'default')->value('id'),
+            'status'   => 1,
+        ]);
+
+        $this->obtainCode('13200132000', '666666');
+
+        // 模拟在 sso.cmspro.cn 登录（测试请求 host 由 URL 生成器 root 决定），redirect 指向兄弟子域 bbs.cmspro.cn
+        \Illuminate\Support\Facades\URL::forceRootUrl('https://sso.cmspro.cn');
+        $this->postJson('/api/cmspro/sso/auth/phone/login', [
+                'phone'    => '13200132000',
+                'code'     => '666666',
+                'redirect' => 'https://bbs.cmspro.cn',
+            ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.redirect', 'https://bbs.cmspro.cn');
+    }
+
+    public function test_不同主域的redirect即使子域形态也被拒绝(): void
+    {
+        User::create([
+            'username' => 'redirect_cross_user',
+            'password' => bcrypt('123456'),
+            'nickname' => '跨域用户',
+            'phone'    => '13100131000',
+            'group_id' => UserGroup::where('code', 'default')->value('id'),
+            'status'   => 1,
+        ]);
+
+        $this->obtainCode('13100131000', '777777');
+
+        // sso.cmspro.cn 登录，redirect 指向其他主域的子域形态（bbs.evil-cn.com）应被拒绝
+        \Illuminate\Support\Facades\URL::forceRootUrl('https://sso.cmspro.cn');
+        $this->postJson('/api/cmspro/sso/auth/phone/login', [
+                'phone'    => '13100131000',
+                'code'     => '777777',
+                'redirect' => 'http://bbs.evil-cn.com/steal',
+            ])
+            ->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.redirect', '/');
+    }
+
     public function test_新用户redirect透传到完善资料页(): void
     {
         $phone = '13300133000';

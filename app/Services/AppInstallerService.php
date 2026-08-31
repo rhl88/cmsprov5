@@ -26,6 +26,25 @@ use ZipArchive;
 
 class AppInstallerService
 {
+    /**
+     * 存量单段式 app_id 白名单（旧格式应用，允许全新安装与升级；
+     * 清单外的新应用必须使用「开发者标识.应用标识」两段式格式）
+     */
+    protected const LEGACY_APP_IDS = [
+        'appstore',
+        'boxcode',
+        'cmsprohome',
+        'finance',
+        'friendlink',
+        'onlinepay',
+        'payclient',
+        'payment',
+        'points',
+        'unilogin',
+        'versionmgr',
+        'versionsvr',
+    ];
+
     protected HookManager $hookManager;
 
     protected AppMarketService $marketService;
@@ -668,19 +687,23 @@ class AppInstallerService
 
     /**
      * 新应用（本地无安装记录）app_id 强制使用「开发者标识.应用标识」两段式格式。
-     * 单段式旧格式仅允许存量应用通过升级/覆盖安装流程使用。
+     * 存量单段式旧版应用以 LEGACY_APP_IDS 白名单放行，白名单外一律拒绝。
      */
     protected function checkNewAppIdFormat(array $manifest): ?array
     {
-        if (! str_contains($manifest['id'], '.')) {
-            return ApiResponse::error(
-                50002,
-                "新应用 app_id 必须采用「开发者标识.应用标识」两段式格式（如 cmspro.{$manifest['id']}），" .
-                "单段式「{$manifest['id']}」仅限存量应用升级使用"
-            );
+        if (str_contains($manifest['id'], '.')) {
+            return null;
         }
 
-        return null;
+        if (in_array(strtolower($manifest['id']), self::LEGACY_APP_IDS, true)) {
+            return null;
+        }
+
+        return ApiResponse::error(
+            50002,
+            "新应用 app_id 必须采用「开发者标识.应用标识」两段式格式（如 cmspro.{$manifest['id']}），" .
+            "单段式「{$manifest['id']}」仅限存量应用升级使用"
+        );
     }
 
     /**

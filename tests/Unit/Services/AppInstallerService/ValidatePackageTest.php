@@ -259,4 +259,24 @@ class ValidatePackageTest extends AppInstallerServiceTestCase
         // 两段式：通过
         $this->assertNull($method->invoke($this->service, ['id' => 'cmspro.demo']));
     }
+
+    public function test_legacy_app_id_whitelist_passes(): void
+    {
+        $method = new \ReflectionMethod($this->service, 'checkNewAppIdFormat');
+
+        // 白名单内的存量单段式应用：放行
+        foreach (['friendlink', 'onlinepay', 'payment', 'cmsprohome'] as $legacyId) {
+            $this->assertNull($method->invoke($this->service, ['id' => $legacyId]));
+        }
+    }
+
+    public function test_non_whitelisted_single_segment_app_id_fails(): void
+    {
+        $method = new \ReflectionMethod($this->service, 'checkNewAppIdFormat');
+
+        // 白名单外的单段式 app_id：仍拒绝
+        $result = $method->invoke($this->service, ['id' => 'newtool']);
+        $this->assertSame(50002, $result['code']);
+        $this->assertStringContainsString('两段式', $result['message']);
+    }
 }
