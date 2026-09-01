@@ -342,6 +342,8 @@ layui.use(['jquery', 'layer', 'form'], function(){
                         success: function(res) {
                             layer.close(loadIdx);
                             if (res.code === 0) {
+                                // 手动升级（指定 app_id）成功后清除该应用的待升级记录
+                                if (extraData && extraData.app_id) clearPendingUpdate(extraData.app_id);
                                 var msg = onSuccess ? onSuccess(res) : '操作成功';
                                 layer.msg(msg, {icon:1, time:1500}, function() {
                                     layer.closeAll();
@@ -361,6 +363,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                             try {
                                 var res = JSON.parse(xhr.responseText);
                                 if (res && res.code === 0) {
+                                    if (extraData && extraData.app_id) clearPendingUpdate(extraData.app_id);
                                     var msg = onSuccess ? onSuccess(res) : '操作成功';
                                     layer.msg(msg, {icon:1, time:1500}, function() {
                                         layer.closeAll();
@@ -442,6 +445,27 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     }
 
+    // 待升级状态持久化（localStorage）：检测到更新后保存 {app_id: 最新版本}，
+    // 避免后端缓存过期（1h）后"有更新"徽标消失；升级/卸载成功后自动清除
+    function getPendingUpdates() {
+        try { return JSON.parse(localStorage.getItem('cmspro_app_pending_updates') || '{}') || {}; } catch (e) { return {}; }
+    }
+
+    // 全量检查结果重建记录（check-updates 为全量检查，返回列表即当前真实待升级状态）
+    function rebuildPendingUpdates(updates) {
+        var map = {};
+        (updates || []).forEach(function(u) { map[u.app_id] = u.latest_version; });
+        localStorage.setItem('cmspro_app_pending_updates', JSON.stringify(map));
+    }
+
+    function clearPendingUpdate(appId) {
+        var map = getPendingUpdates();
+        if (map[appId] !== undefined) {
+            delete map[appId];
+            localStorage.setItem('cmspro_app_pending_updates', JSON.stringify(map));
+        }
+    }
+
     // 静默触发懒检查（前端 localStorage 24h 节流，后端 Cache 24h 节流）
     function triggerLazyUpdateCheck() {
         var lastCheck = localStorage.getItem('cmspro_app_update_check_apps_page');
@@ -452,10 +476,14 @@ layui.use(['jquery', 'layer', 'form'], function(){
         localStorage.setItem('cmspro_app_update_check_apps_page', now.toString());
 
         $.post('/api/admin/apps/check-updates?lazy=1', function(res) {
-            if (res.code === 0 && res.data && res.data.length > 0) {
-                // 有更新，重新加载应用列表以显示徽标
-                loadApps();
-                layer.msg('检测到 ' + res.data.length + ' 个应用有可用更新', {icon: 0, time: 3000});
+            if (res.code === 0) {
+                // 重建待升级状态（全量结果，含清空），供下次加载直接显示"有更新"徽标
+                rebuildPendingUpdates(res.data || []);
+                if (res.data && res.data.length > 0) {
+                    // 有更新，重新加载应用列表以显示徽标
+                    loadApps();
+                    layer.msg('检测到 ' + res.data.length + ' 个应用有可用更新', {icon: 0, time: 3000});
+                }
             }
         }).fail(function() {
             // 静默失败，不打扰用户
@@ -464,9 +492,23 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
     function renderInstalledApps(apps) {
         var enabled = 0, disabled = 0;
+        var pendingUpdates = getPendingUpdates();
         apps.forEach(function(app) {
             if (app.status === 1) enabled++;
             else if (app.status === 0 || app.status === 2) disabled++;
+        });
+
+        // 合并持久化的待升级状态：后端缓存过期（1h）后徽标仍可见；
+        // 当前版本已达到记录版本时说明已升级，自动清除记录
+        apps.forEach(function(app) {
+            var pendingVersion = pendingUpdates[app.app_id];
+            if (pendingVersion !== undefined) {
+                if (pendingVersion === app.version) {
+                    clearPendingUpdate(app.app_id);
+                } else {
+                    app.has_update = true;
+                }
+            }
         });
 
         apps = applySearch(apps);
@@ -669,6 +711,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     $.post('/api/admin/apps/' + appId + '/delete', function(res) {
                         layer.close(loadIdx);
                         if (res.code === 0) {
+                            clearPendingUpdate(appId);
                             layer.msg('删除成功', {icon:1});
                             layer.closeAll();
                             loadApps();
@@ -724,6 +767,8 @@ layui.use(['jquery', 'layer', 'form'], function(){
             layer.close(loadIdx);
             if (res.code !== 0) { layer.msg(res.message, {icon:2}); return; }
             var updates = res.data || [];
+            // 重建待升级状态（全量结果，含清空），供下次加载直接显示"有更新"徽标
+            rebuildPendingUpdates(updates);
             if (updates.length === 0) {
                 layer.msg('所有应用均为最新版本', {icon:1});
             } else {
@@ -881,6 +926,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                         success: function(res) {
                             layer.close(loadIdx);
                             if (res.code === 0) {
+                                clearPendingUpdate(appId);
                                 layer.msg('卸载成功', {icon:1, time:1500}, function() {
                                     layer.closeAll();
                                     loadApps();
@@ -899,6 +945,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                             try {
                                 var res = JSON.parse(xhr.responseText);
                                 if (res && res.code === 0) {
+                                    clearPendingUpdate(appId);
                                     layer.msg('卸载成功', {icon:1, time:1500}, function() {
                                         layer.closeAll();
                                         loadApps();
@@ -921,7 +968,35 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     };
 
-    window.upgradeApp = function(appId, appName, availableVersions) {
+    window.upgradeApp = function(appId, appName, availableVersions, skipStatusCheck) {
+        // 升级前检查应用状态：启用中的应用需先禁用（与卸载拦截一致），禁用成功后自动继续升级
+        if (!skipStatusCheck) {
+            var cachedApp = (installedAppsCache || []).find(function(a) { return a.app_id === appId; });
+            if (cachedApp && cachedApp.status === 1) {
+                layer.confirm('「' + appName + '」当前仍处于启用状态，请先禁用应用再进行升级操作。', {
+                    icon: 0,
+                    title: '操作提示',
+                    btn: ['禁用并继续升级', '取消']
+                }, function(idx) {
+                    layer.close(idx);
+                    var loadIdx = layer.load(2);
+                    $.post('/api/admin/apps/'+appId+'/disable', function(res) {
+                        layer.close(loadIdx);
+                        if (res.code === 0) {
+                            loadApps();
+                            if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                            layer.msg('已禁用应用，正在继续升级', {icon:1, time:1200}, function() {
+                                window.upgradeApp(appId, appName, availableVersions, true);
+                            });
+                        } else {
+                            layer.msg(res.message || '禁用失败', {icon:2});
+                        }
+                    });
+                });
+                return;
+            }
+        }
+
         // 若未传入版本列表，先调用 checkUpdates 获取
         if (!availableVersions || !availableVersions.length) {
             var loadIdx0 = layer.load(2);
@@ -1016,6 +1091,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
         $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
             layer.close(loadIdx);
             if (res.code === 0) {
+                clearPendingUpdate(appId);
                 layer.msg('升级成功，当前版本：v' + targetVersion, {icon:1}, function() {
                     loadApps();
                 });
@@ -1040,6 +1116,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
     function runAutoUpgradeStep(appId, appName, versions, step) {
         if (step >= versions.length) {
+            clearPendingUpdate(appId);
             layer.msg('已升级到最新版本', {icon:1}, function() {
                 loadApps();
             });
@@ -1054,6 +1131,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 runAutoUpgradeStep(appId, appName, versions, step + 1);
             } else if (res.code === 50010 && (res.message || '').indexOf('没有可用的更新') !== -1) {
                 // 已升级到最新版，后端提示无可用更新，视为升级完成
+                clearPendingUpdate(appId);
                 layer.msg('已升级到最新版本', {icon:1}, function() {
                     loadApps();
                 });
