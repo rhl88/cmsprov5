@@ -289,7 +289,12 @@ class AppServiceProvider extends ServiceProvider
                         ->any('{any}', function () {
                             abort(404);
                         })
-                        ->where('any', '.*');
+                        // 放行 api/ 前缀（通用规则，经用户确认 2026-09-03）：各应用的全局 API
+                        // 均以 api/ 为前缀注册且不带 domain 约束（本就全域名可访问），但其路由
+                        // 由应用 Provider 在 booted 阶段注册，时机上可能晚于本 catch-all。
+                        // catch-all 的意图是隔离子域名下的页面类请求（/admin、/user 等），
+                        // API 类请求交由路由表自然匹配；未匹配的 api/ 路径仍由框架返回 404。
+                        ->where('any', '^(?!api/).*');
                 });
             }
 
