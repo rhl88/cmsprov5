@@ -70,6 +70,7 @@
             table.render({
                 elem: '#terminal-table',
                 url: '/api/admin/menus/terminals',
+                request: { pageName: 'page', limitName: 'per_page' },
                 page: {
                     layout: ['count', 'prev', 'page', 'next', 'limit'],
                     groups: 5,

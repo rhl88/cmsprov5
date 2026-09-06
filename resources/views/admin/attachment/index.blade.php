@@ -396,6 +396,7 @@
         table.render({
             elem: '#att-table',
             url: '/api/admin/attachments',
+            request: { pageName: 'page', limitName: 'per_page' },
             page: { layout: ['count', 'prev', 'page', 'next', 'limit'], groups: 5, limit: 20, limits: [10, 20, 50, 100] },
             cols: cols,
             skin: false,

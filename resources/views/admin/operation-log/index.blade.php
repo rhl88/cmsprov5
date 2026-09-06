@@ -171,6 +171,7 @@
         table.render({
             elem: '#oplog-table',
             url: '/api/admin/operation-logs',
+            request: { pageName: 'page', limitName: 'per_page' },
             toolbar: '#oplog-toolbar',
             defaultToolbar: [{
                 title: '刷新',

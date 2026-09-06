@@ -222,6 +222,7 @@
         var inst = table.render({
             elem: '#user-table',
             url: '/api/admin/front-users',
+            request: { pageName: 'page', limitName: 'per_page' },
             page: {
                 layout: ['count', 'prev', 'page', 'next', 'limit'],
                 groups: 5,
@@ -614,7 +615,7 @@
                 var loading = layer.load();
                 $.ajax({
                     url: '/api/admin/front-users/batch-delete',
-                    type: 'DELETE',
+                    type: 'POST',
                     dataType: 'json',
                     contentType: 'application/json',
                     data: JSON.stringify({ ids: ids }),

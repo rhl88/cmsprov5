@@ -126,6 +126,7 @@
         var inst = table.render({
             elem: '#role-table',
             url: '/api/admin/roles',
+            request: { pageName: 'page', limitName: 'per_page' },
             page: {
                 layout: ['count', 'prev', 'page', 'next', 'limit'],
                 groups: 5,

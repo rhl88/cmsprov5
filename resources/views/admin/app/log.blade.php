@@ -132,6 +132,7 @@ layui.use(['table', 'form', 'jquery', 'layer'], function(){
     table.render({
         elem: '#logTable',
         url: '/api/admin/app-logs',
+        request: { pageName: 'page', limitName: 'per_page' },
         page: true,
         limit: 15,
         limits: [10, 15, 30, 50],

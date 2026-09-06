@@ -194,6 +194,7 @@
         var inst = table.render({
             elem: '#user-table',
             url: '/api/admin/users',
+            request: { pageName: 'page', limitName: 'per_page' },
             page: {
                 layout: ['count', 'prev', 'page', 'next', 'limit'],
                 groups: 5,

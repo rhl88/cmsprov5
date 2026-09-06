@@ -81,6 +81,7 @@
         var inst = table.render({
             elem: '#model-table',
             url: '/api/admin/content-models',
+            request: { pageName: 'page', limitName: 'per_page' },
             page: {
                 layout: ['count', 'prev', 'page', 'next', 'limit'],
                 groups: 5,

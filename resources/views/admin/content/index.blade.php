@@ -191,6 +191,7 @@
         var inst = table.render({
             elem: '#content-table',
             url: '/api/admin/contents',
+            request: { pageName: 'page', limitName: 'per_page' },
             page: {
                 layout: ['count', 'prev', 'page', 'next', 'limit'],
                 groups: 5,

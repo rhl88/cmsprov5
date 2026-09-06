@@ -131,6 +131,7 @@
         var inst = table.render({
             elem: '#group-table',
             url: '/api/admin/user-groups',
+            request: { pageName: 'page', limitName: 'per_page' },
             page: {
                 layout: ['count', 'prev', 'page', 'next', 'limit'],
                 groups: 5,
