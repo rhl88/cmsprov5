@@ -120,6 +120,13 @@ body,
 
 }
 
+/** 修正：pear menu 模块会在 #sideMenu 内部再渲染一层 .layui-side-scroll 作为菜单滚动容器，
+    上面的 calc(100% - 60px) 只应作用于外层（扣除 logo 的 60px 高度），
+    内层被再次扣减 60px 会导致菜单可视区缩短、底部留白且部分菜单项被截断 */
+.pear-admin .layui-side-scroll .layui-side-scroll {
+	height: 100% !important;
+}
+
 .pear-admin .layui-header .layui-nav .layui-nav-item>a {
 	color: black;
 	font-size: 15px;

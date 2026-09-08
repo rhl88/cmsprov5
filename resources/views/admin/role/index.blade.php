@@ -160,7 +160,7 @@
             var id = this.value;
             $.ajax({
                 url: '/api/admin/roles/' + id + '/status',
-                type: 'POST',
+                type: 'PUT',
                 dataType: 'json',
                 contentType: 'application/json',
                 data: JSON.stringify({ status: obj.elem.checked ? 1 : 0 }),

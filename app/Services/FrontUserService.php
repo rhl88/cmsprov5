@@ -126,6 +126,7 @@ class FrontUserService
         }
 
         $updateData = [
+            'username' => $data['username'] ?? $user->username,
             'email' => $data['email'] ?? $user->email,
             'phone' => $data['phone'] ?? $user->phone,
             'nickname' => $data['nickname'] ?? $user->nickname,

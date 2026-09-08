@@ -17,6 +17,7 @@ class UpdateUserRequest extends FormRequest
 
         return [
             'name' => 'required|string|max:50',
+            'username' => 'nullable|string|max:50|unique:admin_users,username,'.$userId,
             'email' => 'nullable|email|max:100|unique:admin_users,email,'.$userId,
             'phone' => 'nullable|string|max:20',
             'avatar' => 'nullable|string|max:255',
@@ -32,6 +33,7 @@ class UpdateUserRequest extends FormRequest
     {
         return [
             'name' => '姓名',
+            'username' => '用户名',
             'email' => '邮箱',
             'phone' => '手机号',
             'avatar' => '头像',
@@ -45,6 +47,8 @@ class UpdateUserRequest extends FormRequest
         return [
             'name.required' => ':attribute不能为空',
             'name.max' => ':attribute不能超过:max个字符',
+            'username.unique' => ':attribute已存在，请更换',
+            'username.max' => ':attribute不能超过:max个字符',
             'email.email' => ':attribute格式不正确',
             'email.unique' => ':attribute已存在，请更换',
             'email.max' => ':attribute不能超过:max个字符',

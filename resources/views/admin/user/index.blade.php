@@ -234,7 +234,7 @@
             var id = this.value;
             $.ajax({
                 url: '/api/admin/users/' + id + '/status',
-                type: 'POST',
+                type: 'PUT',
                 dataType: 'json',
                 contentType: 'application/json',
                 data: JSON.stringify({ status: obj.elem.checked ? 1 : 0 }),
@@ -583,7 +583,7 @@
                 var loading = layer.load();
                 $.ajax({
                     url: '/api/admin/users/batch-delete',
-                    type: 'DELETE',
+                    type: 'POST',
                     dataType: 'json',
                     contentType: 'application/json',
                     data: JSON.stringify({ ids: ids }),

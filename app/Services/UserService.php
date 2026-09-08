@@ -117,6 +117,7 @@ class UserService
 
         $updateData = [
             'name' => $data['name'],
+            'username' => $data['username'] ?? $user->username,
             'email' => $data['email'] ?? null,
             'phone' => $data['phone'] ?? null,
             'avatar' => $data['avatar'] ?? null,

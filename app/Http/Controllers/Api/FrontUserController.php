@@ -54,6 +54,7 @@ class FrontUserController extends Controller
     public function update(Request $request, $id)
     {
         $validated = $request->validate([
+            'username' => 'nullable|string|max:50|alpha_dash',
             'email' => 'nullable|string|max:100|email',
             'phone' => 'nullable|string|max:20',
             'password' => 'nullable|string|min:6|max:20',
