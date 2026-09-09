@@ -170,6 +170,199 @@
     };
     </script>
     <script>
+    // 后台界面主题设置（菜单风格/顶栏风格/主题颜色/更多设置）——保存到系统，不做浏览器记录
+    // 实现：拦截 Pear Admin 对主题 key 的 localStorage 读写（内存存取 + 变更同步服务端），
+    // 并清理历史浏览器记录。主题值内联注入，避免刷新闪变；页面异步拉取兜底（无内联值时）。
+    (function() {
+        var THEME_KEYS = ['theme-color', 'theme-color-color', 'theme-color-second', 'theme-menu', 'theme-header', 'theme-banner', 'control', 'footer', 'muilt-tab', 'auto-head', 'dark'];
+        // localStorage 键 -> config_items code 映射（用于服务端同步）
+        var KEY_CODE_MAP = {
+            'theme-menu': 'theme_menu',
+            'theme-header': 'theme_header',
+            'theme-color': 'theme_color',
+            'theme-banner': 'theme_banner',
+            'footer': 'theme_footer',
+            'control': 'theme_control',
+            'muilt-tab': 'theme_multi_tab',
+            'dark': 'theme_dark'
+        };
+        // 内联主题值（config_items theme 分组；子页面不注入，直接复用已初始化的内存值）
+        var serverValues = @json(isset($themeSettings) ? $themeSettings : null);
+        var memory = {};
+        var booted = window.__cmsproThemeBooted === true;
+        // 原生 Storage 方法引用（模块级）：purgeLegacy 清理真实 localStorage 时必须用原生方法，
+        // 若误用拦截后的 removeItem 会把刚初始化的 memory 清空，导致主题回退默认值并覆盖服务端保存
+        var rawGet = Storage.prototype.getItem;
+        var rawSet = Storage.prototype.setItem;
+        var rawRemove = Storage.prototype.removeItem;
+
+        // 初始化内存值：以内联服务端值为准（无则用空，Pear 会回填默认值）
+        function initMemory() {
+            if (!serverValues) return;
+            memory['theme-menu'] = serverValues['theme_menu'];
+            memory['theme-header'] = serverValues['theme_header'];
+            memory['theme-color'] = serverValues['theme_color'];
+            memory['theme-banner'] = serverValues['theme_banner'] === '1' ? 'true' : (serverValues['theme_banner'] === '0' ? 'false' : serverValues['theme_banner']);
+            memory['footer'] = serverValues['theme_footer'] === '1' ? 'true' : (serverValues['theme_footer'] === '0' ? 'false' : serverValues['theme_footer']);
+            memory['control'] = serverValues['theme_control'] === '1' ? 'true' : (serverValues['theme_control'] === '0' ? 'false' : serverValues['theme_control']);
+            memory['muilt-tab'] = serverValues['theme_multi_tab'] === '1' ? 'true' : (serverValues['theme_multi_tab'] === '0' ? 'false' : serverValues['theme_multi_tab']);
+            memory['dark'] = serverValues['theme_dark'] === '1' ? 'true' : (serverValues['theme_dark'] === '0' ? 'false' : serverValues['theme_dark']);
+        }
+
+        // 初始化同步基线：与内存一致的回写不触发服务端请求
+        function initBaseline() {
+            Object.keys(KEY_CODE_MAP).forEach(function(k) {
+                if (memory[k] !== undefined) {
+                    baseline[KEY_CODE_MAP[k]] = memory[k] === 'true' ? '1' : (memory[k] === 'false' ? '0' : memory[k]);
+                }
+            });
+        }
+
+        // 在途同步请求数：刷新页面前等待其完成，避免保存结果丢失
+        var pendingPosts = 0;
+        var anyPostFailed = false;
+        // 同步就绪门闩：基线未建立前（内存值尚未确定），回写只改内存不同步服务端，防止初始化默认值覆盖已保存配置
+        var syncReady = false;
+
+        function postSettings(codes) {
+            pendingPosts++;
+            try {
+                var xhr = new XMLHttpRequest();
+                xhr.open('POST', '/api/admin/theme-settings', true);
+                xhr.setRequestHeader('Content-Type', 'application/json');
+                xhr.setRequestHeader('X-CSRF-TOKEN', '{{ csrf_token() }}');
+                xhr.onreadystatechange = function() {
+                    if (xhr.readyState !== 4) return;
+                    pendingPosts--;
+                    if (xhr.status < 200 || xhr.status >= 300) anyPostFailed = true;
+                };
+                xhr.send(JSON.stringify({ settings: codes }));
+            } catch (e) {
+                pendingPosts--;
+                anyPostFailed = true;
+            }
+        }
+
+        // 已同步基线：内存值与基线一致则不再发请求（初始化回写、重复点击不产生冗余同步）
+        var baseline = {};
+
+        function syncToServer(key, value) {
+            if (!syncReady) return;
+            var code = KEY_CODE_MAP[key];
+            if (!code) return;
+            var mapped = value === 'true' ? '1' : (value === 'false' ? '0' : value);
+            if (baseline[code] === mapped) return;
+            baseline[code] = mapped;
+            var payload = {};
+            payload[code] = mapped;
+            postSettings(payload);
+        }
+
+        // 供 Pear Admin 保存按钮调用：等待在途同步请求完成，并将实际保存结果回传（true=全部成功）
+        window.__cmsproThemeFlush = function (done) {
+            anyPostFailed = false;
+            var finish = function() {
+                if (done) done(!anyPostFailed);
+            };
+            if (pendingPosts <= 0) {
+                finish();
+                return;
+            }
+            var timer = setInterval(function() {
+                if (pendingPosts <= 0) {
+                    clearInterval(timer);
+                    finish();
+                }
+            }, 50);
+            // 兜底：最多等待 3 秒，超时按实际失败情况返回
+            setTimeout(function() {
+                clearInterval(timer);
+                finish();
+            }, 3000);
+        };
+
+        // 一次性拦截 localStorage 的主题 key 读写
+        function interceptStorage() {
+            Storage.prototype.getItem = function(k) {
+                if (THEME_KEYS.indexOf(k) !== -1) {
+                    return Object.prototype.hasOwnProperty.call(memory, k) ? memory[k] : null;
+                }
+                return rawGet.call(this, k);
+            };
+            Storage.prototype.setItem = function(k, v) {
+                if (THEME_KEYS.indexOf(k) !== -1) {
+                    memory[k] = v == null ? null : String(v);
+                    syncToServer(k, memory[k]);
+                    // 清理可能残留的历史浏览器记录
+                    try { rawRemove.call(this, k); } catch (e) {}
+                    return;
+                }
+                rawSet.call(this, k, v);
+            };
+            Storage.prototype.removeItem = function(k) {
+                if (THEME_KEYS.indexOf(k) !== -1) {
+                    delete memory[k];
+                    return;
+                }
+                rawRemove.call(this, k);
+            };
+        }
+
+        // 一次性清理历史浏览器记录（这些 key 曾保存在 localStorage 中）
+        // 注意：必须用原生 removeItem 操作真实 localStorage；此时拦截已生效，
+        // 直接调 localStorage.removeItem 会走拦截分支误删 memory 中的服务端保存值
+        function purgeLegacy() {
+            try {
+                THEME_KEYS.forEach(function(k) { rawRemove.call(localStorage, k); });
+            } catch (e) {}
+        }
+
+        if (!window.__cmsproThemeIntercepted) {
+            window.__cmsproThemeIntercepted = true;
+            if (!booted) {
+                initMemory();
+                initBaseline();
+                interceptStorage();
+                purgeLegacy();
+                syncReady = true;
+                window.__cmsproThemeBooted = true;
+            } else {
+                // 子页面（iframe）场景：内存值由父页面初始化，仅清理历史记录
+                purgeLegacy();
+            }
+        }
+
+        // 无内联值时（子页面），从服务端拉取兜底
+        if (!serverValues && !window.__cmsproThemeLoaded) {
+            window.__cmsproThemeLoaded = true;
+            try {
+                var xhr = new XMLHttpRequest();
+                xhr.open('GET', '/api/admin/theme-settings?time=' + Date.now(), true);
+                xhr.onreadystatechange = function() {
+                    if (xhr.readyState !== 4) return;
+                    if (xhr.status < 200 || xhr.status >= 300) { syncReady = true; return; }
+                    try {
+                        var res = JSON.parse(xhr.responseText);
+                        if (res && res.code === 0 && res.data) {
+                            memory['theme-menu'] = res.data['theme_menu'];
+                            memory['theme-header'] = res.data['theme_header'];
+                            memory['theme-color'] = res.data['theme_color'];
+                            memory['theme-banner'] = res.data['theme_banner'] === '1' ? 'true' : (res.data['theme_banner'] === '0' ? 'false' : res.data['theme_banner']);
+                            memory['footer'] = res.data['theme_footer'] === '1' ? 'true' : (res.data['theme_footer'] === '0' ? 'false' : res.data['theme_footer']);
+                            memory['control'] = res.data['theme_control'] === '1' ? 'true' : (res.data['theme_control'] === '0' ? 'false' : res.data['theme_control']);
+                            memory['muilt-tab'] = res.data['theme_multi_tab'] === '1' ? 'true' : (res.data['theme_multi_tab'] === '0' ? 'false' : res.data['theme_multi_tab']);
+                            memory['dark'] = res.data['theme_dark'] === '1' ? 'true' : (res.data['theme_dark'] === '0' ? 'false' : res.data['theme_dark']);
+                            initBaseline();
+                        }
+                        syncReady = true;
+                    } catch (e) { syncReady = true; }
+                };
+                xhr.send();
+            } catch (e) {}
+        }
+    })();
+    </script>
+    <script>
     layui.use(['element', 'toast', 'admin', 'form', 'jquery', 'button', 'popup'], function() {
         var toast = layui.toast;
         var $ = layui.jquery;
@@ -222,8 +415,8 @@
             }
         });
 
-        admin.setConfigurationPath("{{ url('/api/admin/config.json') }}");
-        localStorage.removeItem('muilt-tab');
+        // 加时间戳防止浏览器缓存旧配置（配合后端 no-store 头双保险）
+        admin.setConfigurationPath("{{ url('/api/admin/config.json') }}?time=" + Date.now());
         admin.render();
 
         function highlightCurrentMenu() {

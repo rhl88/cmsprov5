@@ -71,7 +71,9 @@ class ConfigController extends Controller
             ],
         ];
 
-        return response()->json($config);
+        // 配置依赖数据库实时数据（如主题设置），禁止浏览器缓存，避免保存后刷新拿到旧配置
+        return response()->json($config)->header('Cache-Control', 'no-store, no-cache, must-revalidate')
+            ->header('Pragma', 'no-cache');
     }
 
     public function menus(): JsonResponse

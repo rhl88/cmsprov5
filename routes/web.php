@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Admin\ConfigController;
+use App\Http\Controllers\Admin\ThemeSettingController;
 use App\Http\Controllers\Admin\ViewController;
 use App\Http\Controllers\Api\AppController;
 use App\Http\Controllers\Api\AttachmentController;
@@ -209,6 +210,10 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
 
     // 缓存清除
     Route::get('cache/clear', [ConfigController::class, 'clearCache']);
+
+    // 后台界面主题设置（保存到系统，不做浏览器记录）
+    Route::get('theme-settings', [ThemeSettingController::class, 'show']);
+    Route::post('theme-settings', [ThemeSettingController::class, 'update']);
 
     // 用户管理
     Route::prefix('users')->controller(UserController::class)->group(function () {

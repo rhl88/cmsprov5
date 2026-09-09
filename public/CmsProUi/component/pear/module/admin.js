@@ -690,6 +690,11 @@ layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', '
 				'</div>\n' +
 				'</div>';
 
+			// 底部保存按钮：点击各项仅记录待保存项，保存后统一生效
+			var saveHtml = '<div class="pearone-color" style="text-align:center;padding:10px 0;">\n' +
+				'<button type="button" class="pear-btn pear-btn-primary layui-btn-fluid" data-theme-save>保 存</button>\n' +
+				'</div>';
+
 			layer.open({
 				type: 1,
 				offset: 'r',
@@ -701,7 +706,7 @@ layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', '
 				anim: -1,
 				skin: 'layer-anim-right',
 				move: false,
-				content: menuHtml + headHtml + buildColorHtml() + moreHtml,
+				content: menuHtml + headHtml + buildColorHtml() + moreHtml + saveHtml,
 				success: function (layero, index) {
 
 					form.render();
@@ -734,34 +739,94 @@ layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', '
 						});
 					})
 
+					// 开关类：仅记录待保存项，保存后统一生效（switch 会标记 pendingTheme.reload）
 					form.on('switch(control)', function (data) {
-						localStorage.setItem("control", this.checked);
-						window.location.reload();
+						pendingTheme.control = this.checked;
+						pendingTheme.reload = true;
 					})
 
 					form.on('switch(muilt-tab)', function (data) {
-						localStorage.setItem("muilt-tab", this.checked);
-						window.location.reload();
-					})
-
-					form.on('switch(auto-head)', function (data) {
-						localStorage.setItem("auto-head", this.checked);
-						pearAdmin.changeTheme();
+						pendingTheme['muilt-tab'] = this.checked;
+						pendingTheme.reload = true;
 					})
 
 					form.on('switch(banner)', function (data) {
-						localStorage.setItem("theme-banner", this.checked);
-						pearAdmin.bannerSkin(this.checked);
+						pendingTheme['theme-banner'] = this.checked;
 					})
 
 					form.on('switch(footer)', function (data) {
-						localStorage.setItem("footer", this.checked);
-						pearAdmin.footer(this.checked);
+						pendingTheme.footer = this.checked;
 					})
 
 					form.on('switch(dark)', function (data) {
-						localStorage.setItem("dark", this.checked);
-						pearAdmin.switchTheme(this.checked);
+						pendingTheme.dark = this.checked;
+					})
+
+					// 保存按钮：统一写入并生效；涉及菜单分割/多选项卡时刷新页面（原逻辑即整页生效）
+					body.on('click', '[data-theme-save]', function () {
+						var needReload = pendingTheme.reload === true;
+						var hasPending = pendingTheme['theme-color'] !== undefined
+							|| pendingTheme['theme-menu'] !== undefined
+							|| pendingTheme['theme-header'] !== undefined
+							|| pendingTheme['theme-banner'] !== undefined
+							|| pendingTheme.footer !== undefined
+							|| pendingTheme.dark !== undefined
+							|| pendingTheme.control !== undefined
+							|| pendingTheme['muilt-tab'] !== undefined;
+						// 无待保存项：不提示不刷新
+						if (!hasPending) return;
+
+						if (pendingTheme['theme-color'] !== undefined) {
+							localStorage.setItem("theme-color", pendingTheme['theme-color'].id);
+							localStorage.setItem("theme-color-color", pendingTheme['theme-color'].color);
+							localStorage.setItem("theme-color-second", pendingTheme['theme-color'].second);
+							pearAdmin.changeTheme();
+						}
+						if (pendingTheme['theme-menu'] !== undefined) {
+							localStorage.setItem("theme-menu", pendingTheme['theme-menu']);
+							pearAdmin.menuSkin(pendingTheme['theme-menu']);
+						}
+						if (pendingTheme['theme-header'] !== undefined) {
+							localStorage.setItem("theme-header", pendingTheme['theme-header']);
+							localStorage.setItem("auto-head", pendingTheme['theme-header'] === "auto-theme");
+							pearAdmin.changeTheme();
+							pearAdmin.headerSkin(pendingTheme['theme-header']);
+						}
+						if (pendingTheme['theme-banner'] !== undefined) {
+							localStorage.setItem("theme-banner", pendingTheme['theme-banner']);
+							pearAdmin.bannerSkin(pendingTheme['theme-banner']);
+						}
+						if (pendingTheme.footer !== undefined) {
+							localStorage.setItem("footer", pendingTheme.footer);
+							pearAdmin.footer(pendingTheme.footer);
+						}
+						if (pendingTheme.dark !== undefined) {
+							localStorage.setItem("dark", pendingTheme.dark);
+							pearAdmin.switchTheme(pendingTheme.dark);
+						}
+						if (pendingTheme.control !== undefined) {
+							localStorage.setItem("control", pendingTheme.control);
+						}
+						if (pendingTheme['muilt-tab'] !== undefined) {
+							localStorage.setItem("muilt-tab", pendingTheme['muilt-tab']);
+						}
+
+						// 有待保存项时触发同步保存；按实际结果提示，成功后延迟刷新（让用户看到提示），失败不刷新
+						var showAndReload = function (success) {
+							if (success) {
+								layer.msg('保存成功', { icon: 1, time: 1000 }, function () {
+									resetPendingTheme();
+									if (needReload) window.location.reload();
+								});
+							} else {
+								layer.msg('保存失败，请重试', { icon: 2, time: 2000 });
+							}
+						};
+						if (window.__cmsproThemeFlush) {
+							window.__cmsproThemeFlush(showAndReload);
+						} else {
+							showAndReload(true);
+						}
 					})
 
 					if (localStorage.getItem('theme-banner') === 'true') {
@@ -799,27 +864,25 @@ layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', '
 			});
 		});
 
+		// 待保存暂存区：点击面板各项仅记录选中值，保存后统一写入并生效
+		var pendingTheme = {};
+
+		function resetPendingTheme() {
+			pendingTheme = {};
+		}
+
 		body.on('click', '[data-select-bgcolor]', function () {
 			var theme = $(this).attr('data-select-bgcolor');
 			$('[data-select-bgcolor]').removeClass("layui-this");
 			$(this).addClass("layui-this");
-			localStorage.setItem("theme-menu", theme);
-			pearAdmin.menuSkin(theme);
+			pendingTheme['theme-menu'] = theme;
 		});
 
 		body.on('click', '[data-select-header]', function () {
 			var headerColor = $(this).attr('data-select-header');
 			$('[data-select-header]').removeClass("layui-this");
 			$(this).addClass("layui-this");
-			localStorage.setItem("theme-header", headerColor);
-			if (headerColor == "auto-theme") {
-				localStorage.setItem("auto-head", true);
-				pearAdmin.changeTheme();
-			} else {
-				localStorage.setItem("auto-head", false);
-				pearAdmin.changeTheme();
-			}
-			pearAdmin.headerSkin(headerColor);
+			pendingTheme['theme-header'] = headerColor;
 		});
 
 		body.on('click', '.select-color-item', function () {
@@ -827,10 +890,7 @@ layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', '
 			$(this).addClass("layui-icon").addClass("layui-icon-ok");
 			var colorId = $(".select-color-item.layui-icon-ok").attr("color-id");
 			var currentColor = getColorById(colorId);
-			localStorage.setItem("theme-color", currentColor.id);
-			localStorage.setItem("theme-color-color", currentColor.color);
-			localStorage.setItem("theme-color-second", currentColor.second);
-			pearAdmin.changeTheme();
+			pendingTheme['theme-color'] = currentColor;
 		});
 
 		function getColorById(id) {

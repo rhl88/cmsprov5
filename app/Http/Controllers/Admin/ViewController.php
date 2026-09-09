@@ -73,7 +73,17 @@ class ViewController extends Controller
 
     public function index()
     {
-        return view('layouts.admin');
+        // 内联注入后台界面主题设置（保存到系统，避免每次加载异步拉取造成闪变）
+        $themeSettings = \Illuminate\Support\Facades\DB::table('config_items')
+            ->whereIn('code', [
+                'theme_menu', 'theme_header', 'theme_color', 'theme_banner',
+                'theme_footer', 'theme_control', 'theme_multi_tab', 'theme_dark',
+            ])
+            ->where('status', 1)
+            ->pluck('value', 'code')
+            ->toArray();
+
+        return view('layouts.admin', ['themeSettings' => $themeSettings]);
     }
 
     public function dashboard()
