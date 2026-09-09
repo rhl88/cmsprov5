@@ -173,8 +173,9 @@ class AppManagerService
             return ApiResponse::error(50007, '当前状态不允许启用');
         }
 
-        // 检测前台路由冲突
-        $routeConflictCheck = $this->checkHomeRoutesConflict($app);
+        // 检测前台路由冲突（按应用实际访问模式解析路由占用）
+        $routeConflictCheck = app(AppRouteConflictDetector::class)
+            ->detect($appId, $app->manifest ?? [], '请先禁用冲突应用后再启用本应用。');
         if ($routeConflictCheck !== null) {
             return $routeConflictCheck;
         }
@@ -666,62 +667,6 @@ class AppManagerService
                 }
             }
         }
-    }
-
-    /**
-     * 检测前台路由冲突。
-     *
-     * 遍历所有已启用的应用，读取其 manifest 中的 home_routes 字段，
-     * 与待启用应用的 home_routes 比对，发现相同路径时返回冲突详情。
-     */
-    protected function checkHomeRoutesConflict(AppModel $app): ?array
-    {
-        $manifest = $app->manifest ?? [];
-        $newRoutes = $manifest['home_routes'] ?? [];
-        if (empty($newRoutes)) {
-            return null;
-        }
-
-        $conflicts = [];
-        $appId = $app->app_id;
-
-        // 仅检查已启用的应用（未启用的应用路由不会注册，不会冲突）
-        $enabledApps = AppModel::where('status', AppStatus::ENABLED)
-            ->where('app_id', '!=', $appId)
-            ->get();
-
-        foreach ($enabledApps as $otherApp) {
-            $otherManifest = $otherApp->manifest ?? [];
-            $otherRoutes = $otherManifest['home_routes'] ?? [];
-            if (empty($otherRoutes)) {
-                continue;
-            }
-
-            foreach ($newRoutes as $path => $title) {
-                if (isset($otherRoutes[$path])) {
-                    $conflicts[] = [
-                        'path' => $path,
-                        'current_app' => $otherManifest['name'] ?? $otherApp->app_id,
-                        'current_title' => $otherRoutes[$path],
-                        'incoming_app' => $manifest['name'] ?? $appId,
-                        'incoming_title' => $title,
-                    ];
-                }
-            }
-        }
-
-        if (empty($conflicts)) {
-            return null;
-        }
-
-        // 构建冲突提示信息
-        $lines = [];
-        foreach ($conflicts as $i => $c) {
-            $lines[] = ($i + 1) . ". 路由 {$c['path']}：已被「{$c['current_app']}」占用（{$c['current_title']}），与「{$c['incoming_app']}」冲突（{$c['incoming_title']}）";
-        }
-        $message = "检测到前台路由冲突：\n" . implode("\n", $lines) . "\n请先禁用冲突应用后再启用本应用。";
-
-        return ApiResponse::error(50019, $message, ['conflicts' => $conflicts]);
     }
 
     /**
