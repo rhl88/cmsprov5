@@ -88,6 +88,27 @@
     .app-tab:hover { color: #1e9fff; }
     .app-tab.active { color: #1e9fff; }
     .app-tab.active::after { content: ''; position: absolute; bottom: -2px; left: 0; right: 0; height: 2px; background: #1e9fff; }
+    /* ===== 显示模式切换与列表模式样式 ===== */
+    .app-view-toggle { display: flex; align-items: center; gap: 4px; }
+    .app-view-btn { padding: 5px 12px; font-size: 13px; color: #666; cursor: pointer; background: none; border: 1px solid #e6e6e6; transition: all 0.2s; }
+    .app-view-btn i { margin-right: 4px; }
+    .app-view-btn:first-child { border-radius: 4px 0 0 4px; }
+    .app-view-btn:last-child { border-radius: 0 4px 4px 0; border-left: none; }
+    .app-view-btn.active { color: #fff; background: #1e9fff; border-color: #1e9fff; }
+    .app-list-wrap { display: none;  overflow-x: auto; background: #fff; border: 1px solid #e6e6e6; border-radius: 8px; }
+    .app-list-wrap table { width: 100%; border-collapse: collapse; }
+    .app-list-wrap th, .app-list-wrap td { border-bottom: 1px solid #e8e8e8; padding: 12px 14px; text-align: left; font-size: 13px; color: #333; vertical-align: middle; }
+    .app-list-wrap th { background: #f7f8fa; color: #666; font-weight: 600; white-space: nowrap; }
+    .app-list-wrap tbody tr:hover td { background: #fafafa; }
+    .app-list-wrap tbody tr:last-child td { border-bottom: none; }
+    .app-list-icon { display: inline-flex; width: 32px; height: 32px; border-radius: 8px; align-items: center; justify-content: center; font-size: 15px; color: #fff; background: #f0f0f0; overflow: hidden; flex-shrink: 0; }
+    .app-list-icon img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; }
+    .app-list-name { font-weight: 600; color: #333; }
+    .app-list-desc { color: #999; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .app-list-actions { display: flex; gap: 6px; flex-wrap: nowrap; white-space: nowrap; }
+    .app-list-software { display: flex; align-items: center; gap: 10px; }
+    .app-list-feature { display: inline-flex; gap: 6px; align-items: center; }
+    .app-list-feature .app-card-backup-btn, .app-list-feature .app-card-doc-btn { margin-left: 0; }
     </style>
     @include('admin.partials.permission-script')
 </head>
@@ -117,8 +138,13 @@
             <div class="app-tabs" id="appTabs">
                 <button class="app-tab active" data-tab="installed">已安装</button>
                 <button class="app-tab" data-tab="uninstalled">未安装</button>
+                <div class="app-view-toggle" id="appViewToggle" style="margin-left:auto;align-self:center;padding-bottom:6px;" title="显示模式">
+                    <button class="app-view-btn active" data-view="card"><i class="fa fa-th-large"></i>卡片</button>
+                    <button class="app-view-btn" data-view="list"><i class="fa fa-list"></i>列表</button>
+                </div>
             </div>
             <div class="app-card-wrap" id="appList"></div>
+            <div class="app-list-wrap" id="appListTable"></div>
             <div class="app-empty" id="appEmpty" style="display:none;">
                 <i class="fa fa-puzzle-piece"></i>
                 <p id="emptyText">暂无已安装的应用</p>
@@ -194,9 +220,9 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     layer.msg('应用已启用', {icon: 1});
                 } else {
                     layer.msg(res.message || '启用失败', {icon: 2});
-                }
-                loadApps();
-                if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                 }
+                 loadApps();
+                 if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
             });
         });
     }
@@ -390,6 +416,71 @@ layui.use(['jquery', 'layer', 'form'], function(){
     var allAvailableApps = null;
     var installedAppsCache = [];
     var appSearchKeyword = '';
+    var currentViewMode = 'card';
+
+    // 切换显示模式（卡片/列表）：重新渲染当前 Tab 数据（容器显隐由渲染函数控制）
+    function applyViewMode() {
+        if (currentTab === 'installed') {
+            renderInstalledApps(installedAppsCache);
+        } else {
+            renderUninstalledApps(allAvailableApps ? (allAvailableApps.uninstalled_apps || []) : []);
+        }
+    }
+
+    var appViewModeItemId = null;
+
+    $('#appViewToggle').on('click', '.app-view-btn', function() {
+        var mode = $(this).data('view');
+        if (mode === currentViewMode) return;
+        $('#appViewToggle .app-view-btn').removeClass('active');
+        $(this).addClass('active');
+        currentViewMode = mode;
+        applyViewMode();
+
+        // 保存到系统（config_items，全局共享）；首次保存前需先拿到配置项 id
+        if (appViewModeItemId) {
+            saveViewMode();
+        } else {
+            $.get('/api/admin/config-items', { keyword: 'admin_app_view_mode' }, function(res) {
+                if (res.code === 0 && Array.isArray(res.data) && res.data.length) {
+                    appViewModeItemId = res.data[0].id;
+                    saveViewMode();
+                } else {
+                    layer.msg('显示模式保存失败：未找到配置项', {icon: 2});
+                }
+            }).fail(function() { layer.msg('显示模式保存失败', {icon: 2}); });
+        }
+    });
+
+    // 将当前显示模式持久化到系统配置（失败时回滚按钮状态并提示）
+    function saveViewMode() {
+        var prevMode = (currentViewMode === 'card') ? 'list' : 'card';
+        $.ajax({
+            url: '/api/admin/config-items/batch',
+            type: 'POST',
+            dataType: 'json',
+            contentType: 'application/json',
+            data: JSON.stringify({ items: [{ id: appViewModeItemId, value: currentViewMode }] }),
+            success: function(res) {
+                if (res.code !== 0) {
+                    rollbackViewMode(prevMode);
+                    layer.msg(res.message || '显示模式保存失败', {icon: 2});
+                }
+            },
+            error: function() {
+                rollbackViewMode(prevMode);
+                layer.msg('显示模式保存失败', {icon: 2});
+            }
+        });
+    }
+
+    // 保存失败时回滚 UI 到上一个模式
+    function rollbackViewMode(mode) {
+        currentViewMode = mode;
+        $('#appViewToggle .app-view-btn').removeClass('active')
+            .filter('[data-view="' + mode + '"]').addClass('active');
+        applyViewMode();
+    }
 
     // 按关键词过滤应用（匹配名称/ID/描述/作者）
     function applySearch(apps) {
@@ -515,6 +606,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
         if (apps.length === 0) {
             $('#appList').html('');
+            $('#appListTable').html('').hide();
             $('#appEmpty').show();
             if (appSearchKeyword) {
                 $('#emptyText').text('未找到匹配「' + appSearchKeyword + '」的应用');
@@ -530,6 +622,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
         $('#appEmpty').hide();
 
         var html = '';
+        var listRows = '';
         apps.forEach(function(app, idx) {
                 var statusBadge = '';
                 if (app.status === 1) { statusBadge = '<span class="app-card-badge enabled">已启用</span>'; }
@@ -580,9 +673,34 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     + '<div class="app-card-desc">'+(app.description||'')+'</div>'
                     + '<div class="app-card-actions">'+actions+'</div>'
                     + '</div>';
+
+                // 列表模式行：软件（图标+名称+版本）/功能/状态/作者/描述/操作
+                listRows += '<tr>'
+                    + '<td><div class="app-list-software">'
+                    + '<span class="app-list-icon">' + renderAppIcon(app.icon, app.icon_url) + '</span>'
+                    + '<span class="app-list-name">' + app.name + '</span>'
+                    + '<span class="app-card-version">v'+app.version+'</span>'
+                    + (app.is_system ? '<span style="background:#e3f2fd;color:#1976d2;padding:2px 8px;border-radius:10px;font-size:12px;">系统</span>' : '')
+                    + (app.has_update ? '<span style="background:#fff3e0;color:#ff9800;padding:2px 8px;border-radius:10px;font-size:12px;">有更新</span>' : '')
+                    + '</div></td>'
+                    + '<td><div class="app-list-feature">'
+                    + '<span class="app-card-backup-btn" onclick="openBackupDialog(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-database"></i> 备份</span>'
+                    + '<span class="app-card-doc-btn" onclick="openAppDocs(\''+app.app_id+'\',\''+app.name.replace(/'/g, "\\'")+'\')"><i class="fa fa-book"></i> 文档</span>'
+                    + '</div></td>'
+                    + '<td>' + statusBadge + '</td>'
+                    + '<td>' + (app.author || '-') + '</td>'
+                    + '<td><div class="app-list-desc" title="'+(app.description||'').replace(/"/g, '&quot;')+'">'+(app.description||'')+'</div></td>'
+                    + '<td><div class="app-list-actions">' + actions + '</div></td>'
+                    + '</tr>';
             });
 
-            $('#appList').html(html);
+            if (currentViewMode === 'list') {
+                $('#appList').html('').hide();
+                $('#appListTable').html('<table><thead><tr><th>软件</th><th>功能</th><th>状态</th><th>作者</th><th>描述</th><th>操作</th></tr></thead><tbody>' + listRows + '</tbody></table>').show();
+            } else {
+                $('#appListTable').html('').hide();
+                $('#appList').html(html).show();
+            }
             $('#enabledCount').text(enabled);
             $('#disabledCount').text(disabled);
     }
@@ -592,6 +710,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
         if (apps.length === 0) {
             $('#appList').html('');
+            $('#appListTable').html('').hide();
             $('#appEmpty').show();
             if (appSearchKeyword) {
                 $('#emptyText').text('未找到匹配「' + appSearchKeyword + '」的应用');
@@ -605,6 +724,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
         $('#appEmpty').hide();
 
         var html = '';
+        var listRows = '';
         apps.forEach(function(app, idx) {
             html += '<div class="app-card">'
                 + '<div class="app-card-top">'
@@ -626,50 +746,135 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 + '<button class="layui-btn layui-btn-sm layui-btn-danger" onclick="deleteAppFiles(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-trash"></i> 删除</button>'
                 + '</div>'
                 + '</div>';
+
+            // 列表模式行：软件（图标+名称+版本）/功能/状态/作者/描述/操作
+            var uninstalledBadge = '<span class="app-card-badge installed">未安装</span>';
+            listRows += '<tr>'
+                + '<td><div class="app-list-software">'
+                + '<span class="app-list-icon">' + renderAppIcon(app.icon, app.icon_url) + '</span>'
+                + '<span class="app-list-name">' + app.name + '</span>'
+                + '<span class="app-card-version">v'+app.version+'</span>'
+                + '</div></td>'
+                + '<td><div class="app-list-feature">'
+                + '<span class="app-card-doc-btn" onclick="openAppDocs(\''+app.app_id+'\',\''+app.name.replace(/'/g, "\\'")+'\')"><i class="fa fa-book"></i> 文档</span>'
+                + '</div></td>'
+                + '<td>' + uninstalledBadge + '</td>'
+                + '<td>' + (app.author || '-') + '</td>'
+                + '<td><div class="app-list-desc" title="'+(app.description||'').replace(/"/g, '&quot;')+'">'+(app.description||'')+'</div></td>'
+                + '<td><div class="app-list-actions">'
+                + '<button class="layui-btn layui-btn-sm layui-btn-normal" onclick="installFromMarket(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-download"></i> 安装</button>'
+                + '<button class="layui-btn layui-btn-sm layui-btn-primary" onclick="exportApp(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-file-archive-o"></i> 导出</button>'
+                + '<button class="layui-btn layui-btn-sm layui-btn-danger" onclick="deleteAppFiles(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-trash"></i> 删除</button>'
+                + '</div></td>'
+                + '</tr>';
         });
 
-        $('#appList').html(html);
+        if (currentViewMode === 'list') {
+            $('#appList').html('').hide();
+            $('#appListTable').html('<table><thead><tr><th>软件</th><th>功能</th><th>状态</th><th>作者</th><th>描述</th><th>操作</th></tr></thead><tbody>' + listRows + '</tbody></table>').show();
+        } else {
+            $('#appListTable').html('').hide();
+            $('#appList').html(html).show();
+        }
     }
 
     window.installFromMarket = function(appId, appName) {
         layer.confirm('确定要安装「' + appName + '」应用吗？', {icon:3}, function(idx) {
             layer.close(idx);
-            var loadIdx = layer.load(2, {content:'正在安装「'+appName+'」，请耐心等待...', time:0});
-            $.ajax({
-                url: '/api/admin/apps/' + appId + '/local-install',
-                type: 'POST',
-                timeout: 600000,
-                dataType: 'json',
-                success: function(res) {
-                    layer.close(loadIdx);
-                    if (res.code === 0) {
+            openParentMenuDialog(appId, appName);
+        });
+    };
+
+    // 选择菜单安装到哪个顶级菜单下
+    window.openParentMenuDialog = function(appId, appName) {
+        var contentHtml = '<div style="padding:20px;">'
+            + '<div style="margin-bottom:10px;font-size:13px;color:#666;">请选择「' + appName + '」应用菜单安装到哪个顶级菜单下：</div>'
+            + '<select id="dlgParentMenuSelect" class="layui-input" style="height:38px;">'
+            + '<option value="">加载中...</option>'
+            + '</select>'
+            + '<div style="margin-top:10px;font-size:12px;color:#999;">不选择则安装为独立顶级菜单</div>'
+            + '<div style="text-align:right;margin-top:15px;">'
+            + '<button type="button" class="layui-btn layui-btn-primary" id="dlgBtnCancelInstall">取消</button>'
+            + '<button type="button" class="layui-btn layui-btn-normal" id="dlgBtnDoInstall">确定安装</button>'
+            + '</div></div>';
+
+        layer.open({
+            type: 1,
+            title: '选择菜单安装位置',
+            area: ['420px', '260px'],
+            content: contentHtml,
+            success: function(layero) {
+                // 加载 admin 终端顶级菜单列表
+                $.ajax({
+                    url: '/api/admin/menus/tree',
+                    type: 'GET',
+                    data: {terminal_type: 'admin'},
+                    dataType: 'json',
+                    success: function(res) {
+                        var options = '<option value="">安装为独立顶级菜单</option>';
+                        var tree = (res && res.code === 0 && Array.isArray(res.data)) ? res.data : [];
+                        $.each(tree, function(i, menu) {
+                            options += '<option value="' + menu.id + '">' + menu.name + '</option>';
+                        });
+                        layero.find('#dlgParentMenuSelect').html(options);
+                    },
+                    error: function() {
+                        layero.find('#dlgParentMenuSelect').html('<option value="">安装为独立顶级菜单</option>');
+                    }
+                });
+
+                layero.find('#dlgBtnCancelInstall').on('click', function() {
+                    layer.closeAll();
+                });
+
+                layero.find('#dlgBtnDoInstall').on('click', function() {
+                    var parentMenuId = layero.find('#dlgParentMenuSelect').val();
+                    var menuName = layero.find('#dlgParentMenuSelect').find('option:selected').text();
+                    layer.closeAll();
+                    doInstallApp(appId, appName, parentMenuId, menuName);
+                });
+            }
+        });
+    };
+
+    // 执行安装请求
+    window.doInstallApp = function(appId, appName, parentMenuId, menuName) {
+        var loadIdx = layer.load(2, {content:'正在安装「'+appName+'」' + (parentMenuId ? '到「'+menuName+'」菜单下' : '') + '，请耐心等待...', time:0});
+        $.ajax({
+            url: '/api/admin/apps/' + appId + '/local-install',
+            type: 'POST',
+            data: {parent_menu_id: parentMenuId || ''},
+            timeout: 600000,
+            dataType: 'json',
+            success: function(res) {
+                layer.close(loadIdx);
+                if (res.code === 0) {
+                    loadApps();
+                    if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                    promptEnableApp(appId, appName);
+                } else {
+                    showErrorDialog(res.message || '安装失败');
+                }
+            },
+            error: function(xhr) {
+                layer.close(loadIdx);
+                if (xhr.status === 401) return;
+                // 尝试解析响应体，后端可能已成功但连接异常断开
+                try {
+                    var res = JSON.parse(xhr.responseText);
+                    if (res && res.code === 0) {
                         loadApps();
                         if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
                         promptEnableApp(appId, appName);
-                    } else {
-                        showErrorDialog(res.message || '安装失败');
+                        return;
                     }
-                },
-                error: function(xhr) {
-                    layer.close(loadIdx);
-                    if (xhr.status === 401) return;
-                    // 尝试解析响应体，后端可能已成功但连接异常断开
-                    try {
-                        var res = JSON.parse(xhr.responseText);
-                        if (res && res.code === 0) {
-                            loadApps();
-                            if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                            promptEnableApp(appId, appName);
-                            return;
-                        }
-                        if (res && res.message) {
-                            showErrorDialog(res.message);
-                            return;
-                        }
-                    } catch(e) {}
-                    showErrorDialog('安装失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')');
-                }
-            });
+                    if (res && res.message) {
+                        showErrorDialog(res.message);
+                        return;
+                    }
+                } catch(e) {}
+                showErrorDialog('安装失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')');
+            }
         });
     };
 
@@ -746,7 +951,22 @@ layui.use(['jquery', 'layer', 'form'], function(){
         }
     });
 
-    loadApps();
+    // 读取系统保存的显示模式（config_items: admin_app_view_mode），成功后加载应用数据
+    function initViewMode() {
+        $.get('/api/admin/config-items', { keyword: 'admin_app_view_mode' }, function(res) {
+            if (res.code === 0 && Array.isArray(res.data) && res.data.length) {
+                var saved = String((res.data[0].value || 'card')).toLowerCase();
+                if (saved === 'list' || saved === 'card') {
+                    currentViewMode = saved;
+                    $('#appViewToggle .app-view-btn').removeClass('active')
+                        .filter('[data-view="' + saved + '"]').addClass('active');
+                }
+            }
+            loadApps();
+        }).fail(function() { loadApps(); });
+    }
+
+    initViewMode();
 
     $('#appSearch').on('input', function() {
         appSearchKeyword = this.value;
