@@ -437,7 +437,15 @@
                 layer.msg('请先选择要移动的菜单', { icon: 3, time: 1500 });
                 return;
             }
-            var ids = checkData.map(function(item) { return item.id; });
+
+            // 勾选父节点时子孙会被级联勾选，这里只保留顶层选中项（父级不在勾选集合内），
+            // 子树随父节点整体移动，避免子孙被拍平到目标层级
+            var idSet = {};
+            checkData.forEach(function(item) { idSet[item.id] = true; });
+            var ids = checkData.filter(function(item) { return !idSet[item.parent_id]; })
+                .map(function(item) { return item.id; });
+            // 完整勾选集合（含级联子孙），用于目标父级下拉排除，防止移动到自身子树下形成环
+            var allCheckedIds = checkData.map(function(item) { return item.id; });
 
             // 获取当前终端的所有菜单树，构建父级选择器
             var url = '/api/admin/menus/tree';
@@ -457,8 +465,8 @@
                     function buildOptions(items, level) {
                         if (!items || !items.length) return;
                         items.forEach(function(item) {
-                            // 排除已选中的菜单（不能移动到自身下）
-                            if (ids.indexOf(item.id) !== -1) return;
+                            // 排除已勾选的全部节点（含级联子孙，不能移动到自身子树下）
+                            if (allCheckedIds.indexOf(item.id) !== -1) return;
                             var prefix = '';
                             for (var i = 0; i < level; i++) prefix += '├─ ';
                             options += '<option value="' + item.id + '">' + prefix + item.name + '</option>';

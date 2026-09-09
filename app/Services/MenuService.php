@@ -238,8 +238,14 @@ class MenuService
             return ApiResponse::error(40303, '不能移动到自身或其子菜单下');
         }
 
-        DB::transaction(function () use ($menus, $parentId) {
-            foreach ($menus as $menu) {
+        // 前端 treeTable 勾选父节点时会级联勾选全部子孙，若对集合内每个节点统一改父级，
+        // 子树会被拍平到目标层级。此处只移动顶层节点（父级不在本次集合内），
+        // 子孙节点 parent_id 不变，随父节点整体移动。
+        $idSet = array_fill_keys($ids, true);
+        $rootMenus = $menus->filter(fn (AdminMenu $menu) => ! isset($idSet[$menu->parent_id]));
+
+        DB::transaction(function () use ($rootMenus, $parentId) {
+            foreach ($rootMenus as $menu) {
                 $menu->update(['parent_id' => $parentId]);
             }
         });
