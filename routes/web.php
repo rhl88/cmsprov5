@@ -411,6 +411,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::post('upload', 'upload');
         Route::post('check-updates', 'checkUpdates');
         Route::post('{appId}/local-install', 'localInstall');
+        Route::get('{appId}/menu-terminals', 'menuTerminals');
         Route::get('{appId}', 'show');
         Route::get('{appId}/export', 'export');
         Route::post('{appId}/install', 'install');
@@ -446,6 +447,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('apps', 'marketApps');
         Route::get('apps/{appId}', 'marketAppDetail');
         Route::post('install/{appId}', 'marketInstall');
+        Route::post('install/{appId}/prepare', 'marketInstallPrepare');
         Route::get('categories', 'marketCategories');
         // 购买相关（系统级 API，远程调用 v5.cmspro.cn）
         Route::post('purchase/create', 'marketPurchaseCreate');

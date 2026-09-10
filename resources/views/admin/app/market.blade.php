@@ -71,6 +71,10 @@
     .app-detail-screenshots { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; }
     .app-detail-screenshots img { height: 160px; border-radius: 6px; border: 1px solid #eee; cursor: pointer; transition: transform 0.2s; flex-shrink: 0; }
     .app-detail-screenshots img:hover { transform: scale(1.03); }
+    .screenshot-group-tab { padding: 2px 10px; font-size: 12px; border: 1px solid #e0e0e0; border-radius: 3px; background: #fff; color: #666; cursor: pointer; transition: all 0.15s; }
+    .screenshot-group-tab:hover { border-color: #4caf50; color: #4caf50; }
+    .screenshot-group-tab.active { background: #4caf50; border-color: #4caf50; color: #fff; }
+    .screenshot-version-select { padding: 2px 8px; border: 1px solid #e0e0e0; border-radius: 3px; font-size: 12px; color: #333; outline: none; cursor: pointer; }
     .app-detail-versions { width: 100%; border-collapse: collapse; font-size: 13px; }
     .app-detail-versions th { background: #f5f5f5; padding: 8px 10px; text-align: left; color: #666; font-weight: 600; }
     .app-detail-versions td { padding: 8px 10px; border-bottom: 1px solid #f0f0f0; color: #333; }
@@ -698,33 +702,133 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         });
     }
 
-    window.installFromMarket = function(appId) {
-        layer.confirm('确定要从市场安装此应用吗？', {icon:3}, function(idx) {
+    window.installFromMarket = function(appId, appName) {
+        appName = appName || '此应用';
+        layer.confirm('确定要安装「' + appName + '」应用吗？', {icon:3}, function(idx) {
             layer.close(idx);
-            var loadIdx = layer.load(2, {content:'正在下载安装包...', time:0});
-            $.post('/api/admin/market/install/'+appId, function(res) {
+            openParentMenuDialog(appId, appName);
+        });
+    };
+
+    // 各终端菜单的中文名称
+    var INSTALL_TERMINAL_LABELS = {admin: '后台', user: '用户端', home: '前端'};
+
+    // 预检市场应用（下载应用包并检测菜单终端），再选择菜单安装位置
+    window.openParentMenuDialog = function(appId, appName) {
+        var loadIdx = layer.load(2, {content: '正在获取「'+appName+'」应用信息...', time: 0});
+        $.ajax({
+            url: '/api/admin/market/install/' + appId + '/prepare',
+            type: 'POST',
+            dataType: 'json',
+            success: function(res) {
                 layer.close(loadIdx);
-                if (res.code === 0) {
-                    layer.msg('安装成功', {icon:1});
-                    // 重新拉取已安装应用列表，获取真实版本号，避免误判为可更新
-                    $.get('/api/admin/apps', function(res2) {
-                        installedApps = {};
-                        if (res2.code === 0) {
-                            (res2.data || []).forEach(function(app) {
-                                installedApps[app.app_id.toLowerCase()] = app.version;
-                            });
-                        }
-                        loadMarketApps(currentPage);
-                    });
-                    // 若本次为新安装（处于"已安装未启用"状态），询问是否现在启用
-                    promptEnableAfterInstall(appId);
-                } else {
-                    showErrorDialog(res.message || '安装失败');
+                if (res.code !== 0 || !res.data) {
+                    showErrorDialog(res.message || '获取应用信息失败');
+                    return;
                 }
-            }).fail(function() {
+                var terminals = res.data;
+                var activeTerminals = $.grep(['admin', 'user', 'home'], function(t) { return terminals[t]; });
+                if (!activeTerminals.length) {
+                    // 应用未声明任何终端菜单，无需选择安装位置
+                    doInstallApp(appId, appName, {});
+                    return;
+                }
+                openMenuSelectDialog(appId, appName, activeTerminals);
+            },
+            error: function() {
                 layer.close(loadIdx);
-                showErrorDialog('安装失败，请检查网络连接');
-            });
+                // 检测失败时兜底仅显示后台菜单选择
+                openMenuSelectDialog(appId, appName, ['admin']);
+            }
+        });
+    };
+
+    // 按终端动态构建菜单安装位置选择弹窗
+    function openMenuSelectDialog(appId, appName, terminals) {
+        var contentHtml = '<div style="padding:20px;">';
+        $.each(terminals, function(i, terminal) {
+            contentHtml += '<div style="margin-bottom:12px;">'
+                + '<div style="margin-bottom:6px;font-size:13px;color:#666;">请选择「' + appName + '」' + (INSTALL_TERMINAL_LABELS[terminal] || terminal) + '菜单安装到哪个顶级菜单下：</div>'
+                + '<select id="dlgParentMenuSelect_' + terminal + '" class="layui-input" style="height:38px;">'
+                + '<option value="">加载中...</option>'
+                + '</select>'
+                + '</div>';
+        });
+        contentHtml += '<div style="font-size:12px;color:#999;">不选择则安装为独立顶级菜单</div>'
+            + '<div style="text-align:right;margin-top:15px;">'
+            + '<button type="button" class="layui-btn layui-btn-primary" id="dlgBtnCancelInstall">取消</button>'
+            + '<button type="button" class="layui-btn layui-btn-normal" id="dlgBtnDoInstall">确定安装</button>'
+            + '</div></div>';
+
+        layer.open({
+            type: 1,
+            title: '选择菜单安装位置',
+            area: '440px',
+            content: contentHtml,
+            success: function(layero) {
+                // 分别加载各终端顶级菜单列表
+                $.each(terminals, function(i, terminal) {
+                    $.ajax({
+                        url: '/api/admin/menus/tree',
+                        type: 'GET',
+                        data: {terminal_type: terminal},
+                        dataType: 'json',
+                        success: function(res) {
+                            var options = '<option value="">安装为独立顶级菜单</option>';
+                            var tree = (res && res.code === 0 && Array.isArray(res.data)) ? res.data : [];
+                            $.each(tree, function(j, menu) {
+                                options += '<option value="' + menu.id + '">' + menu.name + '</option>';
+                            });
+                            layero.find('#dlgParentMenuSelect_' + terminal).html(options);
+                        },
+                        error: function() {
+                            layero.find('#dlgParentMenuSelect_' + terminal).html('<option value="">安装为独立顶级菜单</option>');
+                        }
+                    });
+                });
+
+                layero.find('#dlgBtnCancelInstall').on('click', function() {
+                    layer.closeAll();
+                });
+
+                layero.find('#dlgBtnDoInstall').on('click', function() {
+                    var parentMenuIds = {};
+                    $.each(terminals, function(i, terminal) {
+                        var val = layero.find('#dlgParentMenuSelect_' + terminal).val();
+                        if (val) parentMenuIds[terminal] = val;
+                    });
+                    layer.closeAll();
+                    doInstallApp(appId, appName, parentMenuIds);
+                });
+            }
+        });
+    }
+
+    // 执行安装请求
+    window.doInstallApp = function(appId, appName, parentMenuIds) {
+        var loadIdx = layer.load(2, {content:'正在安装「'+appName+'」，请耐心等待...', time:0});
+        $.post('/api/admin/market/install/'+appId, {parent_menu_ids: parentMenuIds || {}}, function(res) {
+            layer.close(loadIdx);
+            if (res.code === 0) {
+                layer.msg('安装成功', {icon:1});
+                // 重新拉取已安装应用列表，获取真实版本号，避免误判为可更新
+                $.get('/api/admin/apps', function(res2) {
+                    installedApps = {};
+                    if (res2.code === 0) {
+                        (res2.data || []).forEach(function(app) {
+                            installedApps[app.app_id.toLowerCase()] = app.version;
+                        });
+                    }
+                    loadMarketApps(currentPage);
+                });
+                // 若本次为新安装（处于"已安装未启用"状态），询问是否现在启用
+                promptEnableAfterInstall(appId);
+            } else {
+                showErrorDialog(res.message || '安装失败');
+            }
+        }).fail(function() {
+            layer.close(loadIdx);
+            showErrorDialog('安装失败，请检查网络连接');
         });
     };
 
@@ -783,17 +887,41 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 html += '</div>';
             }
 
-            if (app.screenshots && app.screenshots.length > 0) {
-                html += '<div class="app-detail-section">';
-                html += '<div class="app-detail-section-title">应用截图</div>';
-                html += '<div class="app-detail-screenshots">';
-                (app.screenshots || []).forEach(function(src, idx) {
-                    var fullSrc = resolveIconUrl(src);
-                    html += '<img src="'+fullSrc+'" onclick="previewMarketScreenshots('+idx+');">';
-                });
-                html += '</div></div>';
-                // 将截图数据挂载到 window 供预览函数使用
-                html += '<script>window._currentScreenshots = ' + JSON.stringify(app.screenshots.map(function(s){return resolveIconUrl(s);})) + ';<\/script>';
+            // 应用截图：分组展示 + 版本切换（与前台应用详情一致）
+            // 向下兼容：优先取分组结构字段，旧服务端无分组字段时回退平铺 URL 数组
+            var appScreenshots = normalizeGroupsData(app.screenshots_groups || app.screenshots);
+            var versionScreenshotsMap = {};
+            var versionList = [];
+            (app.versions || []).forEach(function(v) {
+                versionList.push({ version: v.version, createTime: v.create_time || '' });
+                var shots = normalizeGroupsData(v.screenshots_groups || v.screenshots);
+                if (shots.length > 0) versionScreenshotsMap[v.version] = shots;
+            });
+            // 服务端旧数据可能未按创建时间降序返回，前端统一排序（最新在前），截图回溯依赖此顺序
+            versionList.sort(function(a, b) { return (b.createTime || '').localeCompare(a.createTime || ''); });
+            var allVersions = versionList.map(function(item) { return item.version; });
+            var hasVersionShots = allVersions.some(function(ver) {
+                return versionScreenshotsMap[ver] && versionScreenshotsMap[ver].length > 0;
+            });
+            if (appScreenshots.length > 0 || hasVersionShots) {
+                html += '<div class="app-detail-section" id="screenshotSection">';
+                html += '<div class="app-detail-section-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">';
+                html += '<span style=" width: 100px; ">应用截图</span>';
+                html += '<span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;font-weight:normal;">';
+                html += '<span id="screenshotGroupTabs" style="display:none;gap:6px;flex-wrap:wrap;"></span>';
+                html += '<select id="screenshotVersionSelect" class="screenshot-version-select" style="display:none;"></select>';
+                html += '</span></div>';
+                html += '<div class="app-detail-screenshots" id="screenshotContainer"></div>';
+                html += '</div>';
+                var shotPayload = {
+                    appScreenshots: appScreenshots,
+                    versionScreenshotsMap: versionScreenshotsMap,
+                    allVersions: allVersions,
+                    latestVer: app.latest_version || ''
+                };
+                // 转义 "<" 防止分组名中含脚本结束标签提前截断内联脚本（XSS 防护）
+                var shotJson = JSON.stringify(shotPayload).replace(/</g, '\\u003c');
+                html += '<script>window.renderMarketScreenshots && window.renderMarketScreenshots(' + shotJson + ');<\/script>';
             }
 
             if (app.versions && app.versions.length > 0) {
@@ -815,17 +943,17 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
 
             html += '<div class="app-detail-footer">';
             if (hasUpdate) {
-                html += '<button class="layui-btn layui-btn-warm" onclick="layer.closeAll();setTimeout(function(){installFromMarket(\''+app.app_id+'\')},150);">更新</button>';
+                html += '<button class="layui-btn layui-btn-warm" onclick="layer.closeAll();setTimeout(function(){installFromMarket(\''+app.app_id+'\', \''+app.name.replace(/'/g, "\\'")+'\')},150);">更新</button>';
             } else if (isInstalled) {
                 html += '<button class="layui-btn layui-btn-disabled">已安装</button>';
             } else if (parseFloat(app.price) > 0) {
                 if (purchasedApps[appIdLower]) {
-                    html += '<button class="layui-btn" onclick="layer.closeAll();setTimeout(function(){installFromMarket(\''+app.app_id+'\')},150);">安装</button>';
+                    html += '<button class="layui-btn" onclick="layer.closeAll();setTimeout(function(){installFromMarket(\''+app.app_id+'\', \''+app.name.replace(/'/g, "\\'")+'\')},150);">安装</button>';
                 } else {
                     html += '<button class="layui-btn layui-btn-normal" onclick="layer.closeAll();setTimeout(function(){purchaseApp(\''+app.app_id+'\', '+parseFloat(app.price).toFixed(2)+')},150);">¥'+parseFloat(app.price).toFixed(2)+' 购买安装</button>';
                 }
             } else {
-                html += '<button class="layui-btn" onclick="layer.closeAll();setTimeout(function(){installFromMarket(\''+app.app_id+'\')},150);">安装</button>';
+                html += '<button class="layui-btn" onclick="layer.closeAll();setTimeout(function(){installFromMarket(\''+app.app_id+'\', \''+app.name.replace(/'/g, "\\'")+'\')},150);">安装</button>';
             }
             html += '<button class="layui-btn layui-btn-primary" onclick="layer.closeAll()">关闭</button>';
             html += '</div>';
@@ -1013,6 +1141,147 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
             });
         }, 3000);
         window.purchasePollTimer = pollTimer;
+    };
+
+    // === 应用截图：分组展示 + 版本切换（与前台应用详情逻辑一致） ===
+    var DEFAULT_GROUP_NAME = '默认分组';
+    // 当前详情弹窗内可见的截图 URL 列表（预览用）
+    window._currentScreenshots = [];
+
+    // 将截图数据归一化为分组结构 [{name, sort, images:[url]}]
+    // 向下兼容两种格式：旧纯 URL 数组（归入默认分组）、新分组结构
+    window.normalizeGroupsData = function(screenshots) {
+        if (!screenshots || !screenshots.length) return [];
+        if (typeof screenshots[0] === 'string') {
+            return [{ name: DEFAULT_GROUP_NAME, sort: 1, images: screenshots.slice() }];
+        }
+        return screenshots.map(function(g, i) {
+            return {
+                name: (g && g.name) ? g.name : DEFAULT_GROUP_NAME,
+                sort: (g && g.sort) ? g.sort : (i + 1),
+                images: (g && g.images) ? g.images.slice() : []
+            };
+        }).filter(function(g) { return g.images.length > 0; });
+    };
+
+    // 将分组结构平铺为 URL 数组（按分组顺序）
+    function flattenGroupImages(groups) {
+        var urls = [];
+        groups.forEach(function(g) { g.images.forEach(function(u) { urls.push(u); }); });
+        return urls;
+    }
+
+    // 回溯查找某版本可展示的截图：优先自身，其次向历史版本回溯（从新到旧找最近一个有截图的版本），最后降级应用级截图
+    function findScreenshotsForVersion(payload, ver) {
+        if (payload.versionScreenshotsMap[ver] && payload.versionScreenshotsMap[ver].length > 0) {
+            return payload.versionScreenshotsMap[ver];
+        }
+        var idx = payload.allVersions.indexOf(ver);
+        if (idx < 0) idx = payload.allVersions.length;
+        for (var i = idx + 1; i < payload.allVersions.length; i++) {
+            var shots = payload.versionScreenshotsMap[payload.allVersions[i]];
+            if (shots && shots.length > 0) return shots;
+        }
+        return payload.appScreenshots;
+    }
+
+    // 渲染分组 tab（仅 1 个分组时不显示 tab）
+    function renderGroupTabs(groups) {
+        var tabWrap = document.getElementById('screenshotGroupTabs');
+        if (!tabWrap) return;
+        tabWrap.innerHTML = '';
+        if (groups.length <= 1) {
+            tabWrap.style.display = 'none';
+            return;
+        }
+        var allBtn = document.createElement('button');
+        allBtn.className = 'screenshot-group-tab active';
+        allBtn.type = 'button';
+        allBtn.textContent = '全部';
+        allBtn.dataset.group = '__all__';
+        allBtn.onclick = function() { switchScreenshotGroup(this, groups); };
+        tabWrap.appendChild(allBtn);
+        groups.forEach(function(g) {
+            var btn = document.createElement('button');
+            btn.className = 'screenshot-group-tab';
+            btn.type = 'button';
+            btn.textContent = g.name;
+            btn.dataset.group = g.name;
+            btn.onclick = function() { switchScreenshotGroup(this, groups); };
+            tabWrap.appendChild(btn);
+        });
+        tabWrap.style.display = 'inline-flex';
+    }
+
+    // 点击分组 tab：切换显示对应分组的截图
+    function switchScreenshotGroup(btn, groups) {
+        var tabWrap = document.getElementById('screenshotGroupTabs');
+        if (tabWrap) {
+            tabWrap.querySelectorAll('.screenshot-group-tab').forEach(function(t) { t.classList.remove('active'); });
+        }
+        btn.classList.add('active');
+        if (btn.dataset.group === '__all__') {
+            showGroupImages(flattenGroupImages(groups));
+        } else {
+            var target = groups.find(function(g) { return g.name === btn.dataset.group; });
+            showGroupImages(target ? target.images : []);
+        }
+    }
+
+    // 渲染指定 URL 列表到截图容器，并同步预览数组
+    function showGroupImages(urls) {
+        var container = document.getElementById('screenshotContainer');
+        if (!container) return;
+        container.innerHTML = '';
+        urls.forEach(function(url, index) {
+            var fullSrc = resolveIconUrl(url);
+            var img = document.createElement('img');
+            img.src = fullSrc;
+            img.dataset.index = index;
+            img.onclick = function() { previewMarketScreenshots(parseInt(this.dataset.index, 10)); };
+            container.appendChild(img);
+        });
+        window._currentScreenshots = urls.map(function(u) { return resolveIconUrl(u); });
+    }
+
+    // 渲染截图区入口：默认展示最新版本截图（含回溯兜底），构建分组 tab 与版本下拉
+    window.renderMarketScreenshots = function(payload) {
+        // 等待弹窗 DOM 插入后再渲染（layer.open 同步执行此脚本时 DOM 已就绪）
+        function render() {
+            var container = document.getElementById('screenshotContainer');
+            if (!container) return;
+            var initial = findScreenshotsForVersion(payload, payload.latestVer);
+            renderGroupTabs(initial);
+            showGroupImages(flattenGroupImages(initial));
+
+            // 版本下拉（与前台应用详情一致）：仅展示有自有截图的版本；
+            // 最旧版本例外——其截图存于应用基本信息中，始终保留
+            var selector = document.getElementById('screenshotVersionSelect');
+            if (selector && payload.allVersions.length > 0) {
+                var hasAppShots = payload.appScreenshots.length > 0;
+                payload.allVersions.forEach(function(ver, idx) {
+                    var isOldest = idx === payload.allVersions.length - 1;
+                    var verShots = payload.versionScreenshotsMap[ver];
+                    if ((!verShots || verShots.length === 0) && !(isOldest && hasAppShots)) return;
+                    var opt = document.createElement('option');
+                    opt.value = ver;
+                    opt.textContent = 'v' + ver;
+                    if (ver === payload.latestVer) opt.selected = true;
+                    selector.appendChild(opt);
+                });
+                if (selector.options.length > 0) {
+                    selector.style.display = '';
+                    selector.onchange = function() {
+                        var groups = findScreenshotsForVersion(payload, this.value);
+                        renderGroupTabs(groups);
+                        showGroupImages(flattenGroupImages(groups));
+                    };
+                }
+            }
+        }
+        // jQuery html() 会在 detached fragment 中同步执行内联脚本，此时弹窗 DOM 尚未插入文档，
+        // 需延迟到同步流程结束后渲染，确保 getElementById 能取到容器
+        setTimeout(render, 0);
     };
 
     // 应用截图预览（支持左右切换）

@@ -785,14 +785,51 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     };
 
-    // 选择菜单安装到哪个顶级菜单下
+    // 各终端菜单的中文名称
+    var INSTALL_TERMINAL_LABELS = {admin: '后台', user: '用户端', home: '前端'};
+
+    // 检测应用声明的菜单终端，再选择菜单安装位置
     window.openParentMenuDialog = function(appId, appName) {
-        var contentHtml = '<div style="padding:20px;">'
-            + '<div style="margin-bottom:10px;font-size:13px;color:#666;">请选择「' + appName + '」应用菜单安装到哪个顶级菜单下：</div>'
-            + '<select id="dlgParentMenuSelect" class="layui-input" style="height:38px;">'
-            + '<option value="">加载中...</option>'
-            + '</select>'
-            + '<div style="margin-top:10px;font-size:12px;color:#999;">不选择则安装为独立顶级菜单</div>'
+        var loadIdx = layer.load(2, {content: '正在检测「'+appName+'」菜单终端...', time: 0});
+        $.ajax({
+            url: '/api/admin/apps/' + appId + '/menu-terminals',
+            type: 'GET',
+            dataType: 'json',
+            success: function(res) {
+                layer.close(loadIdx);
+                if (res.code !== 0 || !res.data) {
+                    showErrorDialog(res.message || '检测应用菜单终端失败');
+                    return;
+                }
+                var terminals = res.data;
+                var activeTerminals = $.grep(['admin', 'user', 'home'], function(t) { return terminals[t]; });
+                if (!activeTerminals.length) {
+                    // 应用未声明任何终端菜单，无需选择安装位置
+                    doInstallApp(appId, appName, {});
+                    return;
+                }
+                openMenuSelectDialog(appId, appName, activeTerminals);
+            },
+            error: function() {
+                layer.close(loadIdx);
+                // 检测失败时兜底仅显示后台菜单选择
+                openMenuSelectDialog(appId, appName, ['admin']);
+            }
+        });
+    };
+
+    // 按终端动态构建菜单安装位置选择弹窗
+    function openMenuSelectDialog(appId, appName, terminals) {
+        var contentHtml = '<div style="padding:20px;">';
+        $.each(terminals, function(i, terminal) {
+            contentHtml += '<div style="margin-bottom:12px;">'
+                + '<div style="margin-bottom:6px;font-size:13px;color:#666;">请选择「' + appName + '」' + (INSTALL_TERMINAL_LABELS[terminal] || terminal) + '菜单安装到哪个顶级菜单下：</div>'
+                + '<select id="dlgParentMenuSelect_' + terminal + '" class="layui-input" style="height:38px;">'
+                + '<option value="">加载中...</option>'
+                + '</select>'
+                + '</div>';
+        });
+        contentHtml += '<div style="font-size:12px;color:#999;">不选择则安装为独立顶级菜单</div>'
             + '<div style="text-align:right;margin-top:15px;">'
             + '<button type="button" class="layui-btn layui-btn-primary" id="dlgBtnCancelInstall">取消</button>'
             + '<button type="button" class="layui-btn layui-btn-normal" id="dlgBtnDoInstall">确定安装</button>'
@@ -801,26 +838,28 @@ layui.use(['jquery', 'layer', 'form'], function(){
         layer.open({
             type: 1,
             title: '选择菜单安装位置',
-            area: ['420px', '260px'],
+            area: '440px',
             content: contentHtml,
             success: function(layero) {
-                // 加载 admin 终端顶级菜单列表
-                $.ajax({
-                    url: '/api/admin/menus/tree',
-                    type: 'GET',
-                    data: {terminal_type: 'admin'},
-                    dataType: 'json',
-                    success: function(res) {
-                        var options = '<option value="">安装为独立顶级菜单</option>';
-                        var tree = (res && res.code === 0 && Array.isArray(res.data)) ? res.data : [];
-                        $.each(tree, function(i, menu) {
-                            options += '<option value="' + menu.id + '">' + menu.name + '</option>';
-                        });
-                        layero.find('#dlgParentMenuSelect').html(options);
-                    },
-                    error: function() {
-                        layero.find('#dlgParentMenuSelect').html('<option value="">安装为独立顶级菜单</option>');
-                    }
+                // 分别加载各终端顶级菜单列表
+                $.each(terminals, function(i, terminal) {
+                    $.ajax({
+                        url: '/api/admin/menus/tree',
+                        type: 'GET',
+                        data: {terminal_type: terminal},
+                        dataType: 'json',
+                        success: function(res) {
+                            var options = '<option value="">安装为独立顶级菜单</option>';
+                            var tree = (res && res.code === 0 && Array.isArray(res.data)) ? res.data : [];
+                            $.each(tree, function(j, menu) {
+                                options += '<option value="' + menu.id + '">' + menu.name + '</option>';
+                            });
+                            layero.find('#dlgParentMenuSelect_' + terminal).html(options);
+                        },
+                        error: function() {
+                            layero.find('#dlgParentMenuSelect_' + terminal).html('<option value="">安装为独立顶级菜单</option>');
+                        }
+                    });
                 });
 
                 layero.find('#dlgBtnCancelInstall').on('click', function() {
@@ -828,22 +867,25 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 });
 
                 layero.find('#dlgBtnDoInstall').on('click', function() {
-                    var parentMenuId = layero.find('#dlgParentMenuSelect').val();
-                    var menuName = layero.find('#dlgParentMenuSelect').find('option:selected').text();
+                    var parentMenuIds = {};
+                    $.each(terminals, function(i, terminal) {
+                        var val = layero.find('#dlgParentMenuSelect_' + terminal).val();
+                        if (val) parentMenuIds[terminal] = val;
+                    });
                     layer.closeAll();
-                    doInstallApp(appId, appName, parentMenuId, menuName);
+                    doInstallApp(appId, appName, parentMenuIds);
                 });
             }
         });
-    };
+    }
 
     // 执行安装请求
-    window.doInstallApp = function(appId, appName, parentMenuId, menuName) {
-        var loadIdx = layer.load(2, {content:'正在安装「'+appName+'」' + (parentMenuId ? '到「'+menuName+'」菜单下' : '') + '，请耐心等待...', time:0});
+    window.doInstallApp = function(appId, appName, parentMenuIds) {
+        var loadIdx = layer.load(2, {content:'正在安装「'+appName+'」，请耐心等待...', time:0});
         $.ajax({
             url: '/api/admin/apps/' + appId + '/local-install',
             type: 'POST',
-            data: {parent_menu_id: parentMenuId || ''},
+            data: {parent_menu_ids: parentMenuIds || {}},
             timeout: 600000,
             dataType: 'json',
             success: function(res) {

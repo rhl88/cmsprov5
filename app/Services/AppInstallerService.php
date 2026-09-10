@@ -249,7 +249,7 @@ class AppInstallerService
             if ($existing) {
                 $result = $this->executeUpgrade($existing, $zipPath, $manifest, $wrapperPrefix);
             } else {
-                $result = $this->installFromZip($zipPath);
+                $result = $this->installFromZip($zipPath, []);
             }
         } finally {
             if (File::exists($zipPath)) {
@@ -260,7 +260,7 @@ class AppInstallerService
         return $result;
     }
 
-    public function installFromZip(string $zipPath): array
+    public function installFromZip(string $zipPath, array $parentMenuIds = []): array
     {
         $validation = $this->validatePackage($zipPath);
         if ($validation['code'] !== 0) {
@@ -289,21 +289,22 @@ class AppInstallerService
             return $depCheck;
         }
 
-        $routeConflictCheck = $this->checkHomeRoutesConflict($manifest);
+        $routeConflictCheck = app(AppRouteConflictDetector::class)
+            ->detect((string) $manifest['id'], $manifest, '请先禁用或卸载冲突应用后再安装。');
         if ($routeConflictCheck !== null) {
             return $routeConflictCheck;
         }
 
-        return $this->executeInstall($zipPath, $manifest, $validation['data']['wrapper_prefix'] ?? '');
+        return $this->executeInstall($zipPath, $manifest, $validation['data']['wrapper_prefix'] ?? '', $parentMenuIds);
     }
 
-    public function installFromMarket(string $appId): array
+    public function installFromMarket(string $appId, array $parentMenuIds = []): array
     {
         $marketService = app(AppMarketService::class);
         $zipPath = $marketService->downloadPackage($appId, 'latest');
 
         try {
-            $result = $this->installFromZip($zipPath);
+            $result = $this->installFromZip($zipPath, $parentMenuIds);
         } finally {
             if (File::exists($zipPath)) {
                 File::delete($zipPath);
@@ -313,7 +314,7 @@ class AppInstallerService
         return $result;
     }
 
-    public function installFromLocal(string $appId): array
+    public function installFromLocal(string $appId, array $parentMenuIds = []): array
     {
         $appPath = config('apps.path') . '/' . app_id_to_class_name($appId);
 
@@ -356,12 +357,13 @@ class AppInstallerService
             return $depCheck;
         }
 
-        $routeConflictCheck = $this->checkHomeRoutesConflict($manifest);
+        $routeConflictCheck = app(AppRouteConflictDetector::class)
+            ->detect((string) $manifest['id'], $manifest, '请先禁用或卸载冲突应用后再安装。');
         if ($routeConflictCheck !== null) {
             return $routeConflictCheck;
         }
 
-        return $this->executeLocalInstall($appPath, $manifest);
+        return $this->executeLocalInstall($appPath, $manifest, $parentMenuIds);
     }
 
     public function uninstall(string $appId): array
@@ -887,64 +889,7 @@ class AppInstallerService
         return null;
     }
 
-    /**
-     * 检测前台路由冲突。
-     *
-     * 遍历已安装且已启用的应用，读取其 manifest 中的 home_routes 字段，
-     * 与待安装应用的 home_routes 比对，发现相同路径时返回冲突详情。
-     */
-    protected function checkHomeRoutesConflict(array $manifest): ?array
-    {
-        $newRoutes = $manifest['home_routes'] ?? [];
-        if (empty($newRoutes)) {
-            return null;
-        }
-
-        $conflicts = [];
-        $appId = $manifest['id'];
-
-        // 查询所有已安装应用（包含已启用和未启用的，因为已安装未启用也可能被启用）
-        $installedApps = AppModel::whereIn('status', [
-            AppStatus::INSTALLED,
-            AppStatus::DISABLED,
-            AppStatus::ENABLED,
-        ])->get();
-
-        foreach ($installedApps as $app) {
-            $otherManifest = $app->manifest ?? [];
-            $otherRoutes = $otherManifest['home_routes'] ?? [];
-            if (empty($otherRoutes)) {
-                continue;
-            }
-
-            foreach ($newRoutes as $path => $title) {
-                if (isset($otherRoutes[$path])) {
-                    $conflicts[] = [
-                        'path' => $path,
-                        'current_app' => $otherManifest['name'] ?? $app->app_id,
-                        'current_title' => $otherRoutes[$path],
-                        'incoming_app' => $manifest['name'] ?? $appId,
-                        'incoming_title' => $title,
-                    ];
-                }
-            }
-        }
-
-        if (empty($conflicts)) {
-            return null;
-        }
-
-        // 构建冲突提示信息
-        $lines = [];
-        foreach ($conflicts as $i => $c) {
-            $lines[] = ($i + 1) . ". 路由 {$c['path']}：已被「{$c['current_app']}」占用（{$c['current_title']}），与「{$c['incoming_app']}」冲突（{$c['incoming_title']}）";
-        }
-        $message = "检测到前台路由冲突：\n" . implode("\n", $lines) . "\n请先禁用或卸载冲突应用后再安装。";
-
-        return ApiResponse::error(50019, $message, ['conflicts' => $conflicts]);
-    }
-
-    protected function executeLocalInstall(string $appPath, array $manifest): array
+    protected function executeLocalInstall(string $appPath, array $manifest, array $parentMenuIds = []): array
     {
         $appId = $manifest['id'];
         $operatorId = auth('admin')->id();
@@ -972,6 +917,11 @@ class AppInstallerService
             if (File::exists($appPath . '/Install.php')) {
                 $this->runInstallScript($appPath, $manifest, 'install');
             }
+
+            // 记录用户选择的各终端顶级菜单挂载位置，持久化到 manifest 供升级时复用
+            // （_parent_menu_id 为 admin 终端旧字段，保留以兼容旧数据读取）
+            $manifest['_parent_menu_ids'] = $parentMenuIds;
+            $manifest['_parent_menu_id'] = $parentMenuIds['admin'] ?? null;
 
             $this->registerMenus($manifest);
 
@@ -1047,7 +997,7 @@ class AppInstallerService
         return ApiResponse::success(null, '应用安装成功');
     }
 
-    protected function executeInstall(string $zipPath, array $manifest, string $wrapperPrefix = ''): array
+    protected function executeInstall(string $zipPath, array $manifest, string $wrapperPrefix = '', array $parentMenuIds = []): array
     {
         $appId = $manifest['id'];
         $appPath = config('apps.path').'/'.app_id_to_class_name($appId);
@@ -1093,6 +1043,11 @@ class AppInstallerService
             if (File::exists($appPath.'/Install.php')) {
                 $this->runInstallScript($appPath, $manifest, 'install');
             }
+
+            // 记录用户选择的各终端顶级菜单挂载位置，持久化到 manifest 供升级时复用
+            // （_parent_menu_id 为 admin 终端旧字段，保留以兼容旧数据读取）
+            $manifest['_parent_menu_ids'] = $parentMenuIds;
+            $manifest['_parent_menu_id'] = $parentMenuIds['admin'] ?? null;
 
             $this->registerMenus($manifest);
 
@@ -1386,6 +1341,16 @@ class AppInstallerService
             $menuChanges = $this->updateMenus($app, $newManifest);
             $this->updatePermissions($app, $newManifest);
             $this->registerConfigGroups($newManifest, $app);
+
+            // 延续已持久化的顶级菜单挂载位置，避免升级覆盖 manifest 时丢失
+            // （兼容旧版仅存 _parent_menu_id 单 admin 字段的数据）
+            $parentMenuIds = $newManifest['_parent_menu_ids'] ?? $app->manifest['_parent_menu_ids'] ?? null;
+            if (! is_array($parentMenuIds)) {
+                $legacyAdminId = $newManifest['_parent_menu_id'] ?? $app->manifest['_parent_menu_id'] ?? null;
+                $parentMenuIds = $legacyAdminId !== null ? ['admin' => $legacyAdminId] : [];
+            }
+            $newManifest['_parent_menu_ids'] = $parentMenuIds;
+            $newManifest['_parent_menu_id'] = $parentMenuIds['admin'] ?? null;
 
             $app->update([
                 'name' => $newManifest['name'],
@@ -1951,7 +1916,8 @@ class AppInstallerService
         string $appId,
         array $menuItems,
         string $terminalType,
-        Status $defaultStatus
+        Status $defaultStatus,
+        ?int $parentIdOverride = null
     ): array {
         // parent 挂载模式
         if (!empty($menuItems) && isset($menuItems[0]['parent'])) {
@@ -1964,7 +1930,7 @@ class AppInstallerService
 
         foreach ($menuItems as $menuData) {
             [$menu, $action] = $this->upsertMenuByCode(
-                $menuData, null, $appId, $terminalType, $defaultStatus
+                $menuData, $parentIdOverride, $appId, $terminalType, $defaultStatus
             );
             $validCodes[] = $menu->code;
 
@@ -2005,15 +1971,19 @@ class AppInstallerService
     {
         $appId = $manifest['id'];
         $defaultStatus = Status::ENABLED;
+        $parentMenuIds = is_array($manifest['_parent_menu_ids'] ?? null) ? $manifest['_parent_menu_ids'] : [];
 
         $this->syncMenusByTerminal(
-            $appId, $manifest['menus'] ?? [], 'admin', $defaultStatus
+            $appId, $manifest['menus'] ?? [], 'admin', $defaultStatus,
+            $parentMenuIds['admin'] ?? $manifest['_parent_menu_id'] ?? null
         );
         $this->syncMenusByTerminal(
-            $appId, $manifest['user_menus'] ?? [], 'user', $defaultStatus
+            $appId, $manifest['user_menus'] ?? [], 'user', $defaultStatus,
+            $parentMenuIds['user'] ?? null
         );
         $this->syncMenusByTerminal(
-            $appId, $manifest['home_menus'] ?? [], 'home', $defaultStatus
+            $appId, $manifest['home_menus'] ?? [], 'home', $defaultStatus,
+            $parentMenuIds['home'] ?? null
         );
     }
 
@@ -2133,16 +2103,23 @@ class AppInstallerService
         $appId = $app->app_id;
         $appDisabled = $app->status !== AppStatus::ENABLED;
         $defaultStatus = $appDisabled ? Status::DISABLED : Status::ENABLED;
+        $parentMenuIds = $newManifest['_parent_menu_ids'] ?? $app->manifest['_parent_menu_ids'] ?? [];
+        if (! is_array($parentMenuIds)) {
+            $parentMenuIds = [];
+        }
 
         return [
             'admin' => $this->syncMenusByTerminal(
-                $appId, $newManifest['menus'] ?? [], 'admin', $defaultStatus
+                $appId, $newManifest['menus'] ?? [], 'admin', $defaultStatus,
+                $parentMenuIds['admin'] ?? $newManifest['_parent_menu_id'] ?? $app->manifest['_parent_menu_id'] ?? null
             ),
             'user' => $this->syncMenusByTerminal(
-                $appId, $newManifest['user_menus'] ?? [], 'user', $defaultStatus
+                $appId, $newManifest['user_menus'] ?? [], 'user', $defaultStatus,
+                $parentMenuIds['user'] ?? null
             ),
             'home' => $this->syncMenusByTerminal(
-                $appId, $newManifest['home_menus'] ?? [], 'home', $defaultStatus
+                $appId, $newManifest['home_menus'] ?? [], 'home', $defaultStatus,
+                $parentMenuIds['home'] ?? null
             ),
         ];
     }

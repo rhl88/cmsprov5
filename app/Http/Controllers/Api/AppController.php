@@ -89,18 +89,139 @@ class AppController extends Controller
         return $this->cleanJsonResponse($result);
     }
 
-    public function install(string $appId)
+    public function install(Request $request, string $appId)
     {
-        $result = $this->installerService->installFromMarket($appId);
+        $result = $this->installerService->installFromMarket($appId, $this->parseParentMenuIds($request));
 
         return $this->cleanJsonResponse($result);
     }
 
-    public function localInstall(string $appId)
+    public function localInstall(Request $request, string $appId)
     {
-        $result = $this->installerService->installFromLocal($appId);
+        $result = $this->installerService->installFromLocal($appId, $this->parseParentMenuIds($request));
 
         return $this->cleanJsonResponse($result);
+    }
+
+    /**
+     * 解析各终端顶级菜单挂载位置
+     *
+     * 优先读取 parent_menu_ids（键为 admin/user/home 终端类型），
+     * 兼容旧版仅有的 parent_menu_id（视为 admin 终端）。
+     *
+     * @return array<string,int> 终端类型 => 父菜单 ID
+     */
+    protected function parseParentMenuIds(Request $request): array
+    {
+        $ids = [];
+
+        $rawIds = $request->input('parent_menu_ids');
+        if (is_array($rawIds)) {
+            foreach (['admin', 'user', 'home'] as $terminal) {
+                $value = $rawIds[$terminal] ?? null;
+                if ($value !== null && $value !== '') {
+                    $ids[$terminal] = (int) $value;
+                }
+            }
+        }
+
+        if (!array_key_exists('admin', $ids)) {
+            $legacyId = $request->input('parent_menu_id');
+            if ($legacyId !== null && $legacyId !== '') {
+                $ids['admin'] = (int) $legacyId;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * 检测应用清单中声明的菜单终端
+     *
+     * 读取本地 manifest.json，返回各终端是否存在菜单定义，
+     * 供前端安装弹窗按需显示对应终端的菜单挂载位置选择器。
+     */
+    public function menuTerminals(string $appId)
+    {
+        $manifest = $this->readLocalManifest($appId);
+
+        if ($manifest === null) {
+            return response()->json(ApiResponse::error(50002, '应用缺少 manifest.json 文件'));
+        }
+
+        return response()->json(ApiResponse::success([
+            'admin' => !empty($manifest['menus']),
+            'user' => !empty($manifest['user_menus']),
+            'home' => !empty($manifest['home_menus']),
+        ]));
+    }
+
+    /**
+     * 市场安装预检：下载应用包并检测菜单终端
+     *
+     * 市场应用的清单在包内，本地无 manifest 可读，需先下载应用包解析清单。
+     * 下载的应用包保留在本地缓存目录，正式安装时直接复用，避免重复下载。
+     */
+    public function marketInstallPrepare(string $appId)
+    {
+        // 检查付费应用是否已购买（远程校验）
+        $purchaseCheck = $this->checkMarketPurchase($appId);
+        if ($purchaseCheck !== null) {
+            return response()->json($purchaseCheck);
+        }
+
+        try {
+            $zipPath = $this->marketService->downloadPackage($appId, 'latest');
+
+            $validation = $this->installerService->validatePackage($zipPath);
+            if ($validation['code'] !== 0) {
+                return $this->cleanJsonResponse($validation);
+            }
+
+            $manifest = $validation['data']['manifest'];
+        } catch (\Throwable $e) {
+            return $this->cleanJsonResponse(ApiResponse::error(50013, $e->getMessage()));
+        }
+
+        return $this->cleanJsonResponse(ApiResponse::success([
+            'admin' => !empty($manifest['menus']),
+            'user' => !empty($manifest['user_menus']),
+            'home' => !empty($manifest['home_menus']),
+        ]));
+    }
+
+    /**
+     * 校验付费应用是否已购买（远程校验）
+     */
+    protected function checkMarketPurchase(string $appId): ?array
+    {
+        $appResult = $this->marketService->getAppDetail($appId);
+        if (isset($appResult['data']) && (float) ($appResult['data']['price'] ?? 0) > 0) {
+            $purchasedResult = $this->marketService->getPurchasedApps();
+            $purchasedAppIds = collect($purchasedResult['data'] ?? [])->pluck('app_id')->map(fn ($v) => strtolower($v))->toArray();
+            if (!in_array(strtolower($appId), $purchasedAppIds, true)) {
+                return ApiResponse::error(50010, '该应用为付费应用，请先购买');
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 读取本地应用目录的 manifest.json
+     */
+    protected function readLocalManifest(string $appId): ?array
+    {
+        $appPath = app_path('Apps') . '/' . app_id_to_class_name($appId);
+        $manifestPath = $appPath . '/manifest.json';
+
+        if (!is_file($manifestPath)) {
+            return null;
+        }
+
+        $manifest = json_decode((string) file_get_contents($manifestPath), true);
+
+        return is_array($manifest) ? $manifest : null;
     }
 
     public function uninstall(string $appId)
@@ -419,26 +540,37 @@ class AppController extends Controller
         return response()->json($result);
     }
 
-    public function marketInstall(string $appId)
+    public function marketInstall(Request $request, string $appId)
     {
         // 检查付费应用是否已购买（远程校验）
-        $appResult = $this->marketService->getAppDetail($appId);
-        if (isset($appResult['data']) && (float) ($appResult['data']['price'] ?? 0) > 0) {
-            $purchasedResult = $this->marketService->getPurchasedApps();
-            $purchasedAppIds = collect($purchasedResult['data'] ?? [])->pluck('app_id')->map(fn ($v) => strtolower($v))->toArray();
-            if (!in_array(strtolower($appId), $purchasedAppIds, true)) {
-                return response()->json(ApiResponse::error(50010, '该应用为付费应用，请先购买'));
-            }
+        $purchaseCheck = $this->checkMarketPurchase($appId);
+        if ($purchaseCheck !== null) {
+            return response()->json($purchaseCheck);
         }
 
         try {
-            $zipPath = $this->marketService->downloadPackage($appId, 'latest');
-            $result = $this->installerService->installFromZip($zipPath);
+            // 优先复用预检接口已下载的应用包（10 分钟内有效），避免重复下载
+            $zipPath = $this->getCachedMarketPackage($appId) ?? $this->marketService->downloadPackage($appId, 'latest');
+            $result = $this->installerService->installFromZip($zipPath, $this->parseParentMenuIds($request));
         } catch (\Throwable $e) {
             $result = ApiResponse::error(50013, $e->getMessage());
         }
 
         return $this->cleanJsonResponse($result);
+    }
+
+    /**
+     * 获取预检阶段缓存的本地应用包（10 分钟内有效）
+     */
+    protected function getCachedMarketPackage(string $appId): ?string
+    {
+        $zipPath = config('apps.package_path') . '/' . $appId . '-latest.zip';
+
+        if (is_file($zipPath) && (time() - (int) filemtime($zipPath)) <= 600) {
+            return $zipPath;
+        }
+
+        return null;
     }
 
     public function logs(Request $request)
