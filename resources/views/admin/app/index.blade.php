@@ -95,6 +95,8 @@
     .app-view-btn:first-child { border-radius: 4px 0 0 4px; }
     .app-view-btn:last-child { border-radius: 0 4px 4px 0; border-left: none; }
     .app-view-btn.active { color: #fff; background: #1e9fff; border-color: #1e9fff; }
+    /* ===== 检查更新按钮右上角的待更新数量徽标 ===== */
+    .update-badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; line-height: 16px; padding: 0 4px; border-radius: 8px; background: #ff5722; color: #fff; font-size: 11px; text-align: center; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.25); }
     .app-list-wrap { display: none;  overflow-x: auto; background: #fff; border: 1px solid #e6e6e6; border-radius: 8px; }
     .app-list-wrap table { width: 100%; border-collapse: collapse; }
     .app-list-wrap th, .app-list-wrap td { border-bottom: 1px solid #e8e8e8; padding: 12px 14px; text-align: left; font-size: 13px; color: #333; vertical-align: middle; }
@@ -132,7 +134,7 @@
                 </div>
                 <div style="display:flex;align-items:center;gap:10px;flex:0 0 auto;">
                     <button class="layui-btn layui-btn-sm" id="btnUpload" style="flex-shrink:0;"><i class="fa fa-upload"></i> 上传安装</button>
-                    <button class="layui-btn layui-btn-sm layui-btn-normal" id="btnCheckUpdates" style="flex-shrink:0;"><i class="fa fa-refresh"></i> 检查更新</button>
+                    <button class="layui-btn layui-btn-sm layui-btn-normal" id="btnCheckUpdates" style="flex-shrink:0;position:relative;"><i class="fa fa-refresh"></i> 检查更新<span class="update-badge" id="updateBadge" style="display:none;">0</span></button>
                 </div>
             </div>
             <div class="app-tabs" id="appTabs">
@@ -547,6 +549,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
             allAvailableApps = availableData;
             installedAppsCache = apps;
+            refreshUpdateBadge();
 
             // 保存当前版本映射，供升级对话框显示
             window.currentAppVersions = {};
@@ -583,6 +586,24 @@ layui.use(['jquery', 'layer', 'form'], function(){
         if (map[appId] !== undefined) {
             delete map[appId];
             localStorage.setItem('cmspro_app_pending_updates', JSON.stringify(map));
+            refreshUpdateBadge();
+        }
+    }
+
+    // 刷新"检查更新"按钮右上角的待更新数量徽标：
+    // 以 pendingUpdates（待升级记录）与当前实际版本的差异为准，已升级的应用不计入
+    function refreshUpdateBadge() {
+        var pending = getPendingUpdates();
+        var count = 0;
+        (installedAppsCache || []).forEach(function(app) {
+            var pendingVersion = pending[app.app_id];
+            if (pendingVersion !== undefined && pendingVersion !== app.version) count++;
+        });
+        var $badge = $('#updateBadge');
+        if (count > 0) {
+            $badge.text(count).show();
+        } else {
+            $badge.hide();
         }
     }
 
@@ -1064,6 +1085,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
             var updates = res.data || [];
             // 重建待升级状态（全量结果，含清空），供下次加载直接显示"有更新"徽标
             rebuildPendingUpdates(updates);
+            refreshUpdateBadge();
             if (updates.length === 0) {
                 layer.msg('所有应用均为最新版本', {icon:1});
             } else {
