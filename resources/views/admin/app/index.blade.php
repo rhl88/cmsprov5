@@ -138,7 +138,14 @@
             <div class="app-tabs" id="appTabs">
                 <button class="app-tab active" data-tab="installed">已安装</button>
                 <button class="app-tab" data-tab="uninstalled">未安装</button>
-                <div class="app-view-toggle" id="appViewToggle" style="margin-left:auto;align-self:center;padding-bottom:6px;" title="显示模式">
+                <div class="app-sort-toggle" id="appSortToggle" style="margin-left:auto;align-self:center;padding-bottom:6px;display:flex;align-items:center;gap:6px;" title="排序方式">
+                    <i class="fa fa-sort-amount-desc" style="font-size:13px;color:#666;"></i>
+                    <select id="appSortSelect" style="height:28px;border:1px solid #e6e6e6;border-radius:4px;font-size:13px;color:#333;padding:0 4px;outline:none;cursor:pointer;background:#fff;">
+                        <option value="update_time" selected>更新时间</option>
+                        <option value="install_time">安装时间</option>
+                    </select>
+                </div>
+                <div class="app-view-toggle" id="appViewToggle" style="margin-left:10px;align-self:center;padding-bottom:6px;" title="显示模式">
                     <button class="app-view-btn active" data-view="card"><i class="fa fa-th-large"></i>卡片</button>
                     <button class="app-view-btn" data-view="list"><i class="fa fa-list"></i>列表</button>
                 </div>
@@ -417,6 +424,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
     var installedAppsCache = [];
     var appSearchKeyword = '';
     var currentViewMode = 'card';
+    var currentSortKey = 'update_time';
 
     // 切换显示模式（卡片/列表）：重新渲染当前 Tab 数据（容器显隐由渲染函数控制）
     function applyViewMode() {
@@ -426,6 +434,14 @@ layui.use(['jquery', 'layer', 'form'], function(){
             renderUninstalledApps(allAvailableApps ? (allAvailableApps.uninstalled_apps || []) : []);
         }
     }
+
+    // 切换排序方式（更新时间/安装时间）：仅对已安装 Tab 生效，重新渲染当前数据
+    $('#appSortSelect').on('change', function() {
+        currentSortKey = $(this).val();
+        if (currentTab === 'installed') {
+            renderInstalledApps(installedAppsCache);
+        }
+    });
 
     var appViewModeItemId = null;
 
@@ -489,6 +505,19 @@ layui.use(['jquery', 'layer', 'form'], function(){
         return apps.filter(function(app) {
             var hay = [(app.name||''), (app.app_id||''), (app.description||''), (app.author||'')].join('|').toLowerCase();
             return hay.indexOf(kw) !== -1;
+        });
+    }
+
+    // 按排序键（更新时间/安装时间）降序排列（最新在前）；
+    // 时间为 Y-m-d H:i:s 格式，字符串比较即时间序；无时间记录排在最后
+    function applySort(apps) {
+        var key = currentSortKey;
+        return apps.slice().sort(function(a, b) {
+            var av = a[key] || '', bv = b[key] || '';
+            if (av === bv) return 0;
+            if (!av) return 1;
+            if (!bv) return -1;
+            return av < bv ? 1 : -1;
         });
     }
 
@@ -603,6 +632,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
 
         apps = applySearch(apps);
+        apps = applySort(apps);
 
         if (apps.length === 0) {
             $('#appList').html('');
@@ -978,6 +1008,9 @@ layui.use(['jquery', 'layer', 'form'], function(){
         $('.app-tab').removeClass('active');
         $(this).addClass('active');
         currentTab = tab;
+
+        // 未安装列表无更新/安装时间字段，排序下拉不可用
+        $('#appSortSelect').prop('disabled', tab !== 'installed');
 
         if (tab === 'installed') {
             $.get('/api/admin/apps', function(res) {
