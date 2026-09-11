@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use ZipArchive;
 
@@ -898,7 +899,17 @@ class AppInstallerService
             $this->safeRebuildCache();
 
             $this->runMigrations($appPath);
+
+            // 安装脚本移到事务外执行：脚本内可能包含 DDL（如论坛创建金币积分类型会
+            // ALTER TABLE 加余额列），MySQL 的 DDL 会隐式提交当前事务，导致后续
+            // DB::commit() 抛出 "There is no active transaction" 并误清全部迁移表。
+            // 脚本写入的数据若安装失败，由 rollbackMigrations 删表兜底清理。
+            if (File::exists($appPath . '/Install.php')) {
+                $this->runInstallScript($appPath, $manifest, 'install');
+            }
         } catch (\Throwable $e) {
+            $this->rollbackMigrations($appPath);
+
             AppOperationLog::create([
                 'app_id' => $appId,
                 'operation' => AppOperation::INSTALL->value,
@@ -914,10 +925,6 @@ class AppInstallerService
         try {
             DB::beginTransaction();
 
-            if (File::exists($appPath . '/Install.php')) {
-                $this->runInstallScript($appPath, $manifest, 'install');
-            }
-
             // 记录用户选择的各终端顶级菜单挂载位置，持久化到 manifest 供升级时复用
             // （_parent_menu_id 为 admin 终端旧字段，保留以兼容旧数据读取）
             $manifest['_parent_menu_ids'] = $parentMenuIds;
@@ -928,11 +935,6 @@ class AppInstallerService
             $this->registerConfigGroups($manifest);
 
             $this->registerPermissions($manifest);
-
-            // 权限和菜单注册完成后，执行安装后脚本（角色权限/菜单分配等）
-            if (File::exists($appPath . '/Install.php')) {
-                $this->runInstallScript($appPath, $manifest, 'postInstall');
-            }
 
             AppModel::create([
                 'app_id' => $appId,
@@ -988,6 +990,20 @@ class AppInstallerService
             ]);
 
             return ApiResponse::error(50008, '安装失败：' . $e->getMessage());
+        }
+
+        // 安装后脚本（角色权限/菜单分配等）移到事务提交后执行：
+        // 同样规避脚本内 DDL 隐式提交事务的问题；此时安装主体已成功，
+        // 脚本失败仅记录日志不阻断安装，权限可在后台手动补救。
+        if (File::exists($appPath . '/Install.php')) {
+            try {
+                $this->runInstallScript($appPath, $manifest, 'postInstall');
+            } catch (\Throwable $e) {
+                Log::error('应用安装后脚本执行失败（不影响安装结果）', [
+                    'app' => $appId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         $this->createAssetSymlink($appId, $appPath);
@@ -1020,7 +1036,16 @@ class AppInstallerService
             $this->safeRebuildCache();
 
             $this->runMigrations($appPath);
+
+            // 安装脚本移到事务外执行：脚本内可能包含 DDL，MySQL 的 DDL 会隐式提交
+            // 当前事务，导致后续 DB::commit() 抛出 "There is no active transaction"。
+            // 脚本写入的数据若安装失败，由 rollbackMigrations 删表兜底清理。
+            if (File::exists($appPath.'/Install.php')) {
+                $this->runInstallScript($appPath, $manifest, 'install');
+            }
         } catch (\Throwable $e) {
+            $this->rollbackMigrations($appPath);
+
             if (File::isDirectory($appPath)) {
                 File::deleteDirectory($appPath);
             }
@@ -1040,10 +1065,6 @@ class AppInstallerService
         try {
             DB::beginTransaction();
 
-            if (File::exists($appPath.'/Install.php')) {
-                $this->runInstallScript($appPath, $manifest, 'install');
-            }
-
             // 记录用户选择的各终端顶级菜单挂载位置，持久化到 manifest 供升级时复用
             // （_parent_menu_id 为 admin 终端旧字段，保留以兼容旧数据读取）
             $manifest['_parent_menu_ids'] = $parentMenuIds;
@@ -1054,11 +1075,6 @@ class AppInstallerService
             $this->registerConfigGroups($manifest);
 
             $this->registerPermissions($manifest);
-
-            // 权限和菜单注册完成后，执行安装后脚本（角色权限/菜单分配等）
-            if (File::exists($appPath . '/Install.php')) {
-                $this->runInstallScript($appPath, $manifest, 'postInstall');
-            }
 
             AppModel::create([
                 'app_id' => $appId,
@@ -1118,6 +1134,20 @@ class AppInstallerService
             ]);
 
             return ApiResponse::error(50008, '安装失败：'.$e->getMessage());
+        }
+
+        // 安装后脚本（角色权限/菜单分配等）移到事务提交后执行：
+        // 同样规避脚本内 DDL 隐式提交事务的问题；此时安装主体已成功，
+        // 脚本失败仅记录日志不阻断安装，权限可在后台手动补救。
+        if (File::exists($appPath.'/Install.php')) {
+            try {
+                $this->runInstallScript($appPath, $manifest, 'postInstall');
+            } catch (\Throwable $e) {
+                Log::error('应用安装后脚本执行失败（不影响安装结果）', [
+                    'app' => $appId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         $this->createAssetSymlink($appId, $appPath);

@@ -830,7 +830,18 @@ function runInstallation(array $config): array
     $appResults = [];
     $allAppSuccess = true;
     $installPdo = null;
-    foreach ($systemApps as $appId) {
+    $doneApps = []; // 已处理完的应用：appId => 是否安装成功（含「应用已安装」视为成功）
+    $appTotal = count($systemApps);
+    foreach ($systemApps as $appIndex => $appId) {
+        // 实时透出应用安装进度：如「已安装 versionmgr，正在安装 cmspro.aidev（2/2）」
+        $doneParts = [];
+        foreach ($doneApps as $doneId => $ok) {
+            $doneParts[] = $ok ? $doneId : $doneId . '（失败）';
+        }
+        $steps[7]['message'] = (count($doneParts) > 0 ? '已安装 ' . implode('、', $doneParts) . '，' : '')
+            . '正在安装 ' . $appId . '（' . ($appIndex + 1) . '/' . $appTotal . '）';
+        writeProgress($steps, 7);
+
         $appResult = executeArtisanCommand('app:install', ['app_id' => $appId]);
         $appResults[$appId] = $appResult;
         log_message("app:install {$appId} 返回码：{$appResult['return_code']} 输出：" . substr($appResult['output'], 0, 200));
@@ -838,6 +849,7 @@ function runInstallation(array $config): array
         // 已安装（50005）视为成功，避免 db:seed 预写入导致重复安装误判
         $isAlreadyInstalled = ($appResult['return_code'] !== 0)
             && strpos($appResult['output'], '应用已安装') !== false;
+        $doneApps[$appId] = ($appResult['return_code'] === 0) || $isAlreadyInstalled;
 
         if ($appResult['return_code'] !== 0 && !$isAlreadyInstalled) {
             $allAppSuccess = false;
@@ -857,7 +869,8 @@ function runInstallation(array $config): array
         }
     }
     if ($allAppSuccess) {
-        updateStep($steps, 7, 'success');
+        // 显式写入完成摘要，覆盖循环中残留的「正在安装 X」进度消息
+        updateStep($steps, 7, 'success', '已安装 ' . implode('、', $systemApps));
     } else {
         $failedApps = implode(', ', array_keys(array_filter($appResults, fn($r) => $r['return_code'] !== 0)));
         updateStep($steps, 7, 'warning', "部分应用安装失败：{$failedApps}");
@@ -1958,19 +1971,21 @@ function startAjaxInstall() {
         }
     })
     .catch(function(e){
+        // 主安装请求异常：多为同步长连接被网关超时切断（安装耗时较长时），
+        // 但服务端安装仍在继续执行直至完成。恢复进度轮询，安装完成后
+        // 轮询会自动渲染最终结果，无需用户重复操作。
         stopProgressPolling();
-        // 请求异常（如服务器超时终止进程），提示检查日志后重试
+        progressNullCount = 0;
+        startProgressPolling();
         document.getElementById('installResultArea').innerHTML =
-            '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>安装请求异常：</strong>请检查服务器日志（storage/logs/install_*.log）后刷新页面重试。</div>';
-        if (submitBtn) {
-            submitBtn.disabled = false;
-            submitBtn.textContent = '开始安装';
-        }
+            '<div class="warning-box" style="background:rgba(255,125,0,.06);border-color:rgba(255,125,0,.2);color:#d46b08"><strong>连接中断：</strong>安装耗时较长，服务器连接已被中断，但安装仍在后台继续进行。进度条完成后将自动显示结果，请勿关闭或刷新本页面。</div>';
     });
 }
 
 var progressTimer = null;
 var progressPolling = false;
+// 连续读取不到进度的次数（进度文件未生成/过期时递增）
+var progressNullCount = 0;
 
 /**
  * 开始轮询安装进度。
@@ -1992,8 +2007,23 @@ function startProgressPolling() {
         .then(function(d){
             progressPolling = false;
             // 进度文件尚未生成或已过期时返回 null，继续等待
-            if (!d || !d.steps) return;
+            if (!d || !d.steps) {
+                progressNullCount++;
+                // 连续 30 秒读不到进度（进度文件过期或异常），提示用户手动查看结果
+                if (progressNullCount >= 30) {
+                    stopProgressPolling();
+                    document.getElementById('installResultArea').innerHTML =
+                        '<div class="warning-box" style="background:rgba(255,125,0,.06);border-color:rgba(255,125,0,.2);color:#d46b08"><strong>进度读取超时：</strong>安装可能已在后台完成，请刷新页面查看结果。</div>';
+                }
+                return;
+            }
+            progressNullCount = 0;
             renderProgress(d);
+            // 安装完成（含主安装请求被网关切断的场景）：自动渲染最终结果
+            if (d.done) {
+                stopProgressPolling();
+                showFinalResult(d);
+            }
         })
         .catch(function(){
             progressPolling = false;
