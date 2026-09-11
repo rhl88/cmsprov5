@@ -143,7 +143,8 @@
                 <div class="app-sort-toggle" id="appSortToggle" style="margin-left:auto;align-self:center;padding-bottom:6px;display:flex;align-items:center;gap:6px;" title="排序方式">
                     <i class="fa fa-sort-amount-desc" style="font-size:13px;color:#666;"></i>
                     <select id="appSortSelect" style="height:28px;border:1px solid #e6e6e6;border-radius:4px;font-size:13px;color:#333;padding:0 4px;outline:none;cursor:pointer;background:#fff;">
-                        <option value="update_time" selected>更新时间</option>
+                        <option value="default" selected>默认</option>
+                        <option value="update_time">更新时间</option>
                         <option value="install_time">安装时间</option>
                     </select>
                 </div>
@@ -426,7 +427,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
     var installedAppsCache = [];
     var appSearchKeyword = '';
     var currentViewMode = 'card';
-    var currentSortKey = 'update_time';
+    var currentSortKey = 'default';
 
     // 切换显示模式（卡片/列表）：重新渲染当前 Tab 数据（容器显隐由渲染函数控制）
     function applyViewMode() {
@@ -510,12 +511,22 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     }
 
-    // 按排序键（更新时间/安装时间）降序排列（最新在前）；
+    // 取应用参与排序的时间：
+    // 默认模式取"最后安装、最近更新"中较新的时间（安装时间与更新时间的较大者），其余模式取对应字段
+    function sortTimeOf(app) {
+        if (currentSortKey === 'default') {
+            var installTime = app.install_time || '';
+            var updateTime = app.update_time || '';
+            return installTime > updateTime ? installTime : updateTime;
+        }
+        return app[currentSortKey] || '';
+    }
+
+    // 按排序键（默认/更新时间/安装时间）降序排列（最新在前）；
     // 时间为 Y-m-d H:i:s 格式，字符串比较即时间序；无时间记录排在最后
     function applySort(apps) {
-        var key = currentSortKey;
         return apps.slice().sort(function(a, b) {
-            var av = a[key] || '', bv = b[key] || '';
+            var av = sortTimeOf(a), bv = sortTimeOf(b);
             if (av === bv) return 0;
             if (!av) return 1;
             if (!bv) return -1;
