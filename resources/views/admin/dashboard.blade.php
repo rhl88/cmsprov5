@@ -196,8 +196,10 @@
                         html += '<div style="padding: 8px 0; border-bottom: 1px dashed #eee;">';
                         html += '<div style="color: #333; line-height: 1.6;">' + escapeHtml(item.content) + '</div>';
                         if (item.images && item.images.length && item.images[0]) {
-                            html += '<div style="margin-top: 6px;">';
-                            html += '<img src="' + escapeHtml(item.images[0]) + '" onerror="this.style.display=\'none\'" style="max-width: 100%; max-height: 80px; border-radius: 4px;" alt="动态图片">';
+                            html += '<div class="moment-images" style="margin-top: 6px; display: flex; flex-wrap: wrap;">';
+                            $.each(item.images, function(idx, img) {
+                                html += '<img src="' + escapeHtml(img) + '" onerror="this.style.display=\'none\'" style="width: 72px; height: 48px; object-fit: cover; border-radius: 4px; cursor: pointer; margin: 0 4px 4px 0;" alt="动态图片">';
+                            });
                             html += '</div>';
                         }
                         html += '<div style="color: #999; font-size: 12px; margin-top: 4px;">' + escapeHtml(item.create_time) + '</div>';
@@ -205,6 +207,27 @@
                     });
                 }
                 $('#portal-moment-list').html(html);
+
+                // 点击动态图片弹出大屏预览，支持多张切换（layer.photos 内置相册组件）
+                $('#portal-moment-list').off('click', '.moment-images img').on('click', '.moment-images img', function() {
+                    var $images = $(this).parent().children('img:visible');
+                    if (!$images.length) {
+                        return;
+                    }
+                    var photos = [];
+                    $images.each(function() {
+                        photos.push({src: this.getAttribute('src'), thumb: this.getAttribute('src')});
+                    });
+                    var start = $images.index(this);
+                    layer.photos({
+                        photos: {
+                            title: '',
+                            start: start,
+                            data: photos
+                        },
+                        anim: 5
+                    });
+                });
             },
             error: function() {
                 $('#portal-moment-list').html('<p style="color: #999; margin: 5px 0;">暂无动态</p>');
