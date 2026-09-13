@@ -55,7 +55,10 @@
             </div>
             <div class="layui-col-md4">
                 <div class="layui-card-body" style="padding: 15px 20px 10px;">
-                    <h3 style="color: #333; margin-bottom: 10px; font-size: 16px; border-left: 3px solid #5fb878; padding-left: 8px;">官网动态</h3>
+                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+                        <h3 style="color: #333; font-size: 16px; border-left: 3px solid #5fb878; padding-left: 8px; margin: 0;">官网动态</h3>
+                        <a href="https://www.cmspro.cn/news" target="_blank" style="color: #999; font-size: 13px; text-decoration: none;">更多&nbsp;&gt;&gt;</a>
+                    </div>
                     <div id="portal-moment-list" style="max-height: 200px; overflow-y: auto;">
                         <p style="color: #999; margin: 5px 0;">加载中...</p>
                     </div>
