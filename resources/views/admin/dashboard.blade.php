@@ -46,9 +46,21 @@
 <body>
 <div class="pear-container">
     <div class="layui-card" style="padding: 10px;">
-        <div class="layui-card-body" style="text-align: center; padding: 30px;">
-            <h2 style="color: #333; margin-bottom: 10px;">欢迎回来，<span id="admin-name">{{ auth()->user()->name ?? '管理员' }}</span></h2>
-            <p style="color: #999;">CmsPro 内容管理系统</p>
+        <div class="layui-row layui-col-space15" style="padding: 10px;">
+            <div class="layui-col-md8">
+                <div class="layui-card-body" style="text-align: center; padding: 30px;">
+                    <h2 style="color: #333; margin-bottom: 10px;">欢迎回来，<span id="admin-name">{{ auth()->user()->name ?? '管理员' }}</span></h2>
+                    <p style="color: #999;">CmsPro 内容管理系统</p>
+                </div>
+            </div>
+            <div class="layui-col-md4">
+                <div class="layui-card-body" style="padding: 15px 20px 10px;">
+                    <h3 style="color: #333; margin-bottom: 10px; font-size: 16px; border-left: 3px solid #5fb878; padding-left: 8px;">官网动态</h3>
+                    <div id="portal-moment-list" style="max-height: 200px; overflow-y: auto;">
+                        <p style="color: #999; margin: 5px 0;">加载中...</p>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -147,6 +159,52 @@
                 $('#stat-roles').text('6');
                 $('#stat-menus').text('45');
                 $('#stat-attachments').text('320');
+            }
+        });
+
+        // HTML 转义，防止远程内容注入
+        function escapeHtml(str) {
+            if (str === null || str === undefined) {
+                return '';
+            }
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        // 远程读取官网开发动态（www.cmspro.cn 公开接口，默认最新 3 条，跨域只读）
+        // 注：v5.cmspro.cn 会 301 跳转到 www.cmspro.cn，且 www.cmspro.cn 的 http 也会 301 跳转 https，
+        // 跨域请求跟随重定向会被浏览器拦截（ERR_INVALID_REDIRECT），故直连 https 绝对地址，不使用协议相对地址
+        $.ajax({
+            url: 'https://www.cmspro.cn/api/home/moments/latest',
+            type: 'GET',
+            dataType: 'json',
+            timeout: 8000,
+            success: function(res) {
+                var list = (res && res.code === 0 && res.data) ? res.data : [];
+                var html = '';
+                if (!list.length) {
+                    html = '<p style="color: #999; margin: 5px 0;">暂无动态</p>';
+                } else {
+                    $.each(list, function(i, item) {
+                        html += '<div style="padding: 8px 0; border-bottom: 1px dashed #eee;">';
+                        html += '<div style="color: #333; line-height: 1.6;">' + escapeHtml(item.content) + '</div>';
+                        if (item.images && item.images.length && item.images[0]) {
+                            html += '<div style="margin-top: 6px;">';
+                            html += '<img src="' + escapeHtml(item.images[0]) + '" onerror="this.style.display=\'none\'" style="max-width: 100%; max-height: 80px; border-radius: 4px;" alt="动态图片">';
+                            html += '</div>';
+                        }
+                        html += '<div style="color: #999; font-size: 12px; margin-top: 4px;">' + escapeHtml(item.create_time) + '</div>';
+                        html += '</div>';
+                    });
+                }
+                $('#portal-moment-list').html(html);
+            },
+            error: function() {
+                $('#portal-moment-list').html('<p style="color: #999; margin: 5px 0;">暂无动态</p>');
             }
         });
     });

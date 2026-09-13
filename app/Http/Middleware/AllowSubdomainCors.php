@@ -30,6 +30,8 @@ class AllowSubdomainCors
         'api/user/password/reset-by-code',
         // 应用图标公开 GET 接口：无副作用，作为子域名应用跨域调用主域名 API 的标准探测端点
         'api/app/*',
+        // 官网开发动态公开只读接口：供后台仪表盘等任意来源跨域读取最新动态（见 handle 中的公开只读分支）
+        'api/home/moments/latest',
     ];
 
     /**
@@ -62,6 +64,29 @@ class AllowSubdomainCors
 
         if (!$matched) {
             return $next($request);
+        }
+
+        // 公开只读接口分支：api/home/moments/latest 为无状态、只读、无需会话凭据的接口，
+        // 供后台仪表盘等任意来源（如 www.cmspro.com）跨域读取官网最新动态。
+        // 不受绑定子域名限制，Allow-Origin 直接返回 *（不携带凭据，浏览器不会要求预检凭据）。
+        if ($path === 'api/home/moments/latest') {
+            // 预检请求（OPTIONS）：直接返回 204，不进入路由层
+            if ($request->isMethod('OPTIONS')) {
+                return response('', 204, [
+                    'Access-Control-Allow-Origin' => '*',
+                    'Access-Control-Allow-Methods' => 'GET, OPTIONS',
+                    // 页面 $.ajaxSetup 全局携带 X-CSRF-TOKEN 头，跨域预检会要求放行该头
+                    'Access-Control-Allow-Headers' => 'Content-Type, X-Requested-With, X-CSRF-TOKEN',
+                    'Access-Control-Max-Age' => '86400',
+                ]);
+            }
+
+            /** @var \Illuminate\Http\Response $response */
+            $response = $next($request);
+
+            $response->headers->set('Access-Control-Allow-Origin', '*');
+
+            return $response;
         }
 
         // 检查 origin 是否为已绑定的子域名
