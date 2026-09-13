@@ -178,6 +178,15 @@
                 .replace(/'/g, '&#39;');
         }
 
+        // 将动态内容中的 http(s) 链接转换为新窗口 <a> 标签（输入需为 escapeHtml 转义后的文本）
+        function linkify(text) {
+            return text.replace(/(https?:\/\/[^\s]+)/g, function(url) {
+                // 剥离链接末尾常见中英文标点，避免标点被带入链接
+                var cleanUrl = url.replace(/[。，,；;！!？?、"')】\]]+$/, '');
+                return '<a href="' + cleanUrl + '" target="_blank" rel="noopener" style="color: #1E9FFF;">' + cleanUrl + '</a>';
+            });
+        }
+
         // 远程读取官网开发动态（www.cmspro.cn 公开接口，默认最新 3 条，跨域只读）
         // 注：v5.cmspro.cn 会 301 跳转到 www.cmspro.cn，且 www.cmspro.cn 的 http 也会 301 跳转 https，
         // 跨域请求跟随重定向会被浏览器拦截（ERR_INVALID_REDIRECT），故直连 https 绝对地址，不使用协议相对地址
@@ -194,7 +203,7 @@
                 } else {
                     $.each(list, function(i, item) {
                         html += '<div style="padding: 8px 0; border-bottom: 1px dashed #eee;">';
-                        html += '<div style="color: #333; line-height: 1.6;">' + escapeHtml(item.content) + '</div>';
+                        html += '<div style="color: #333; line-height: 1.6;">' + linkify(escapeHtml(item.content)) + '</div>';
                         if (item.images && item.images.length && item.images[0]) {
                             html += '<div class="moment-images" style="margin-top: 6px; display: flex; flex-wrap: wrap;">';
                             $.each(item.images, function(idx, img) {
