@@ -41,6 +41,42 @@
     .info-table td { padding: 10px 15px; }
     .info-table .label { width: 120px; color: #666; font-weight: 500; }
     .info-table .value { color: #333; }
+    /* 应用卡片 */
+    .app-cards { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+    .app-cards .app-card {
+        width: 96px;
+        padding: 12px 6px;
+        border: 1px solid #eee;
+        border-radius: 6px;
+        text-align: center;
+        cursor: pointer;
+        transition: all 0.2s;
+        background: #fff;
+    }
+    .app-cards .app-card:hover {
+        border-color: #5fb878;
+        box-shadow: 0 2px 8px rgba(95, 184, 120, 0.15);
+        transform: translateY(-2px);
+    }
+    .app-cards .app-card .app-icon { font-size: 22px; color: #5fb878; margin-bottom: 6px; }
+    .app-cards .app-card .app-name {
+        font-size: 13px;
+        color: #333;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    /* 应用菜单弹层 */
+    .app-menu-group { padding: 10px 15px 4px; color: #999; font-size: 12px; }
+    .app-menu-item {
+        padding: 9px 15px;
+        cursor: pointer;
+        border-bottom: 1px dashed #f0f0f0;
+        color: #333;
+    }
+    .app-menu-item:last-child { border-bottom: none; }
+    .app-menu-item:hover { background: #f8f9fa; color: #1e9fff; }
+    .app-menu-item i { width: 18px; margin-right: 5px; text-align: center; }
 </style>
 </head>
 <body>
@@ -48,9 +84,12 @@
     <div class="layui-card" style="padding: 10px;">
         <div class="layui-row layui-col-space15" style="padding: 10px;">
             <div class="layui-col-md8">
-                <div class="layui-card-body" style="text-align: center; padding: 30px;">
-                    <h2 style="color: #333; margin-bottom: 10px;">欢迎回来，<span id="admin-name">{{ auth()->user()->name ?? '管理员' }}</span></h2>
-                    <p style="color: #999;">CmsPro 内容管理系统</p>
+                <div class="layui-card-body" style="text-align: center; padding: 20px 30px;">
+                    <h2 style="color: #333; margin-bottom: 6px;">欢迎回来，<span id="admin-name">{{ auth()->user()->name ?? '管理员' }}</span></h2>
+                    <p style="color: #999; margin-bottom: 15px;">CmsPro 内容管理系统 · 点击应用打开后台菜单</p>
+                    <div id="app-cards" class="app-cards">
+                        <p style="color: #bbb; font-size: 13px; width: 100%;">应用加载中...</p>
+                    </div>
                 </div>
             </div>
             <div class="layui-col-md4">
@@ -240,6 +279,126 @@
             },
             error: function() {
                 $('#portal-moment-list').html('<p style="color: #999; margin: 5px 0;">暂无动态</p>');
+            }
+        });
+
+        // ============ 应用卡片：加载应用 + 点击弹菜单 + 多选项卡打开 ============
+        var $appCards = $('#app-cards');
+        var appsData = [];
+
+        $.ajax({
+            url: '/api/admin/dashboard/apps',
+            type: 'GET',
+            dataType: 'json',
+            success: function(res) {
+                if (res.code === 0 && res.data && res.data.length) {
+                    appsData = res.data;
+                    var html = '';
+                    $.each(appsData, function(i, app) {
+                        // icon 兼容两种形态：class（fa/layui-icon）与图片路径（/ 或 http 开头）
+                        var icon = app.icon || 'fa fa-cubes';
+                        var iconHtml = (icon.indexOf('/') === 0 || icon.indexOf('http') === 0)
+                            ? '<img src="' + escapeHtml(icon) + '" onerror="this.style.display=\'none\'" style="width: 22px; height: 22px; object-fit: cover; border-radius: 4px;" alt="">'
+                            : '<i class="' + escapeHtml(icon) + '"></i>';
+                        html += '<div class="app-card" data-index="' + i + '" title="' + escapeHtml(app.description || app.name) + '">';
+                        html += '<div class="app-icon">' + iconHtml + '</div>';
+                        html += '<div class="app-name">' + escapeHtml(app.name) + '</div>';
+                        html += '</div>';
+                    });
+                    $appCards.html(html);
+                } else {
+                    $appCards.html('<p style="color: #bbb; font-size: 13px; width: 100%;">暂无可用应用</p>');
+                }
+            },
+            error: function() {
+                $appCards.html('<p style="color: #f5576c; font-size: 13px; width: 100%;">应用加载失败</p>');
+            }
+        });
+
+        // 递归渲染菜单树：目录(type=1)渲染为分组标题，菜单(type=2)渲染为可点击项，深度决定缩进
+        // 根节点判定：parent_id 为 0，或父节点不在当前集合内（应用顶层目录可能挂在系统菜单之下）
+        function renderAppMenus(menus) {
+            var ids = {};
+            var childrenMap = {};
+            $.each(menus, function(i, m) {
+                ids[m.id] = true;
+                var pid = m.parent_id || 0;
+                (childrenMap[pid] = childrenMap[pid] || []).push(m);
+            });
+            var roots = [];
+            $.each(menus, function(i, m) {
+                var pid = m.parent_id || 0;
+                if (pid === 0 || !ids[pid]) {
+                    roots.push(m);
+                }
+            });
+            return renderMenuLevel(roots, childrenMap, 0);
+        }
+
+        function renderMenuLevel(nodes, childrenMap, depth) {
+            var html = '';
+            $.each(nodes, function(i, menu) {
+                var icon = menu.icon ? escapeHtml(menu.icon) : '';
+                var indent = depth > 0 ? 'padding-left: ' + (15 + depth * 12) + 'px;' : '';
+                var children = childrenMap[menu.id] || [];
+                if (menu.type === 1 && children.length) {
+                    html += '<div class="app-menu-group" style="' + indent + '">' + (icon ? '<i class="' + icon + '"></i> ' : '') + escapeHtml(menu.name) + '</div>';
+                    html += renderMenuLevel(children, childrenMap, depth + 1);
+                } else if (menu.type === 2 && menu.path) {
+                    html += '<div class="app-menu-item" data-menu-id="' + menu.id + '" data-title="' + escapeHtml(menu.name) + '" data-url="' + escapeHtml(menu.path) + '" style="' + indent + '">';
+                    html += '<i class="' + (icon || 'fa fa-caret-right') + '"></i>' + escapeHtml(menu.name);
+                    html += '</div>';
+                }
+            });
+            return html;
+        }
+
+        // 点击应用卡片弹出该应用的后台菜单面板
+        var menuLayerIndex = null;
+        $appCards.on('click', '.app-card', function() {
+            var app = appsData[$(this).data('index')];
+            if (!app) {
+                return;
+            }
+            var menus = app.menus || [];
+            if (!menus.length) {
+                layer.msg('【' + escapeHtml(app.name) + '】暂无可用后台菜单', {icon: 0});
+                return;
+            }
+            var content = '<div style="min-width: 200px; max-height: 420px; overflow-y: auto;">' + renderAppMenus(menus) + '</div>';
+            menuLayerIndex = layer.open({
+                type: 1,
+                title: escapeHtml(app.name) + ' · 后台菜单',
+                area: ['260px', 'auto'],
+                shade: 0.1,
+                content: content
+            });
+        });
+
+        // 点击菜单项：在父窗口多选项卡中打开（id 与侧边栏菜单一致，同一菜单复用同一选项卡）
+        // 注意：layer 弹层挂在 body 下、不在 #app-cards 内，事件须委托到 document 才能触发
+        $(document).on('click', '.app-menu-item', function() {
+            var url = $(this).data('url');
+            var title = $(this).data('title');
+            if (!url) {
+                return;
+            }
+            var topWin = (window.top && window.top !== window) ? window.top : null;
+            var adminApi = topWin && topWin.PearAdmin ? topWin.PearAdmin : null;
+            if (adminApi) {
+                adminApi.changePage({
+                    id: String($(this).data('menu-id')),
+                    title: title,
+                    url: url,
+                    type: '_iframe',
+                    close: true
+                });
+                if (menuLayerIndex !== null) {
+                    layer.close(menuLayerIndex);
+                    menuLayerIndex = null;
+                }
+            } else {
+                window.open(url, '_blank');
             }
         });
     });

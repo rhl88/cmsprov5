@@ -203,6 +203,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
 
     // 仪表盘
     Route::get('dashboard/stats', [DashboardController::class, 'stats']);
+    Route::get('dashboard/apps', [DashboardController::class, 'apps']);
 
     // 服务器信息
     Route::get('server-info', [ServerInfoController::class, 'index']);

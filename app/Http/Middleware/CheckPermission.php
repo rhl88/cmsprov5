@@ -41,6 +41,7 @@ class CheckPermission
         'config.json',
         'menus.json',
         'dashboard/stats',
+        'dashboard/apps',
         'server-info',
         'cache/clear',
     ];
