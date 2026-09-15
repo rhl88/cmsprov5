@@ -7,6 +7,7 @@ use App\Models\AdminRole;
 use App\Models\AdminUser;
 use App\Models\AppModel;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
 
@@ -211,5 +212,37 @@ class DashboardAppsTest extends TestCase
         $data = $response->json('data');
         $this->assertCount(1, $data);
         $this->assertSame([], $data[0]['menus']);
+    }
+
+    public function test_应用按最后安装或最近更新时间降序排列(): void
+    {
+        $super = AdminUser::create([
+            'username' => 'super3',
+            'password' => Hash::make('123456'),
+            'name' => '超管3',
+        ]);
+        $super->roles()->attach(AdminRole::create([
+            'name' => '超级管理员',
+            'code' => 'super_admin',
+            'status' => 1,
+        ])->id);
+
+        $this->createApp('cmspro.old', '较早应用', 1);
+        $this->createApp('cmspro.new', '较新应用', 1);
+
+        // 直写时间列（绕过模型时间戳），构造与应用列表页一致的排序依据
+        DB::table('apps')->where('app_id', 'cmspro.old')->update([
+            'install_time' => '2026-01-01 00:00:00',
+            'update_time' => '2026-01-02 00:00:00',
+        ]);
+        DB::table('apps')->where('app_id', 'cmspro.new')->update([
+            'install_time' => '2026-06-01 00:00:00',
+            'update_time' => '2026-06-02 00:00:00',
+        ]);
+
+        $response = $this->actingAs($super, 'admin')->getJson('/api/admin/dashboard/apps');
+
+        $appIds = array_column($response->json('data'), 'app_id');
+        $this->assertSame(['cmspro.new', 'cmspro.old'], $appIds, '最近安装/更新的应用应排在前面');
     }
 }

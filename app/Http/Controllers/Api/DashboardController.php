@@ -57,10 +57,16 @@ class DashboardController extends Controller
         try {
             $user = auth('admin')->user();
 
+            // 排序口径与应用列表页「默认」模式一致：取最后安装、最近更新中较新的时间，最新在前
             $apps = AppModel::query()
                 ->where('status', AppStatus::ENABLED)
-                ->orderBy('id')
-                ->get(['app_id', 'name', 'icon', 'description']);
+                ->get(['app_id', 'name', 'icon', 'description', 'install_time', 'update_time'])
+                ->sortByDesc(function ($app) {
+                    $installTime = $app->install_time?->format('Y-m-d H:i:s') ?? '';
+                    $updateTime = $app->update_time?->format('Y-m-d H:i:s') ?? '';
+                    return $installTime > $updateTime ? $installTime : $updateTime;
+                })
+                ->values();
 
             $menus = $this->visibleAdminMenus($user, $apps->pluck('app_id')->all());
 

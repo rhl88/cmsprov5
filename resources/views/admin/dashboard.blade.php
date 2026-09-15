@@ -85,8 +85,6 @@
         <div class="layui-row layui-col-space15" style="padding: 10px;">
             <div class="layui-col-md8">
                 <div class="layui-card-body" style="text-align: center; padding: 20px 30px;">
-                    <h2 style="color: #333; margin-bottom: 6px;">欢迎回来，<span id="admin-name">{{ auth()->user()->name ?? '管理员' }}</span></h2>
-                    <p style="color: #999; margin-bottom: 15px;">CmsPro 内容管理系统 · 点击应用打开后台菜单</p>
                     <div id="app-cards" class="app-cards">
                         <p style="color: #bbb; font-size: 13px; width: 100%;">应用加载中...</p>
                     </div>
@@ -306,6 +304,18 @@
                         html += '</div>';
                     });
                     $appCards.html(html);
+                    // 最多显示 2 行：按实际行位置移除第三行及以后的卡片（自适应容器宽度）
+                    var cards = $appCards.children('.app-card');
+                    var rowTops = [];
+                    cards.each(function() {
+                        var top = this.offsetTop;
+                        if (rowTops.indexOf(top) === -1) {
+                            rowTops.push(top);
+                        }
+                        if (rowTops.length > 2) {
+                            $(this).remove();
+                        }
+                    });
                 } else {
                     $appCards.html('<p style="color: #bbb; font-size: 13px; width: 100%;">暂无可用应用</p>');
                 }
