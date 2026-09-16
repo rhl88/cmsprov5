@@ -38,6 +38,7 @@ class AdminUser extends Authenticatable
         'last_login_ip',
         'login_count',
         'password_changed_at',
+        'theme_settings',
     ];
 
     protected $hidden = [
@@ -47,6 +48,7 @@ class AdminUser extends Authenticatable
     protected $casts = [
         'status' => Status::class,
         'password_changed_at' => 'datetime',
+        'theme_settings' => 'array',
     ];
 
     public function roles(): BelongsToMany

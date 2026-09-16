@@ -170,9 +170,10 @@
     };
     </script>
     <script>
-    // 后台界面主题设置（菜单风格/顶栏风格/主题颜色/更多设置）——保存到系统，不做浏览器记录
+    // 后台界面主题设置（菜单风格/顶栏风格/主题颜色/更多设置）——按管理员个人保存，不做浏览器记录
     // 实现：拦截 Pear Admin 对主题 key 的 localStorage 读写（内存存取 + 变更同步服务端），
     // 并清理历史浏览器记录。主题值内联注入，避免刷新闪变；页面异步拉取兜底（无内联值时）。
+    // 读取优先级：当前管理员个人设置 > 系统级默认（config_items）> Pear 内置默认（config.json）。
     (function() {
         var THEME_KEYS = ['theme-color', 'theme-color-color', 'theme-color-second', 'theme-menu', 'theme-header', 'theme-banner', 'control', 'footer', 'muilt-tab', 'auto-head', 'dark'];
         // localStorage 键 -> config_items code 映射（用于服务端同步）
@@ -196,17 +197,24 @@
         var rawSet = Storage.prototype.setItem;
         var rawRemove = Storage.prototype.removeItem;
 
+        // 仅写入有效值：空值不写入 memory（保持未设置状态），
+        // Pear 拿到 null 会回退 config.json 默认值；若写入 undefined 则不会回退，导致主题丢失
+        function setMemory(key, value) {
+            if (value === undefined || value === null || value === '') return;
+            memory[key] = String(value);
+        }
+
         // 初始化内存值：以内联服务端值为准（无则用空，Pear 会回填默认值）
         function initMemory() {
             if (!serverValues) return;
-            memory['theme-menu'] = serverValues['theme_menu'];
-            memory['theme-header'] = serverValues['theme_header'];
-            memory['theme-color'] = serverValues['theme_color'];
-            memory['theme-banner'] = serverValues['theme_banner'] === '1' ? 'true' : (serverValues['theme_banner'] === '0' ? 'false' : serverValues['theme_banner']);
-            memory['footer'] = serverValues['theme_footer'] === '1' ? 'true' : (serverValues['theme_footer'] === '0' ? 'false' : serverValues['theme_footer']);
-            memory['control'] = serverValues['theme_control'] === '1' ? 'true' : (serverValues['theme_control'] === '0' ? 'false' : serverValues['theme_control']);
-            memory['muilt-tab'] = serverValues['theme_multi_tab'] === '1' ? 'true' : (serverValues['theme_multi_tab'] === '0' ? 'false' : serverValues['theme_multi_tab']);
-            memory['dark'] = serverValues['theme_dark'] === '1' ? 'true' : (serverValues['theme_dark'] === '0' ? 'false' : serverValues['theme_dark']);
+            setMemory('theme-menu', serverValues['theme_menu']);
+            setMemory('theme-header', serverValues['theme_header']);
+            setMemory('theme-color', serverValues['theme_color']);
+            setMemory('theme-banner', serverValues['theme_banner'] === '1' ? 'true' : (serverValues['theme_banner'] === '0' ? 'false' : serverValues['theme_banner']));
+            setMemory('footer', serverValues['theme_footer'] === '1' ? 'true' : (serverValues['theme_footer'] === '0' ? 'false' : serverValues['theme_footer']));
+            setMemory('control', serverValues['theme_control'] === '1' ? 'true' : (serverValues['theme_control'] === '0' ? 'false' : serverValues['theme_control']));
+            setMemory('muilt-tab', serverValues['theme_multi_tab'] === '1' ? 'true' : (serverValues['theme_multi_tab'] === '0' ? 'false' : serverValues['theme_multi_tab']));
+            setMemory('dark', serverValues['theme_dark'] === '1' ? 'true' : (serverValues['theme_dark'] === '0' ? 'false' : serverValues['theme_dark']));
         }
 
         // 初始化同步基线：与内存一致的回写不触发服务端请求
@@ -344,14 +352,14 @@
                     try {
                         var res = JSON.parse(xhr.responseText);
                         if (res && res.code === 0 && res.data) {
-                            memory['theme-menu'] = res.data['theme_menu'];
-                            memory['theme-header'] = res.data['theme_header'];
-                            memory['theme-color'] = res.data['theme_color'];
-                            memory['theme-banner'] = res.data['theme_banner'] === '1' ? 'true' : (res.data['theme_banner'] === '0' ? 'false' : res.data['theme_banner']);
-                            memory['footer'] = res.data['theme_footer'] === '1' ? 'true' : (res.data['theme_footer'] === '0' ? 'false' : res.data['theme_footer']);
-                            memory['control'] = res.data['theme_control'] === '1' ? 'true' : (res.data['theme_control'] === '0' ? 'false' : res.data['theme_control']);
-                            memory['muilt-tab'] = res.data['theme_multi_tab'] === '1' ? 'true' : (res.data['theme_multi_tab'] === '0' ? 'false' : res.data['theme_multi_tab']);
-                            memory['dark'] = res.data['theme_dark'] === '1' ? 'true' : (res.data['theme_dark'] === '0' ? 'false' : res.data['theme_dark']);
+                            setMemory('theme-menu', res.data['theme_menu']);
+                            setMemory('theme-header', res.data['theme_header']);
+                            setMemory('theme-color', res.data['theme_color']);
+                            setMemory('theme-banner', res.data['theme_banner'] === '1' ? 'true' : (res.data['theme_banner'] === '0' ? 'false' : res.data['theme_banner']));
+                            setMemory('footer', res.data['theme_footer'] === '1' ? 'true' : (res.data['theme_footer'] === '0' ? 'false' : res.data['theme_footer']));
+                            setMemory('control', res.data['theme_control'] === '1' ? 'true' : (res.data['theme_control'] === '0' ? 'false' : res.data['theme_control']));
+                            setMemory('muilt-tab', res.data['theme_multi_tab'] === '1' ? 'true' : (res.data['theme_multi_tab'] === '0' ? 'false' : res.data['theme_multi_tab']));
+                            setMemory('dark', res.data['theme_dark'] === '1' ? 'true' : (res.data['theme_dark'] === '0' ? 'false' : res.data['theme_dark']));
                             initBaseline();
                         }
                         syncReady = true;

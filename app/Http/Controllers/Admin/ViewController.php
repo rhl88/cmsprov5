@@ -73,15 +73,9 @@ class ViewController extends Controller
 
     public function index()
     {
-        // 内联注入后台界面主题设置（保存到系统，避免每次加载异步拉取造成闪变）
-        $themeSettings = \Illuminate\Support\Facades\DB::table('config_items')
-            ->whereIn('code', [
-                'theme_menu', 'theme_header', 'theme_color', 'theme_banner',
-                'theme_footer', 'theme_control', 'theme_multi_tab', 'theme_dark',
-            ])
-            ->where('status', 1)
-            ->pluck('value', 'code')
-            ->toArray();
+        // 内联注入后台界面主题设置（按管理员隔离：个人设置 > 系统级值 > 内置默认），
+        // 返回全量有效值，避免每次加载异步拉取造成闪变
+        $themeSettings = \App\Http\Controllers\Admin\ThemeSettingController::mergedSettings(auth('admin')->user());
 
         return view('layouts.admin', ['themeSettings' => $themeSettings]);
     }
