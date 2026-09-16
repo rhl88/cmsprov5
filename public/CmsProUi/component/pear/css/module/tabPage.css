@@ -13,6 +13,12 @@
 	height: 100%;
 }
 
+/* iframe 为行内替换元素，基线对齐会在底部留出 line-height 下降部空隙（约 5px），
+   使父容器溢出出现无意义滚动条；转块级后精确填满，无需 height:99% 之类的补偿 */
+.pear-tab-page .layui-tab-content .layui-tab-item > iframe {
+	display: block;
+}
+
 .pear-tab-page-menu{
 	box-shadow: none;
 	border-radius: 4px!important;
