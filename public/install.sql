@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS `admin_users` (
     `last_login_ip` VARCHAR(45) DEFAULT NULL,
     `login_count` INT UNSIGNED NOT NULL DEFAULT 0,
     `password_changed_at` TIMESTAMP NULL DEFAULT NULL,
+    `remember_token` VARCHAR(100) DEFAULT NULL COMMENT '记住我Token',
+    `theme_settings` JSON DEFAULT NULL COMMENT '后台界面主题设置（个人）',
     `create_time` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
     `update_time` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY `admin_users_username_unique` (`username`)
@@ -626,4 +628,6 @@ INSERT INTO `migrations` (`migration`, `batch`) VALUES
 ('2026_06_18_000001_create_app_backups_table', 1),
 ('2026_07_25_000002_extend_config_items_code_length', 1),
 ('2026_07_26_000000_add_code_to_admin_menus', 1),
-('2026_07_26_000001_backfill_admin_menu_code', 1);
+('2026_07_26_000001_backfill_admin_menu_code', 1),
+('2026_09_16_000001_add_remember_token_to_admin_users_table', 1),
+('2026_09_16_000002_add_theme_settings_to_admin_users_table', 1);
