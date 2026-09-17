@@ -246,10 +246,12 @@ class DeployUpgrade extends Command
             return;
         }
 
-        $relativePath = str_replace(base_path() . '/', '', $migrationsDir);
-
+        // 直接传绝对路径并启用 --realpath：base_path()/storage_path() 在 Windows 下
+        // 返回反斜杠路径，用 base_path().'/' 剥离前缀会失效，导致 migrate --path
+        // 收到绝对路径后再拼 basePath() 生成无效路径、迁移静默跳过
         $this->call('migrate', [
-            '--path' => $relativePath,
+            '--path' => $migrationsDir,
+            '--realpath' => true,
             '--force' => true,
         ]);
 
