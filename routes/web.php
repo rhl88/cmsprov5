@@ -58,6 +58,9 @@ Route::get('/', function () {
 // 应用图标（公开，无需认证）
 Route::get('/api/app/{appId}/icon', [AppController::class, 'icon']);
 
+// 站点身份验证（公开，供远程反向调用确认域名所有权）
+Route::get('/api/market/site/verify-identity', [AppController::class, 'marketSiteVerifyIdentity']);
+
 // 登录相关（公开）
 Route::get('/admin/login', [ViewController::class, 'login'])->name('admin.login');
 Route::post('/admin/login', [ViewController::class, 'loginSubmit'])->name('admin.login.submit');
@@ -458,8 +461,6 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('site/status', 'marketSiteStatus');
         Route::post('site/register', 'marketSiteRegister');
         Route::post('site/sync', 'marketSiteSync');
-        // 站点身份验证（供 v5.cmspro.cn 反向调用，确认域名所有权）
-        Route::get('site/verify-identity', 'marketSiteVerifyIdentity');
     });
 
     // 应用操作日志
