@@ -13,60 +13,97 @@ use Illuminate\Support\Facades\DB;
  * 开启后（config_items.code = force_www_redirect = '1'）：
  * - 已绑定应用的子域名（如 a.xx.com）：正常访问
  * - www 子域名（如 www.xx.com）：正常访问
- * - 根域名（如 xx.com）：301 跳转到 www.xx.com
- * - 未绑定的子域名（如 b.xx.com）：301 跳转到 www.xx.com
+ * - 根域名（如 xx.com）：跳转到 www.xx.com
+ * - 未绑定的子域名（如 b.xx.com）：跳转到 www.xx.com
  *
  * 主域名来源：.env 的 APP_URL（与 main_url() 辅助函数保持一致）。
  * 主域名已以 www. 开头时直接作为目标；否则加 www. 前缀。
+ *
+ * 跳转状态码：
+ * - GET / HEAD：301 永久跳转（利于 SEO）
+ * - 其他方法（POST / PUT / PATCH / DELETE 等）：308 永久跳转（保留请求方法与请求体，
+ *   避免 301 将 POST 转为 GET 而丢失 body）
+ *
+ * 幂等短路：同一次请求若已被本中间件（应用级路由中间件或系统级全局中间件之一）裁决过，
+ * 则直接放行，避免因多个挂载点重复执行产生重复判定或跳转。
  */
 class ForceWwwRedirect
 {
+    /** 请求属性标记：标识本中间件已裁决过该请求，用于多挂载点幂等短路 */
+    private const HANDLED_KEY = 'force_www_redirect_handled';
+
     public function handle(Request $request, Closure $next)
     {
-        // 配置开关关闭时直接放行
-        if (!$this->isEnabled()) {
+        // 本请求已由本中间件裁决过（应用级或全局级），直接放行，避免重复执行
+        if ($request->attributes->has(self::HANDLED_KEY)) {
             return $next($request);
+        }
+
+        // 配置开关关闭时直接放行
+        if (! $this->isEnabled()) {
+            return $this->pass($request, $next);
         }
 
         $host = $request->getHost();
 
         // 开发环境或 IP/localhost 放行
         if ($this->shouldSkip($host)) {
-            return $next($request);
+            return $this->pass($request, $next);
         }
 
         // 已是 www. 开头，放行
         if (str_starts_with($host, 'www.')) {
-            return $next($request);
+            return $this->pass($request, $next);
+        }
+
+        // OPTIONS 预检请求放行：跳转会破坏浏览器跨域预检（CORS），且预检本身无业务意义
+        if ($request->isMethod('OPTIONS')) {
+            return $this->pass($request, $next);
         }
 
         // 已绑定应用的子域名，放行
         if (in_array($host, AppServiceProvider::getBoundDomains(), true)) {
-            return $next($request);
+            return $this->pass($request, $next);
         }
 
         // 从 APP_URL 提取主域名
         $mainHost = parse_url(config('app.url'), PHP_URL_HOST);
-        if (!$mainHost) {
-            return $next($request);
+        if (! $mainHost) {
+            return $this->pass($request, $next);
         }
 
         // 目标 host：APP_URL 已 www. 开头则直接用，否则加 www. 前缀
-        $targetHost = str_starts_with($mainHost, 'www.') ? $mainHost : 'www.' . $mainHost;
+        $targetHost = str_starts_with($mainHost, 'www.') ? $mainHost : 'www.'.$mainHost;
 
         // 防御性：当前 host 已等于目标 host，放行
         if ($host === $targetHost) {
-            return $next($request);
+            return $this->pass($request, $next);
         }
 
         // 构造目标 URL，保留 scheme、path、query
-        $targetUrl = $request->getScheme() . '://' . $targetHost . $request->getRequestUri();
+        $targetUrl = $request->getScheme().'://'.$targetHost.$request->getRequestUri();
 
-        // 使用 301 永久重定向（利于 SEO），但添加 Cache-Control: no-store 防止浏览器永久缓存
+        // GET/HEAD 使用 301（利于 SEO）；其余方法使用 308 保留请求方法与请求体
+        $statusCode = in_array($request->getMethod(), ['GET', 'HEAD'], true) ? 301 : 308;
+
+        // 预检请求已在上面放行，到达此处即为实际业务请求，标记后响应跳转
+        $request->attributes->set(self::HANDLED_KEY, true);
+
+        // 使用 Cache-Control: no-store 防止浏览器永久缓存跳转结果
         // 因为配置（force_www_redirect 开关、应用 access_mode）可能随时变更，
-        // 若浏览器缓存 301，配置变更后用户无法访问新地址（Ctrl+F5 也无法清除 301 缓存）
-        return redirect()->away($targetUrl, 301)
+        // 若浏览器缓存 301，配置变更后用户无法访问新地址（Ctrl+F5 也无法清除缓存）
+        return redirect()->away($targetUrl, $statusCode)
             ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    }
+
+    /**
+     * 放行当前请求，并记录裁决标记，供同次请求内后续挂载点幂等短路
+     */
+    protected function pass(Request $request, Closure $next)
+    {
+        $request->attributes->set(self::HANDLED_KEY, true);
+
+        return $next($request);
     }
 
     /**
@@ -102,7 +139,7 @@ class ForceWwwRedirect
         }
 
         // 单段主机名（无点号，如 localhost、内部主机名）
-        if (!str_contains($host, '.')) {
+        if (! str_contains($host, '.')) {
             return true;
         }
 

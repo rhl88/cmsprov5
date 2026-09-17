@@ -142,6 +142,11 @@ body,
 	text-align: left;
 }
 
+.remember-right {
+	flex: 1;
+	text-align: right;
+}
+
 .greenText {
 	color: #16baaa;
 	cursor: pointer;

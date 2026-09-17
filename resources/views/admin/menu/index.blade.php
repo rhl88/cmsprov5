@@ -184,6 +184,9 @@
                     showIcon: false
                 },
                 data: {
+                    // children：仅向下级联（勾父→子孙全选），勾子不再向上把父级自动勾成全选，
+                    // 父级半选视觉由 syncHalfCheckVisual 自行维护
+                    cascade: 'children',
                     idKey: 'id',
                     parentIdKey: 'parent_id'
                 }
@@ -220,7 +223,32 @@
             },
             done: function(res, curr, count) {
                 $('.menu-sort-input').on('focus', function() { $(this).select(); });
+                syncHalfCheckVisual();
             }
+        });
+
+        // 同步父级复选框半选视觉：子孙存在勾选且自身未勾选的行显示半选状态。
+        // cascade 为 children 时 layui 不再向上联动，父级半选需自行维护；
+        // 行的 lay-data-index 为树形层级索引（如 0-1-2），前缀即祖先行索引。
+        function syncHalfCheckVisual() {
+            var $rows = $('#menu-table').next('.layui-table-view').find('tr[lay-data-index]');
+            // 先清空所有行内复选框的半选状态，再按当前勾选集合重算，保证幂等
+            $rows.find('input[name="layTableCheckbox"]').prop('indeterminate', false);
+            $rows.find('input[name="layTableCheckbox"]:checked').each(function() {
+                var parts = $(this).closest('tr').attr('lay-data-index').split('-');
+                for (var i = parts.length - 1; i > 0; i--) {
+                    var parentCb = $rows.filter('[lay-data-index="' + parts.slice(0, i).join('-') + '"]')
+                        .find('input[name="layTableCheckbox"]').first();
+                    if (parentCb.length && !parentCb.prop('checked')) {
+                        parentCb.prop('indeterminate', true);
+                    }
+                }
+            });
+        }
+
+        // 勾选/取消勾选后同步父级半选视觉
+        treeTable.on('checkbox(menu-table)', function() {
+            syncHalfCheckVisual();
         });
 
         treeTable.on('toolbar(menu-table)', function(obj) {

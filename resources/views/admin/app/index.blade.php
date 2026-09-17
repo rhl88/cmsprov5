@@ -99,7 +99,7 @@
     .update-badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; line-height: 16px; padding: 0 4px; border-radius: 8px; background: #ff5722; color: #fff; font-size: 11px; text-align: center; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.25); }
     .app-list-wrap { display: none;  overflow-x: auto; background: #fff; border: 1px solid #e6e6e6; border-radius: 8px; }
     .app-list-wrap table { width: 100%; border-collapse: collapse; }
-    .app-list-wrap th, .app-list-wrap td { border-bottom: 1px solid #e8e8e8; padding: 12px 14px; text-align: left; font-size: 13px; color: #333; vertical-align: middle; }
+    .app-list-wrap th, .app-list-wrap td { border-bottom: 1px solid #e8e8e8; padding: 12px 14px; text-align: left; font-size: 13px; color: #333; vertical-align: middle; white-space: nowrap; }
     .app-list-wrap th { background: #f7f8fa; color: #666; font-weight: 600; white-space: nowrap; }
     .app-list-wrap tbody tr:hover td { background: #fafafa; }
     .app-list-wrap tbody tr:last-child td { border-bottom: none; }
@@ -111,6 +111,44 @@
     .app-list-software { display: flex; align-items: center; gap: 10px; }
     .app-list-feature { display: inline-flex; gap: 6px; align-items: center; }
     .app-list-feature .app-card-backup-btn, .app-list-feature .app-card-doc-btn { margin-left: 0; }
+    /* ===== 列表模式自适应：容器拥挤时自动收窄/隐藏描述列（由 applyListAdapt 分档控制） ===== */
+    .app-list-wrap.narrow-desc .app-list-desc { max-width: 240px; }
+    .app-list-wrap.hide-desc .col-desc { display: none !important; }
+    /* ===== 检查更新弹窗（扫描动画 + 结果列表） ===== */
+    .chk-wrap { padding: 18px 20px; min-height: 240px; }
+    .chk-scanning { text-align: center; padding: 30px 0 12px; }
+    .chk-scan-ring { width: 54px; height: 54px; margin: 0 auto 16px; border-radius: 50%; border: 4px solid #e6f0ff; border-top-color: #1e9fff; animation: chkSpin 0.9s linear infinite; position: relative; }
+    .chk-scan-ring::after { content: ''; position: absolute; inset: 7px; border-radius: 50%; border: 3px solid transparent; border-bottom-color: #8fc7ff; animation: chkSpinReverse 1.3s linear infinite; }
+    @keyframes chkSpin { to { transform: rotate(360deg); } }
+    @keyframes chkSpinReverse { to { transform: rotate(-360deg); } }
+    .chk-scan-text { font-size: 14px; color: #333; }
+    .chk-scan-app { margin-top: 8px; font-size: 12px; color: #666; height: 20px; overflow: hidden; }
+    .chk-scan-app .fa { color: #1e9fff; margin-right: 5px; }
+    .chk-scan-count { margin-top: 5px; font-size: 12px; color: #bbb; }
+    .chk-result-head { display: flex; align-items: center; gap: 10px; padding: 2px 0 12px; border-bottom: 1px solid #f0f0f0; }
+    .chk-head-icon { width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 17px; flex-shrink: 0; }
+    .chk-head-icon.warn { background: #fff3e0; color: #ff9800; }
+    .chk-head-title { font-size: 14px; font-weight: 600; color: #333; }
+    .chk-head-sub { font-size: 12px; color: #999; margin-top: 2px; }
+    .chk-list { margin-top: 4px; max-height: 330px; overflow-y: auto; }
+    .chk-item { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid #f5f5f5; transition: opacity 0.4s; }
+    .chk-item:last-child { border-bottom: none; }
+    .chk-item.done { opacity: 0.55; }
+    .chk-item-icon { width: 38px; height: 38px; border-radius: 8px; overflow: hidden; background: #f0f2f5; display: flex; align-items: center; justify-content: center; color: #c0c4cc; font-size: 17px; flex-shrink: 0; }
+    .chk-item-icon img { width: 100%; height: 100%; object-fit: cover; }
+    .chk-item-info { flex: 1; min-width: 0; }
+    .chk-item-name { font-size: 13px; font-weight: 600; color: #333; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chk-item-versions { font-size: 12px; color: #999; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chk-item-versions .ver-old { color: #bbb; text-decoration: line-through; }
+    .chk-item-versions .ver-arrow { color: #ccc; margin: 0 4px; }
+    .chk-item-versions .ver-new { color: #4caf50; font-weight: 600; }
+    .chk-item-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .chk-item-done-tag { color: #4caf50; font-size: 12px; white-space: nowrap; }
+    .chk-item-done-tag .fa { margin-right: 3px; }
+    .chk-all-ok { text-align: center; padding: 40px 0 26px; }
+    .chk-all-ok .fa { font-size: 54px; color: #4caf50; }
+    .chk-all-ok .txt { margin-top: 14px; font-size: 15px; font-weight: 600; color: #333; }
+    .chk-all-ok .sub { margin-top: 6px; font-size: 12px; color: #999; }
     </style>
     @include('admin.partials.permission-script')
 </head>
@@ -215,9 +253,9 @@ layui.use(['jquery', 'layer', 'form'], function(){
         return '<img src="'+resolveIconUrl(icon)+'" onerror="this.style.display=\'none\';this.nextElementSibling||(this.parentNode.innerHTML+=\'<i class=\\\'fa fa-puzzle-piece\\\'></i>\');">';
     }
 
-    // 应用安装成功后，询问是否现在启用当前应用（点击"是"则启用，否则不做任何操作）
-    function promptEnableApp(appId, appName) {
-        layer.confirm('「' + appName + '」安装成功，是否现在启用当前应用？', {
+    // 应用安装/升级成功后，询问是否现在启用当前应用（点击"是"则启用，否则不做任何操作）
+    function promptEnableApp(appId, appName, actionText) {
+        layer.confirm('「' + appName + '」' + (actionText || '安装成功') + '，是否现在启用当前应用？', {
             icon: 0,
             title: '启用应用',
             btn: ['是', '取消']
@@ -245,6 +283,16 @@ layui.use(['jquery', 'layer', 'form'], function(){
             if (fresh.length === 1) {
                 promptEnableApp(fresh[0].app_id, fresh[0].name);
             }
+        });
+    }
+
+    // 应用升级成功后询问是否启用：先查询最新状态，若应用已处于启用状态则不再询问
+    function promptEnableAfterUpgrade(appId) {
+        $.get('/api/admin/apps', function(res) {
+            if (res.code !== 0) return;
+            var app = (res.data || []).find(function(a) { return a.app_id === appId; });
+            if (!app || app.status === 1) return;
+            promptEnableApp(appId, app.name, '升级成功，当前版本 v' + app.version);
         });
     }
 
@@ -290,7 +338,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
             + '<button type="button" class="layui-btn layui-btn-disabled" id="dlgBtnSubmit" disabled><i class="fa fa-download"></i> ' + (title || '开始安装') + '</button>'
             + '</div></div>';
 
-        layer.open({
+        var upDlgIdx = layer.open({
             type: 1,
             title: title || '上传安装应用',
             area: ['480px', '400px'],
@@ -382,11 +430,16 @@ layui.use(['jquery', 'layer', 'form'], function(){
                                 if (extraData && extraData.app_id) clearPendingUpdate(extraData.app_id);
                                 var msg = onSuccess ? onSuccess(res) : '操作成功';
                                 layer.msg(msg, {icon:1, time:1500}, function() {
-                                    layer.closeAll();
+                                    layer.close(upDlgIdx);
                                     loadApps();
                                     if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                                    // 非手动升级（未指定 app_id）的上传安装成功后，询问是否启用新装应用
-                                    if (!extraData || !extraData.app_id) promptEnableFirstInstalledApp();
+                                    // 手动升级成功后更新检查更新弹窗状态并询问是否启用
+                                    if (extraData && extraData.app_id) {
+                                        markCheckItemUpgraded(extraData.app_id, '');
+                                        promptEnableAfterUpgrade(extraData.app_id);
+                                    } else {
+                                        promptEnableFirstInstalledApp();
+                                    }
                                 });
                             } else {
                                 showErrorDialog(res.message || '操作失败');
@@ -402,10 +455,16 @@ layui.use(['jquery', 'layer', 'form'], function(){
                                     if (extraData && extraData.app_id) clearPendingUpdate(extraData.app_id);
                                     var msg = onSuccess ? onSuccess(res) : '操作成功';
                                     layer.msg(msg, {icon:1, time:1500}, function() {
-                                        layer.closeAll();
+                                        layer.close(upDlgIdx);
                                         loadApps();
                                         if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                                        if (!extraData || !extraData.app_id) promptEnableFirstInstalledApp();
+                                        if (extraData && extraData.app_id) {
+                                            markCheckItemUpgraded(extraData.app_id, '');
+                                            promptEnableAfterUpgrade(extraData.app_id);
+                                        } else {
+                                            promptEnableFirstInstalledApp();
+                                        }
+                                        return;
                                     });
                                     return;
                                 }
@@ -701,9 +760,9 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     actions += '<button class="layui-btn layui-btn-sm" onclick="toggleApp(\''+app.app_id+'\',\'enable\')">启用</button>';
                 }
                 if (app.has_update) {
-                    actions += '<button class="layui-btn layui-btn-sm layui-btn-normal" onclick="upgradeApp(\''+app.app_id+'\',\''+app.name.replace(/'/g, "\\'")+'\')"><i class="fa fa-cloud-download"></i> 在线升级</button>';
+                    actions += '<button class="layui-btn layui-btn-sm layui-btn-normal" data-tip="在线升级应用到最新版本" onclick="upgradeApp(\''+app.app_id+'\',\''+app.name.replace(/'/g, "\\'")+'\')"><i class="fa fa-cloud-download"></i> 升级</button>';
                 }
-                actions += '<button class="layui-btn layui-btn-sm" onclick="manualUpgrade(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-upload"></i> 手动</button>';
+                actions += '<button class="layui-btn layui-btn-sm" data-tip="使用本地应用升级包升级应用" onclick="manualUpgrade(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-upload"></i> 手动</button>';
                 actions += '<button class="layui-btn layui-btn-sm layui-btn-primary" onclick="exportApp(\''+app.app_id+'\',\''+app.name+'\')">导出</button>';
                 var hasConfig = app.manifest && app.manifest.config_groups && app.manifest.config_groups.length > 0;
                 if (hasConfig) {
@@ -751,14 +810,15 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     + '</div></td>'
                     + '<td>' + statusBadge + '</td>'
                     + '<td>' + (app.author || '-') + '</td>'
-                    + '<td><div class="app-list-desc" title="'+(app.description||'').replace(/"/g, '&quot;')+'">'+(app.description||'')+'</div></td>'
+                    + '<td class="col-desc"><div class="app-list-desc" title="'+(app.description||'').replace(/"/g, '&quot;')+'">'+(app.description||'')+'</div></td>'
                     + '<td><div class="app-list-actions">' + actions + '</div></td>'
                     + '</tr>';
             });
 
             if (currentViewMode === 'list') {
                 $('#appList').html('').hide();
-                $('#appListTable').html('<table><thead><tr><th>软件</th><th>功能</th><th>状态</th><th>作者</th><th>描述</th><th>操作</th></tr></thead><tbody>' + listRows + '</tbody></table>').show();
+                $('#appListTable').html('<table><thead><tr><th>软件</th><th>功能</th><th>状态</th><th>作者</th><th class="col-desc">描述</th><th>操作</th></tr></thead><tbody>' + listRows + '</tbody></table>').show();
+                applyListAdapt();
             } else {
                 $('#appListTable').html('').hide();
                 $('#appList').html(html).show();
@@ -822,7 +882,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 + '</div></td>'
                 + '<td>' + uninstalledBadge + '</td>'
                 + '<td>' + (app.author || '-') + '</td>'
-                + '<td><div class="app-list-desc" title="'+(app.description||'').replace(/"/g, '&quot;')+'">'+(app.description||'')+'</div></td>'
+                + '<td class="col-desc"><div class="app-list-desc" title="'+(app.description||'').replace(/"/g, '&quot;')+'">'+(app.description||'')+'</div></td>'
                 + '<td><div class="app-list-actions">'
                 + '<button class="layui-btn layui-btn-sm layui-btn-normal" onclick="installFromMarket(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-download"></i> 安装</button>'
                 + '<button class="layui-btn layui-btn-sm layui-btn-primary" onclick="exportApp(\''+app.app_id+'\',\''+app.name+'\')"><i class="fa fa-file-archive-o"></i> 导出</button>'
@@ -833,7 +893,8 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
         if (currentViewMode === 'list') {
             $('#appList').html('').hide();
-            $('#appListTable').html('<table><thead><tr><th>软件</th><th>功能</th><th>状态</th><th>作者</th><th>描述</th><th>操作</th></tr></thead><tbody>' + listRows + '</tbody></table>').show();
+            $('#appListTable').html('<table><thead><tr><th>软件</th><th>功能</th><th>状态</th><th>作者</th><th class="col-desc">描述</th><th>操作</th></tr></thead><tbody>' + listRows + '</tbody></table>').show();
+            applyListAdapt();
         } else {
             $('#appListTable').html('').hide();
             $('#appList').html(html).show();
@@ -1075,6 +1136,29 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
     initViewMode();
 
+    // ===== 列表模式自适应：检测表格真实溢出（拥挤），先收窄描述列，仍溢出则隐藏描述列 =====
+    function applyListAdapt() {
+        var el = document.getElementById('appListTable');
+        if (!el) return;
+        var table = el.querySelector('table');
+        if (!table) { el.classList.remove('narrow-desc', 'hide-desc'); return; }
+        // 溢出判定以"无档状态"为基准逐级升级：先移除档位测量，溢出则收窄，仍溢出再隐藏
+        el.classList.remove('narrow-desc', 'hide-desc');
+        if (table.scrollWidth > el.clientWidth + 1) {
+            el.classList.add('narrow-desc');
+            if (table.scrollWidth > el.clientWidth + 1) {
+                el.classList.add('hide-desc');
+            }
+        }
+    }
+
+    if (window.ResizeObserver) {
+        new ResizeObserver(function() { applyListAdapt(); })
+            .observe(document.getElementById('appListTable'));
+    } else {
+        $(window).on('resize', applyListAdapt);
+    }
+
     $('#appSearch').on('input', function() {
         appSearchKeyword = this.value;
         if (currentTab === 'installed') {
@@ -1088,35 +1172,141 @@ layui.use(['jquery', 'layer', 'form'], function(){
         openUploadDialog('上传安装应用', '/api/admin/apps/upload', function(res) { return res.message || '操作成功'; });
     });
 
+    // 通用悬停提示：带 data-tip 属性的元素（含动态渲染），鼠标移入显示 layui tips，移出自动关闭
+    $(document).on('mouseenter', '[data-tip]', function() {
+        layer.closeAll('tips');
+        layer.tips($(this).attr('data-tip'), this, {tips: [1, '#666']});
+    }).on('mouseleave', '[data-tip]', function() {
+        layer.closeAll('tips');
+    });
+
+    // ===== 检查更新（电脑管家式：点击弹窗先播放扫描动画，检测完成展示可升级列表） =====
+    var chkDlgIndex = null;   // 检查更新弹窗层索引
+    var chkScanTimer = null;  // 扫描轮播定时器
+
     $('#btnCheckUpdates').on('click', function() {
-        var loadIdx = layer.load(2);
+        openCheckUpdatesDialog();
+    });
+
+    function openCheckUpdatesDialog() {
+        stopScanAnimation();
+        if (chkDlgIndex !== null) layer.close(chkDlgIndex);
+        chkDlgIndex = layer.open({
+            type: 1,
+            title: '检查更新',
+            area: ['500px', 'auto'],
+            content: '<div class="chk-wrap"><div class="chk-scanning">'
+                + '<div class="chk-scan-ring"></div>'
+                + '<div class="chk-scan-text">正在检查应用更新，请稍候...</div>'
+                + '<div class="chk-scan-app" id="chkScanApp"></div>'
+                + '<div class="chk-scan-count" id="chkScanCount"></div>'
+                + '</div></div>',
+            end: function() { chkDlgIndex = null; stopScanAnimation(); }
+        });
+        startScanAnimation();
         $.post('/api/admin/apps/check-updates', function(res) {
-            layer.close(loadIdx);
-            if (res.code !== 0) { layer.msg(res.message, {icon:2}); return; }
+            stopScanAnimation();
+            if (chkDlgIndex === null) return;
+            if (res.code !== 0) {
+                layer.close(chkDlgIndex); chkDlgIndex = null;
+                layer.msg(res.message, {icon:2});
+                return;
+            }
             var updates = res.data || [];
             // 重建待升级状态（全量结果，含清空），供下次加载直接显示"有更新"徽标
             rebuildPendingUpdates(updates);
             refreshUpdateBadge();
-            if (updates.length === 0) {
-                layer.msg('所有应用均为最新版本', {icon:1});
-            } else {
-                var html = '<div style="padding:15px;">';
-                updates.forEach(function(u) {
-                    var safeName = u.name.replace(/'/g, "\\'");
-                    var versionsJson = JSON.stringify(u.available_versions || []).replace(/"/g, '&quot;');
-                    html += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
-                        + '<strong>'+u.name+'</strong> '
-                        + '<span style="color:#999;">v'+u.current_version+'</span> → '
-                        + '<span style="color:#4caf50;">v'+u.latest_version+'</span> '
-                        + '<button class="layui-btn layui-btn-xs" onclick="upgradeApp(\''+u.app_id+'\',\''+safeName+'\','+versionsJson+')">在线升级</button> '
-                        + '<button class="layui-btn layui-btn-xs layui-btn-primary" onclick="manualUpgrade(\''+u.app_id+'\',\''+safeName+'\')">手动升级</button>'
-                        + '</div>';
-                });
-                html += '</div>';
-                layer.open({ type:1, title:'可用更新', area:['450px','350px'], content:html });
-            }
+            renderCheckResult(updates);
+        }).fail(function() {
+            stopScanAnimation();
+            if (chkDlgIndex === null) return;
+            layer.close(chkDlgIndex); chkDlgIndex = null;
+            layer.msg('检查更新失败，请检查网络连接', {icon:2});
         });
-    });
+    }
+
+    // 扫描轮播：快速轮播已安装应用，模拟逐个检测的过程感
+    function startScanAnimation() {
+        var apps = (installedAppsCache || []);
+        var i = 0;
+        function tick() {
+            var $app = $('#chkScanApp'), $count = $('#chkScanCount');
+            if (!$app.length) { stopScanAnimation(); return; }
+            if (!apps.length) {
+                $app.html('<i class="fa fa-cloud"></i>正在连接更新服务器');
+                return;
+            }
+            var app = apps[i % apps.length];
+            i++;
+            $app.html('<i class="fa fa-cube"></i>' + app.name);
+            $count.text('已检测 ' + Math.min(i, apps.length) + ' / ' + apps.length + ' 个应用');
+        }
+        tick();
+        chkScanTimer = setInterval(tick, 120);
+    }
+
+    function stopScanAnimation() {
+        if (chkScanTimer) { clearInterval(chkScanTimer); chkScanTimer = null; }
+    }
+
+    // 渲染检测结果：无更新显示"全部最新"，有更新逐项列出（图标/版本变化/升级按钮）
+    function renderCheckResult(updates) {
+        var totalCount = (installedAppsCache || []).length;
+        var html;
+        if (!updates.length) {
+            html = '<div class="chk-wrap">'
+                + '<div class="chk-all-ok"><i class="fa fa-check-circle"></i>'
+                + '<div class="txt">所有应用均为最新版本</div>'
+                + '<div class="sub">共检测 ' + totalCount + ' 个已安装应用，均无需升级</div>'
+                + '</div></div>';
+        } else {
+            var items = '';
+            updates.forEach(function(u) {
+                var cached = (installedAppsCache || []).find(function(a) { return a.app_id === u.app_id; });
+                var iconHtml = (cached && (cached.icon || cached.icon_url)) ? renderAppIcon(cached.icon, cached.icon_url) : '<i class="fa fa-puzzle-piece"></i>';
+                var safeName = u.name.replace(/'/g, "\\'");
+                var versionsJson = JSON.stringify(u.available_versions || []).replace(/"/g, '&quot;');
+                items += '<div class="chk-item" data-app-id="' + u.app_id + '">'
+                    + '<div class="chk-item-icon">' + iconHtml + '</div>'
+                    + '<div class="chk-item-info">'
+                    + '<div class="chk-item-name">' + u.name + '</div>'
+                    + '<div class="chk-item-versions"><span class="ver-old">v' + u.current_version + '</span><span class="ver-arrow"><i class="fa fa-long-arrow-right"></i></span><span class="ver-new">v' + u.latest_version + '</span></div>'
+                    + '</div>'
+                    + '<div class="chk-item-actions">'
+                    + '<button class="layui-btn layui-btn-xs layui-btn-normal" data-tip="在线升级应用到最新版本" onclick="upgradeApp(\'' + u.app_id + '\',\'' + safeName + '\',' + versionsJson + ')">在线升级</button>'
+                    + '<button class="layui-btn layui-btn-xs layui-btn-primary" data-tip="使用本地应用升级包升级应用" onclick="manualUpgrade(\'' + u.app_id + '\',\'' + safeName + '\')">手动升级</button>'
+                    + '</div></div>';
+            });
+            html = '<div class="chk-wrap">'
+                + '<div class="chk-result-head">'
+                + '<div class="chk-head-icon warn"><i class="fa fa-cloud-download"></i></div>'
+                + '<div><div class="chk-head-title">发现 <span class="chk-stat-count">' + updates.length + '</span> 个应用可升级</div>'
+                + '<div class="chk-head-sub">升级前建议先使用「备份」功能备份应用，以防升级失败可恢复</div></div>'
+                + '</div>'
+                + '<div class="chk-list">' + items + '</div>'
+                + '</div>';
+        }
+        $('#layui-layer' + chkDlgIndex + ' .layui-layer-content').html(html);
+    }
+
+    // 升级成功后：若检查更新弹窗仍打开，将对应行标记为"已升级"并刷新统计，全部完成后切换为"全部最新"视图
+    function markCheckItemUpgraded(appId, version) {
+        if (chkDlgIndex === null) return;
+        var $dlg = $('#layui-layer' + chkDlgIndex);
+        if (!$dlg.length) { chkDlgIndex = null; return; }
+        var $item = $dlg.find('.chk-item[data-app-id="' + appId + '"]');
+        if (!$item.length || $item.hasClass('done')) return;
+        if (version) $item.find('.ver-new').text('v' + version);
+        $item.addClass('done');
+        $item.find('.chk-item-actions').html('<span class="chk-item-done-tag"><i class="fa fa-check-circle"></i>已升级</span>');
+        var remaining = $dlg.find('.chk-item').not('.done').length;
+        $dlg.find('.chk-stat-count').text(remaining);
+        if (remaining === 0) {
+            setTimeout(function() {
+                if (chkDlgIndex !== null) renderCheckResult([]);
+            }, 900);
+        }
+    }
 
     window.exportApp = function(appId, appName) {
         layer.confirm('确定要导出「' + appName + '」应用包吗？', {icon:3}, function(idx) {
@@ -1420,8 +1610,10 @@ layui.use(['jquery', 'layer', 'form'], function(){
             layer.close(loadIdx);
             if (res.code === 0) {
                 clearPendingUpdate(appId);
+                markCheckItemUpgraded(appId, targetVersion);
                 layer.msg('升级成功，当前版本：v' + targetVersion, {icon:1}, function() {
                     loadApps();
+                    promptEnableAfterUpgrade(appId);
                 });
             } else {
                 layer.msg(res.message, {icon:2});
@@ -1445,8 +1637,10 @@ layui.use(['jquery', 'layer', 'form'], function(){
     function runAutoUpgradeStep(appId, appName, versions, step) {
         if (step >= versions.length) {
             clearPendingUpdate(appId);
+            markCheckItemUpgraded(appId, versions.length ? versions[versions.length - 1].version : '');
             layer.msg('已升级到最新版本', {icon:1}, function() {
                 loadApps();
+                promptEnableAfterUpgrade(appId);
             });
             return;
         }
@@ -1460,8 +1654,10 @@ layui.use(['jquery', 'layer', 'form'], function(){
             } else if (res.code === 50010 && (res.message || '').indexOf('没有可用的更新') !== -1) {
                 // 已升级到最新版，后端提示无可用更新，视为升级完成
                 clearPendingUpdate(appId);
+                markCheckItemUpgraded(appId, '');
                 layer.msg('已升级到最新版本', {icon:1}, function() {
                     loadApps();
+                    promptEnableAfterUpgrade(appId);
                 });
             } else {
                 // 任一步失败即停止并报错

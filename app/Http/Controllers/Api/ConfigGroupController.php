@@ -11,13 +11,20 @@ use Illuminate\Support\Facades\DB;
 
 class ConfigGroupController extends Controller
 {
+    /** 后台界面偏好配置：不在配置接口暴露，避免设置页/配置管理页误改 */
+    private const HIDDEN_GROUP_CODES = ['theme'];
+    private const HIDDEN_ITEM_CODES = ['admin_app_view_mode'];
+
     public function index(): JsonResponse
     {
         try {
             $groups = ConfigGroup::with(['items' => function ($query) {
-                $query->where('status', 1)->orderBy('sort', 'asc');
+                $query->where('status', 1)
+                    ->whereNotIn('code', self::HIDDEN_ITEM_CODES)
+                    ->orderBy('sort', 'asc');
             }])
                 ->whereNull('app_id')
+                ->whereNotIn('code', self::HIDDEN_GROUP_CODES)
                 ->orderBy('sort', 'asc')
                 ->orderBy('id', 'asc')
                 ->get();

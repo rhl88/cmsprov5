@@ -39,6 +39,9 @@
                         <div style="margin-top: 30px;">
                             <form method="POST" action="{{ url('/user/login') }}">
                                 @csrf
+                                @if(request('redirect'))
+                                <input type="hidden" name="redirect" value="{{ request('redirect') }}">
+                                @endif
                                 <div class="layui-form-item">
                                     <div class="layui-input-wrap">
                                         <div class="layui-input-prefix">
@@ -53,6 +56,11 @@
                                             <i class="layui-icon layui-icon-password"></i>
                                         </div>
                                         <input type="password" name="password" value="" lay-verify="required" placeholder="密码" autocomplete="off" class="layui-input" lay-affix="eye" lay-reqText="密码不能为空">
+                                    </div>
+                                </div>
+                                <div class="remember-passsword">
+                                    <div class="remember-cehcked">
+                                        <input type="checkbox" name="remember" value="1" lay-skin="primary" title="记住登录状态" checked>
                                     </div>
                                 </div>
                                 <div class="login-btn">
@@ -81,6 +89,8 @@ layui.use(['toast', 'form', 'jquery', 'button', 'popup'], function() {
     var form = layui.form;
     var $ = layui.jquery;
     var button = layui.button;
+
+    form.render();
 
     $(document).keypress(function(e) {
         if (e.which == 13) {

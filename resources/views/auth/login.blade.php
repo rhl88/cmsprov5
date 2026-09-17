@@ -58,6 +58,14 @@
                                         <input type="password" name="password" value="" lay-verify="required" placeholder="密码" autocomplete="off" class="layui-input" lay-affix="eye" lay-reqText="密码不能为空">
                                     </div>
                                 </div>
+                                <div class="remember-passsword">
+                                    <div class="remember-cehcked">
+                                        <input type="checkbox" name="remember" value="1" lay-skin="primary" title="记住登录状态" checked>
+                                    </div>
+                                    <div class="remember-right">
+                                        <a class="greenText" href="https://bbs.cmspro.cn/search?keyword=%E5%AF%86%E7%A0%81%E9%87%8D%E7%BD%AE" target="_blank" rel="noopener noreferrer">忘记密码</a>
+                                    </div>
+                                </div>
                                 <div class="login-btn">
                                     <button id="loginButton" type="submit" lay-submit lay-filter="login" class="layui-btn login">登录</button>
                                 </div>
@@ -80,6 +88,8 @@ layui.use(['toast', 'form', 'jquery', 'button', 'popup'], function() {
     var form = layui.form;
     var $ = layui.jquery;
     var button = layui.button;
+
+    form.render();
 
     $(document).keypress(function(e) {
         if (e.which == 13) {

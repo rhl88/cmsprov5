@@ -27,7 +27,9 @@ class ViewController extends Controller
             'password' => 'required|string',
         ]);
 
-        if (Auth::guard('admin')->attempt($credentials)) {
+        $remember = (bool) $request->input('remember');
+
+        if (Auth::guard('admin')->attempt($credentials, $remember)) {
             $request->session()->regenerate();
 
             // 记录登录信息（与 AuthService::login 的 API 登录保持一致）

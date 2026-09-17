@@ -39,6 +39,15 @@ return Application::configure(basePath: dirname(__DIR__))
             return '/admin/login';
         });
 
+        // 系统级全局非WWW跳转兜底：覆盖所有请求（含 /admin、/api 及未绑定域名）。
+        // 应用级（如 Cmsprohome 官网前台）已单独挂载 ForceWwwRedirect 的路由优先由其自身裁决，
+        // 本全局中间件作为兜底，二者共用同一中间件，内部通过请求标记幂等短路，不会重复跳转。
+        // 站点关闭拦截：config_items.code = site_closed = '1' 时，前端页面统一返回
+        // 「系统关闭升级中…」提示页（HTTP 503）。后台（/admin）与 API（/api/*）不受影响。
+        $middleware->prepend(\App\Http\Middleware\SiteClosed::class);
+
+        $middleware->prepend(\App\Http\Middleware\ForceWwwRedirect::class);
+
         $middleware->prepend(AllowSubdomainCors::class);
 
         $middleware->validateCsrfTokens(except: [

@@ -59,6 +59,16 @@
         transform: translateY(-2px);
     }
     .app-cards .app-card .app-icon { font-size: 22px; color: #5fb878; margin-bottom: 6px; }
+    .app-cards .app-card .app-icon img { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; display: block; margin: 0 auto; }
+    /* 应用列表 Tab 行：已安装/未安装切换，最右侧应用市场入口 */
+    .app-list-tabs { display: flex; align-items: center; margin-bottom: 16px; border-bottom: 2px solid #eef2ee; text-align: left; }
+    .app-list-tab { padding: 8px 18px; font-size: 13px; color: #666; cursor: pointer; border: none; background: none; position: relative; transition: all 0.2s; font-weight: 500; }
+    .app-list-tab:hover { color: #5fb878; }
+    .app-list-tab.active { color: #5fb878; }
+    .app-list-tab.active::after { content: ''; position: absolute; bottom: -2px; left: 0; right: 0; height: 2px; background: #5fb878; }
+    .app-market-link { margin-left: auto; align-self: center; padding: 4px 10px; font-size: 12px; color: #5fb878; cursor: pointer; display: flex; align-items: center; gap: 4px; border: 1px solid #5fb878; border-radius: 4px; background: #fff; transition: all 0.2s; }
+    .app-market-link:hover { background: #5fb878; color: #fff; }
+    .app-market-link i { font-size: 12px; }
     .app-cards .app-card .app-name {
         font-size: 13px;
         color: #333;
@@ -85,6 +95,13 @@
         <div class="layui-row layui-col-space15" style="padding: 10px;">
             <div class="layui-col-md8">
                 <div class="layui-card-body" style="text-align: center; padding: 20px 30px;">
+                    <div class="app-list-tabs" id="app-list-tabs">
+                        <button class="app-list-tab active" data-tab="installed">已安装</button>
+                        <button class="app-list-tab" data-tab="uninstalled">未安装</button>
+                        <div class="app-market-link" id="app-market-link" title="前往应用市场">
+                            <i class="fa fa-shopping-bag"></i>应用市场
+                        </div>
+                    </div>
                     <div id="app-cards" class="app-cards">
                         <p style="color: #bbb; font-size: 13px; width: 100%;">应用加载中...</p>
                     </div>
@@ -215,6 +232,29 @@
                 .replace(/'/g, '&#39;');
         }
 
+        // 应用图标渲染：口径与应用列表页 renderAppIcon 一致 —— icon_url（真实图标接口）优先，
+        // 其次 fa/layui-icon class，再按图片 URL 解析（相对路径拼市场域名），兜底拼图图标
+        function renderAppIcon(icon, iconUrl) {
+            var imgError = 'this.style.display=\'none\';this.nextElementSibling||(this.parentNode.innerHTML+=\'<i class=\\\'fa fa-puzzle-piece\\\'></i>\');';
+            if (iconUrl) {
+                return '<img src="' + escapeHtml(iconUrl) + '" onerror="' + imgError + '" alt="">';
+            }
+            if (!icon) {
+                return '<i class="fa fa-puzzle-piece"></i>';
+            }
+            if (/^(fa |layui-icon)/.test(icon)) {
+                return '<i class="' + escapeHtml(icon) + '"></i>';
+            }
+            return '<img src="' + escapeHtml(resolveIconUrl(icon)) + '" onerror="' + imgError + '" alt="">';
+        }
+
+        // 相对路径图标补全市场域名（与应用列表页 resolveIconUrl 一致）
+        function resolveIconUrl(url) {
+            if (!url) return '';
+            if (/^https?:\/\//i.test(url)) return url;
+            return '//v5.cmspro.cn' + (url.charAt(0) === '/' ? url : '/' + url);
+        }
+
         // 将动态内容中的 http(s) 链接转换为新窗口 <a> 标签（输入需为 escapeHtml 转义后的文本）
         function linkify(text) {
             return text.replace(/(https?:\/\/[^\s]+)/g, function(url) {
@@ -280,50 +320,314 @@
             }
         });
 
-        // ============ 应用卡片：加载应用 + 点击弹菜单 + 多选项卡打开 ============
+        // ============ 应用卡片：已安装/未安装 Tab + 点击弹菜单 + 多选项卡打开 ============
         var $appCards = $('#app-cards');
         var appsData = [];
+        var currentAppTab = 'installed';
 
-        $.ajax({
-            url: '/api/admin/dashboard/apps',
-            type: 'GET',
-            dataType: 'json',
-            success: function(res) {
-                if (res.code === 0 && res.data && res.data.length) {
-                    appsData = res.data;
-                    var html = '';
-                    $.each(appsData, function(i, app) {
-                        // icon 兼容两种形态：class（fa/layui-icon）与图片路径（/ 或 http 开头）
-                        var icon = app.icon || 'fa fa-cubes';
-                        var iconHtml = (icon.indexOf('/') === 0 || icon.indexOf('http') === 0)
-                            ? '<img src="' + escapeHtml(icon) + '" onerror="this.style.display=\'none\'" style="width: 22px; height: 22px; object-fit: cover; border-radius: 4px;" alt="">'
-                            : '<i class="' + escapeHtml(icon) + '"></i>';
-                        html += '<div class="app-card" data-index="' + i + '" title="' + escapeHtml(app.description || app.name) + '">';
-                        html += '<div class="app-icon">' + iconHtml + '</div>';
-                        html += '<div class="app-name">' + escapeHtml(app.name) + '</div>';
-                        html += '</div>';
-                    });
-                    $appCards.html(html);
-                    // 最多显示 2 行：按实际行位置移除第三行及以后的卡片（自适应容器宽度）
-                    var cards = $appCards.children('.app-card');
-                    var rowTops = [];
-                    cards.each(function() {
-                        var top = this.offsetTop;
-                        if (rowTops.indexOf(top) === -1) {
-                            rowTops.push(top);
-                        }
-                        if (rowTops.length > 2) {
-                            $(this).remove();
-                        }
-                    });
-                } else {
-                    $appCards.html('<p style="color: #bbb; font-size: 13px; width: 100%;">暂无可用应用</p>');
+        // 最多显示 2 行：按实际行位置移除第三行及以后的卡片（自适应容器宽度）
+        // 注：iframe 处于隐藏选项卡时 offsetTop 恒为 0、限制会失效，故配合 ResizeObserver 在容器恢复可见后重新执行
+        function limitCardsToTwoRows() {
+            var cards = $appCards.children('.app-card');
+            if (!cards.length) {
+                return;
+            }
+            var rowTops = [];
+            cards.each(function() {
+                var top = this.offsetTop;
+                if (rowTops.indexOf(top) === -1) {
+                    rowTops.push(top);
                 }
-            },
-            error: function() {
-                $appCards.html('<p style="color: #f5576c; font-size: 13px; width: 100%;">应用加载失败</p>');
+                if (rowTops.length > 2) {
+                    $(this).remove();
+                }
+            });
+        }
+
+        // 容器尺寸变化（含从隐藏选项卡恢复可见）时重新执行 2 行限制；限制幂等，重复触发无副作用
+        if (typeof ResizeObserver === 'function') {
+            new ResizeObserver(limitCardsToTwoRows).observe($appCards[0]);
+        }
+
+        // 已安装应用：来自 dashboard/apps 接口（已启用应用 + 后台菜单）
+        function loadInstalledApps() {
+            $.ajax({
+                url: '/api/admin/dashboard/apps',
+                type: 'GET',
+                dataType: 'json',
+                success: function(res) {
+                    if (res.code === 0 && res.data && res.data.length) {
+                        appsData = res.data;
+                        var html = '';
+                        $.each(appsData, function(i, app) {
+                            html += '<div class="app-card" data-index="' + i + '" title="' + escapeHtml(app.description || app.name) + '">';
+                            html += '<div class="app-icon">' + renderAppIcon(app.icon, app.icon_url) + '</div>';
+                            html += '<div class="app-name">' + escapeHtml(app.name) + '</div>';
+                            html += '</div>';
+                        });
+                        $appCards.html(html);
+                        limitCardsToTwoRows();
+                    } else {
+                        $appCards.html('<p style="color: #bbb; font-size: 13px; width: 100%;">暂无可用应用</p>');
+                    }
+                },
+                error: function() {
+                    $appCards.html('<p style="color: #f5576c; font-size: 13px; width: 100%;">应用加载失败</p>');
+                }
+            });
+        }
+
+        // 未安装应用：复用应用列表页的 available 接口，点击卡片引导前往应用市场
+        function loadUninstalledApps() {
+            $.ajax({
+                url: '/api/admin/apps/available',
+                type: 'GET',
+                dataType: 'json',
+                success: function(res) {
+                    var list = (res.code === 0 && res.data && res.data.uninstalled_apps) ? res.data.uninstalled_apps : [];
+                    if (list.length) {
+                        var html = '';
+                        $.each(list, function(i, app) {
+                            html += '<div class="app-card" data-type="uninstalled" data-app-id="' + escapeHtml(app.app_id) + '" data-name="' + escapeHtml(app.name) + '" title="点击安装：' + escapeHtml(app.description || app.name) + '">';
+                            html += '<div class="app-icon">' + renderAppIcon(app.icon, app.icon_url) + '</div>';
+                            html += '<div class="app-name">' + escapeHtml(app.name) + '</div>';
+                            html += '</div>';
+                        });
+                        $appCards.html(html);
+                        limitCardsToTwoRows();
+                    } else {
+                        $appCards.html('<p style="color: #bbb; font-size: 13px; width: 100%;">所有可用应用均已安装</p>');
+                    }
+                },
+                error: function() {
+                    $appCards.html('<p style="color: #f5576c; font-size: 13px; width: 100%;">应用加载失败</p>');
+                }
+            });
+        }
+
+        loadInstalledApps();
+
+        // Tab 切换：已安装（默认）/ 未安装
+        $('#app-list-tabs').on('click', '.app-list-tab', function() {
+            var tab = $(this).data('tab');
+            if (tab === currentAppTab) {
+                return;
+            }
+            $('.app-list-tab').removeClass('active');
+            $(this).addClass('active');
+            currentAppTab = tab;
+            if (tab === 'uninstalled') {
+                loadUninstalledApps();
+            } else {
+                loadInstalledApps();
             }
         });
+
+        // 应用市场入口：优先在顶层多选项卡中打开（复用侧边栏「应用市场」同一选项卡），异常时回退当前页跳转
+        function openAppMarket() {
+            var topWin = (window.top && window.top !== window) ? window.top : null;
+            var adminApi = topWin && topWin.PearAdmin ? topWin.PearAdmin : null;
+            if (adminApi) {
+                adminApi.changePage({
+                    id: '36',
+                    title: '应用市场',
+                    url: '/admin/app/market',
+                    type: '_iframe',
+                    close: true
+                });
+            } else {
+                window.location.href = '/admin/app/market';
+            }
+        }
+        $('#app-market-link').on('click', openAppMarket);
+
+        // ============ 未安装应用点击安装：流程与应用列表页一致（确认 → 检测菜单终端 → 选安装位置 → 执行安装 → 询问启用） ============
+        $appCards.on('click', '.app-card[data-type="uninstalled"]', function() {
+            installFromDashboard($(this).data('app-id'), $(this).data('name'));
+        });
+
+        // 错误信息弹窗（与应用列表页口径一致）：长错误信息不会一闪而过，依赖应用未安装时追加市场引导
+        function showErrorDialog(message) {
+            var content = String(message || '操作失败').replace(/\n/g, '<br>');
+            var depMatch = String(message || '').match(/依赖应用「(.+?)」未(安装|启用)/);
+            if (depMatch) {
+                content += '<br><span style="color:#ff9800;">请到应用市场搜索「' + depMatch[1] + '」应用安装并启用。</span>';
+            }
+            layer.open({
+                type: 1,
+                title: '操作失败',
+                area: ['560px', 'auto'],
+                content: '<div style="padding:20px;max-height:400px;overflow-y:auto;font-size:13px;color:#333;line-height:1.9;word-break:break-all;">' + content + '</div>',
+                btn: ['确定']
+            });
+        }
+
+        function installFromDashboard(appId, appName) {
+            layer.confirm('确定要安装「' + appName + '」应用吗？', {icon: 3}, function(idx) {
+                layer.close(idx);
+                var loadIdx = layer.load(2, {content: '正在检测「' + appName + '」菜单终端...', time: 0});
+                $.ajax({
+                    url: '/api/admin/apps/' + appId + '/menu-terminals',
+                    type: 'GET',
+                    dataType: 'json',
+                    success: function(res) {
+                        layer.close(loadIdx);
+                        if (res.code !== 0 || !res.data) {
+                            showErrorDialog(res.message || '检测应用菜单终端失败');
+                            return;
+                        }
+                        var terminals = res.data;
+                        var activeTerminals = $.grep(['admin', 'user', 'home'], function(t) { return terminals[t]; });
+                        if (!activeTerminals.length) {
+                            // 应用未声明任何终端菜单，无需选择安装位置
+                            doInstallDashboardApp(appId, appName, {});
+                            return;
+                        }
+                        openDashboardMenuSelectDialog(appId, appName, activeTerminals);
+                    },
+                    error: function() {
+                        layer.close(loadIdx);
+                        // 检测失败时兜底仅显示后台菜单选择
+                        openDashboardMenuSelectDialog(appId, appName, ['admin']);
+                    }
+                });
+            });
+        }
+
+        // 各终端菜单的中文名称（与应用列表页 INSTALL_TERMINAL_LABELS 一致）
+        var INSTALL_TERMINAL_LABELS = {admin: '后台', user: '用户端', home: '前端'};
+
+        // 按终端动态构建菜单安装位置选择弹窗（与应用列表页 openMenuSelectDialog 一致）
+        function openDashboardMenuSelectDialog(appId, appName, terminals) {
+            var contentHtml = '<div style="padding:20px;">';
+            $.each(terminals, function(i, terminal) {
+                contentHtml += '<div style="margin-bottom:12px;">'
+                    + '<div style="margin-bottom:6px;font-size:13px;color:#666;">请选择「' + appName + '」' + (INSTALL_TERMINAL_LABELS[terminal] || terminal) + '菜单安装到哪个顶级菜单下：</div>'
+                    + '<select id="dlgParentMenuSelect_' + terminal + '" class="layui-input" style="height:38px;">'
+                    + '<option value="">加载中...</option>'
+                    + '</select>'
+                    + '</div>';
+            });
+            contentHtml += '<div style="font-size:12px;color:#999;">不选择则安装为独立顶级菜单</div>'
+                + '<div style="text-align:right;margin-top:15px;">'
+                + '<button type="button" class="layui-btn layui-btn-primary" id="dlgBtnCancelInstall">取消</button>'
+                + '<button type="button" class="layui-btn layui-btn-normal" id="dlgBtnDoInstall">确定安装</button>'
+                + '</div></div>';
+
+            layer.open({
+                type: 1,
+                title: '选择菜单安装位置',
+                area: '440px',
+                content: contentHtml,
+                success: function(layero) {
+                    // 分别加载各终端顶级菜单列表
+                    $.each(terminals, function(i, terminal) {
+                        $.ajax({
+                            url: '/api/admin/menus/tree',
+                            type: 'GET',
+                            data: {terminal_type: terminal},
+                            dataType: 'json',
+                            success: function(res) {
+                                var options = '<option value="">安装为独立顶级菜单</option>';
+                                var tree = (res && res.code === 0 && Array.isArray(res.data)) ? res.data : [];
+                                $.each(tree, function(j, menu) {
+                                    options += '<option value="' + menu.id + '">' + escapeHtml(menu.name) + '</option>';
+                                });
+                                layero.find('#dlgParentMenuSelect_' + terminal).html(options);
+                            },
+                            error: function() {
+                                layero.find('#dlgParentMenuSelect_' + terminal).html('<option value="">安装为独立顶级菜单</option>');
+                            }
+                        });
+                    });
+
+                    layero.find('#dlgBtnCancelInstall').on('click', function() {
+                        layer.closeAll();
+                    });
+
+                    layero.find('#dlgBtnDoInstall').on('click', function() {
+                        var parentMenuIds = {};
+                        $.each(terminals, function(i, terminal) {
+                            var val = layero.find('#dlgParentMenuSelect_' + terminal).val();
+                            if (val) parentMenuIds[terminal] = val;
+                        });
+                        layer.closeAll();
+                        doInstallDashboardApp(appId, appName, parentMenuIds);
+                    });
+                }
+            });
+        }
+
+        // 执行安装请求（与应用列表页 doInstallApp 一致，成功后刷新控制台卡片并切回已安装 Tab）
+        function doInstallDashboardApp(appId, appName, parentMenuIds) {
+            var loadIdx = layer.load(2, {content: '正在安装「' + appName + '」，请耐心等待...', time: 0});
+            $.ajax({
+                url: '/api/admin/apps/' + appId + '/local-install',
+                type: 'POST',
+                data: {parent_menu_ids: parentMenuIds || {}},
+                timeout: 600000,
+                dataType: 'json',
+                success: function(res) {
+                    layer.close(loadIdx);
+                    if (res.code === 0) {
+                        switchToInstalledTab();
+                        if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                        promptEnableDashboardApp(appId, appName);
+                    } else {
+                        showErrorDialog(res.message || '安装失败');
+                    }
+                },
+                error: function(xhr) {
+                    layer.close(loadIdx);
+                    if (xhr.status === 401) return;
+                    // 尝试解析响应体，后端可能已成功但连接异常断开
+                    try {
+                        var res = JSON.parse(xhr.responseText);
+                        if (res && res.code === 0) {
+                            switchToInstalledTab();
+                            if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                            promptEnableDashboardApp(appId, appName);
+                            return;
+                        }
+                        if (res && res.message) {
+                            showErrorDialog(res.message);
+                            return;
+                        }
+                    } catch (e) {}
+                    showErrorDialog('安装失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')');
+                }
+            });
+        }
+
+        // 安装成功后切回「已安装」Tab 并刷新卡片（dashboard/apps 仅返回启用应用，新装应用启用后可见）
+        function switchToInstalledTab() {
+            currentAppTab = 'installed';
+            $('.app-list-tab').removeClass('active');
+            $('.app-list-tab[data-tab="installed"]').addClass('active');
+            loadInstalledApps();
+        }
+
+        // 安装成功后询问是否启用（与应用列表页 promptEnableApp 一致）
+        function promptEnableDashboardApp(appId, appName) {
+            layer.confirm('「' + appName + '」安装成功，是否现在启用当前应用？', {
+                icon: 0,
+                title: '启用应用',
+                btn: ['是', '取消']
+            }, function(idx) {
+                layer.close(idx);
+                var loadIdx = layer.load(2);
+                $.post('/api/admin/apps/' + appId + '/enable', function(res) {
+                    layer.close(loadIdx);
+                    if (res.code === 0) {
+                        layer.msg('应用已启用', {icon: 1});
+                    } else {
+                        layer.msg(res.message || '启用失败', {icon: 2});
+                    }
+                    loadInstalledApps();
+                    if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                });
+            });
+        }
 
         // 递归渲染菜单树：目录(type=1)渲染为分组标题，菜单(type=2)渲染为可点击项，深度决定缩进
         // 根节点判定：parent_id 为 0，或父节点不在当前集合内（应用顶层目录可能挂在系统菜单之下）

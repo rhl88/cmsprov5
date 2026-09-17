@@ -51,10 +51,19 @@ class ViewController extends Controller
             'status' => 1,
         ];
 
-        if (Auth::guard('web')->attempt($attemptData)) {
+        $remember = (bool) $request->input('remember');
+
+        if (Auth::guard('web')->attempt($attemptData, $remember)) {
             $request->session()->regenerate();
             $user = Auth::guard('web')->user();
             $user->incrementLoginCount($request->ip());
+
+            // 支持登录后回跳 redirect 参数：仅允许站内相对路径（防开放重定向），否则回退默认首页
+            $redirect = $request->input('redirect');
+            if (is_string($redirect) && $redirect !== '' && $redirect[0] === '/'
+                && !str_starts_with($redirect, '//') && !str_starts_with($redirect, '/\\')) {
+                return redirect($redirect);
+            }
 
             return redirect()->intended('/user/');
         }

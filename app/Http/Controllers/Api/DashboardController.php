@@ -81,7 +81,8 @@ class DashboardController extends Controller
                 $data[] = [
                     'app_id' => $app->app_id,
                     'name' => $app->name,
-                    'icon' => $app->icon ?: 'fa fa-cubes',
+                    'icon' => $app->icon,
+                    'icon_url' => url('/api/app/' . $app->app_id . '/icon'),
                     'description' => $app->description,
                     'menus' => array_map(static fn ($m) => [
                         'id' => $m->id,
