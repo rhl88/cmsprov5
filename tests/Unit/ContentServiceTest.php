@@ -11,6 +11,7 @@ use App\Models\ContentModelField;
 use App\Services\ContentService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class ContentServiceTest extends TestCase
@@ -28,6 +29,17 @@ class ContentServiceTest extends TestCase
         parent::setUp();
         $this->service = new ContentService;
 
+        // 内容模型扩展表由管理功能动态建表、无迁移文件，测试环境需自建（与
+        // ContentModelService::createExtensionTable 同构，另含本测试用到的扩展列）
+        Schema::dropIfExists('content_article');
+        Schema::create('content_article', function ($table) {
+            $table->bigIncrements('id');
+            $table->string('subtitle', 200)->nullable();
+            $table->string('keywords', 200)->nullable();
+            $table->timestamp('create_time')->nullable();
+            $table->timestamp('update_time')->nullable();
+        });
+
         $this->articleModel = ContentModel::create([
             'name' => '文章模型',
             'alias' => 'article',
@@ -42,6 +54,13 @@ class ContentServiceTest extends TestCase
             'status' => Status::ENABLED->value,
             'sort' => 0,
         ]);
+    }
+
+    protected function tearDown(): void
+    {
+        Schema::dropIfExists('content_article');
+
+        parent::tearDown();
     }
 
     public function test_store_creates_content_in_both_tables(): void
