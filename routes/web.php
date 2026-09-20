@@ -76,7 +76,7 @@ Route::prefix('api/user')->group(function () {
 });
 
 // 前台用户认证（需登录）
-Route::prefix('api/user')->middleware(['auth:web'])->group(function () {
+Route::prefix('api/user')->middleware(['auth:web', 'front_user_status'])->group(function () {
     Route::post('logout', [UserAuthController::class, 'logout']);
     Route::get('info', [UserAuthController::class, 'info']);
     Route::put('profile', [UserAuthController::class, 'updateProfile']);
@@ -94,7 +94,7 @@ Route::get('/user/register', [UserViewController::class, 'register'])->name('use
 Route::get('/user/forgot-password', [UserViewController::class, 'forgotPassword'])->name('user.forgot-password');
 
 // 用户端（需要前台用户认证）
-Route::prefix('user')->middleware(['auth:web'])->group(function () use ($excludePattern) {
+Route::prefix('user')->middleware(['auth:web', 'front_user_status'])->group(function () use ($excludePattern) {
     Route::get('/', [UserViewController::class, 'index'])->name('user.index');
     Route::get('/dashboard', [UserViewController::class, 'dashboard'])->name('user.dashboard');
     Route::get('/account', [UserViewController::class, 'accountIndex'])->name('user.account');
@@ -106,7 +106,7 @@ Route::prefix('user')->middleware(['auth:web'])->group(function () use ($exclude
 });
 
 // 用户端 API（需要前台用户认证）
-Route::prefix('api/user')->middleware(['auth:web'])->group(function () {
+Route::prefix('api/user')->middleware(['auth:web', 'front_user_status'])->group(function () {
     Route::get('config.json', [UserConfigController::class, 'index']);
     Route::get('menus.json', [UserConfigController::class, 'menus']);
     Route::get('cache/clear', [UserConfigController::class, 'clearCache']);

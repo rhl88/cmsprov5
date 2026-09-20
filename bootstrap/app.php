@@ -29,6 +29,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'permission' => CheckPermission::class,
             'operation_log' => RecordOperationLog::class,
             'subdomain.session' => SubdomainSession::class,
+            'front_user_status' => \App\Http\Middleware\CheckFrontUserStatus::class,
         ]);
 
         $middleware->redirectGuestsTo(function (\Illuminate\Http\Request $request): string {
