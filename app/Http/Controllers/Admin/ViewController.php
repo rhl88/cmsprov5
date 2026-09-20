@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\AppModel;
 use App\Enums\AppStatus;
+use App\Enums\Status;
 use App\Services\DatabaseService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -30,10 +31,20 @@ class ViewController extends Controller
         $remember = (bool) $request->input('remember');
 
         if (Auth::guard('admin')->attempt($credentials, $remember)) {
+            $user = Auth::guard('admin')->user();
+
+            // 禁用账号禁止登录（与 AuthService::login 的 API 登录校验保持一致）
+            if ($user && $user->status === Status::DISABLED) {
+                Auth::guard('admin')->logout();
+
+                return back()->withErrors([
+                    'username' => '账号已被禁用',
+                ])->onlyInput('username');
+            }
+
             $request->session()->regenerate();
 
             // 记录登录信息（与 AuthService::login 的 API 登录保持一致）
-            $user = Auth::guard('admin')->user();
             if ($user) {
                 $user->update([
                     'last_login_at' => now(),

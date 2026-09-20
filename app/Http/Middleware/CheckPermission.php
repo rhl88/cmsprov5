@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Enums\Status;
 use App\Http\Responses\ApiResponse;
 use Closure;
 use Illuminate\Http\Request;
@@ -66,6 +67,13 @@ class CheckPermission
 
         if (! $user) {
             return response()->json(ApiResponse::error(40003, '登录已过期，请重新登录'), 401);
+        }
+
+        // 账号被禁用后立即终止会话，防止禁用后仍可继续操作后台
+        if ($user->status === Status::DISABLED) {
+            auth('admin')->logout();
+
+            return response()->json(ApiResponse::error(40102, '账号已被禁用'), 401);
         }
 
         if ($user->isSuperAdmin()) {
