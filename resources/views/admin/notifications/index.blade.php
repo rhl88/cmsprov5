@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/admin.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
+    @include('admin.partials.permission-script')
 </head>
 <body>
 <div class="pear-container">

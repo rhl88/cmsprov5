@@ -705,6 +705,7 @@
                     html = '<div class="notify-empty">暂无待办</div>';
                 } else {
                     data.todos.forEach(function(t) {
+                        if (!window.hasPermission(t.permission_code)) return;
                         html += '<div class="notify-entry" data-link="' + esc(t.link) + '">' +
                             '<span class="n-dot" style="background:' + LEVEL_COLORS.info + '"></span>' +
                             '<span class="n-title">' + esc(t.title) + '</span>' +
