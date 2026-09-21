@@ -63,7 +63,7 @@ class NotificationService
     }
 
     /**
-     * 聚合各应用注册的待办条目（含权限过滤、key 去重、异常容错）。
+     * 聚合各应用注册的待办条目（含权限过滤、key 去重、数量归零过滤、异常容错）。
      */
     public function todos(): array
     {
@@ -87,6 +87,11 @@ class NotificationService
                     continue;
                 }
                 if (! is_int($count) || $count < 0) {
+                    continue;
+                }
+                // 数量归零的条目直接过滤：待办「归零自动消失」的契约在后端统一兑现，
+                // 面板/徽标/通知中心页均不再收到 0 条目，避免展示「标题 0」的空待办
+                if ($count === 0) {
                     continue;
                 }
                 if (isset($seen[$key])) {
