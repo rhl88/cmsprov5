@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Admin\ConfigController;
+use App\Http\Controllers\Admin\NotificationPageController;
 use App\Http\Controllers\Admin\ThemeSettingController;
 use App\Http\Controllers\Admin\ViewController;
 use App\Http\Controllers\Api\AppController;
@@ -18,6 +19,7 @@ use App\Http\Controllers\Api\DatabaseController;
 use App\Http\Controllers\Api\ServerInfoController;
 use App\Http\Controllers\Api\LogController;
 use App\Http\Controllers\Api\MenuController;
+use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\OperationLogController;
 use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\UserController;
@@ -186,6 +188,9 @@ Route::prefix('admin')->middleware(['auth:admin'])->group(function () use ($excl
     Route::get('/front-user', [ViewController::class, 'frontUserIndex'])->name('admin.front-user.index');
     Route::get('/front-user/form', [ViewController::class, 'frontUserForm'])->name('admin.front-user.form');
     Route::get('/user-group', [ViewController::class, 'userGroupIndex'])->name('admin.user-group.index');
+
+    // 通知中心页（顶栏铃铛「查看全部」入口）
+    Route::get('/notifications', [NotificationPageController::class, 'index'])->name('admin.notifications.index');
 
     // 应用未启用时的兜底路由（必须在最后，作为所有未匹配路由的fallback）
     Route::get('/{appId}', [ViewController::class, 'disabledApp'])
@@ -406,6 +411,16 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::put('{id}', 'update');
         Route::delete('{id}', 'destroy');
         Route::put('{id}/status', 'updateStatus');
+    });
+
+    // 消息通知
+    Route::prefix('notifications')->controller(NotificationController::class)->group(function () {
+        Route::get('badge', 'badge');
+        Route::get('panel', 'panel');
+        Route::get('/', 'index');
+        Route::post('read-all', 'readAll');
+        Route::post('{id}/read', 'read')->whereNumber('id');
+        Route::delete('{id}', 'destroy')->whereNumber('id');
     });
 
     // 应用管理
