@@ -100,9 +100,7 @@
         color: #fff; font-size: 10px; text-align: center; font-style: normal;
     }
     .notify-panel {
-        display: none; position: fixed; top: 60px; right: 180px; width: 360px;
-        max-height: 480px; background: #fff; border-radius: 4px; z-index: 99999;
-        box-shadow: 0 3px 12px rgba(0,0,0,.15); overflow: hidden;
+        display: none; width: 100%; background: #fff; overflow: hidden;
     }
     .notify-panel .notify-tabs { display: flex; border-bottom: 1px solid #eee; }
     .notify-panel .notify-tab {
@@ -110,7 +108,7 @@
         border-bottom: 2px solid transparent;
     }
     .notify-panel .notify-tab.active { color: #16b777; border-bottom-color: #16b777; font-weight: 600; }
-    .notify-panel .notify-body { max-height: 360px; overflow-y: auto; }
+    .notify-panel .notify-body { max-height: 460px; overflow-y: auto; }
     .notify-panel .notify-entry {
         display: flex; align-items: center; padding: 10px 14px; cursor: pointer;
         border-bottom: 1px solid #f5f5f5; font-size: 13px; color: #333;
@@ -677,11 +675,13 @@
     @yield('script')
     @stack('page_scripts')
     <script>
-    // 后台消息通知：badge 轮询（30s）+ 下拉面板（待办/通知两区）+ 已读 + 跳转
-    // 注意：本布局不暴露全局 $（jQuery 由 layui 内部持有），须与主脚本一致经 layui.use('jquery') 获取
-    layui.use(['jquery'], function() {
-        var $ = layui.jquery;
+    // 后台消息通知：badge 轮询（30s）+ 弹出层（待办/通知两区，支持最大化/最小化）+ 已读 + 跳转
+    // 注意：本布局不暴露全局 $（jQuery 由 layui 内部持有），须与主脚本一致经 layui.use 获取
+    layui.use(['jquery', 'layer'], function() {
+        var $ = layui.jquery, layer = layui.layer;
         var badgeTimer = null, panelLoaded = false, currentTab = 'todo';
+        // 弹层状态：notifyLayerIndex 为层索引（null=从未打开），notifyLayerMin 标记是否处于最小化
+        var notifyLayerIndex = null, notifyLayerMin = false;
 
         function refreshBadge() {
             $.get('/api/admin/notifications/badge', function(res) {
@@ -750,18 +750,67 @@
             }
         }
 
+        // 打开通知弹出层：首次 layer.open 创建，之后复用 show/restore，避免重复建层
+        function openNotifyLayer() {
+            // 同步 tab 激活态与加载中占位（数据每次打开都刷新，保证待办数最新）
+            $('.notify-tab[data-ntab="' + currentTab + '"]').addClass('active')
+                .siblings().removeClass('active');
+            $('#notifyBody').html('<div class="notify-empty">加载中...</div>');
+
+            if (notifyLayerIndex === null) {
+                notifyLayerIndex = layer.open({
+                    type: 1,
+                    title: '消息通知',
+                    area: ['420px', '560px'],
+                    maxmin: true,
+                    shade: 0,
+                    offset: 'rt',
+                    anim: -1,
+                    resize: false,
+                    content: $('#notifyPanel'),
+                    success: function() { notifyLayerMin = false; },
+                    // 点右上角关闭：拦截默认销毁改为隐藏，复用 DOM 以便再次打开
+                    cancel: function() {
+                        layer.hide(notifyLayerIndex);
+                        notifyLayerMin = false;
+                        return false;
+                    },
+                    min: function() { notifyLayerMin = true; },
+                    restore: function() { notifyLayerMin = false; }
+                });
+            } else if (notifyLayerMin) {
+                layer.restore(notifyLayerIndex);
+                notifyLayerMin = false;
+            } else {
+                layer.show(notifyLayerIndex);
+            }
+            loadPanel();
+        }
+
+        // 隐藏通知弹出层（不销毁，保留 DOM 与内容，再次打开无需重建）
+        function hideNotifyLayer() {
+            if (notifyLayerIndex === null) return;
+            layer.hide(notifyLayerIndex);
+            notifyLayerMin = false;
+        }
+
         $(function() {
             refreshBadge();
             badgeTimer = setInterval(refreshBadge, 30000);
 
+            // 铃铛点击三态：未打开→打开；显示中（非最小化）→隐藏；最小化→还原
             $(document).on('click', '#notifyBell', function() {
-                var $panel = $('#notifyPanel');
-                if ($panel.is(':visible')) { $panel.hide(); return; }
-                $('.notify-tab[data-ntab="' + currentTab + '"]').addClass('active')
-                    .siblings().removeClass('active');
-                $('#notifyBody').html('<div class="notify-empty">加载中...</div>');
-                $panel.show();
-                loadPanel();
+                if (notifyLayerIndex === null) {
+                    openNotifyLayer();
+                } else if (notifyLayerMin) {
+                    layer.restore(notifyLayerIndex);
+                    notifyLayerMin = false;
+                } else if ($('#notifyPanel').closest('.layui-layer').is(':visible')) {
+                    hideNotifyLayer();
+                } else {
+                    layer.show(notifyLayerIndex);
+                    loadPanel();
+                }
             });
 
             $(document).on('click', '.notify-tab', function() {
@@ -778,7 +827,7 @@
                     $entry.removeClass('unread');
                 }
                 if (link) {
-                    $('#notifyPanel').hide();
+                    hideNotifyLayer();
                     openPage(link);
                 }
             });
@@ -792,14 +841,8 @@
             });
 
             $(document).on('click', '#notifyViewAll', function() {
-                $('#notifyPanel').hide();
+                hideNotifyLayer();
                 openPage('/admin/notifications');
-            });
-
-            $(document).on('click', function(e) {
-                if (!$(e.target).closest('#notifyPanel').length && !$(e.target).closest('#notifyBell').length) {
-                    $('#notifyPanel').hide();
-                }
             });
         });
     });
