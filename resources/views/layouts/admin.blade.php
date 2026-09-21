@@ -678,7 +678,9 @@
     @stack('page_scripts')
     <script>
     // 后台消息通知：badge 轮询（30s）+ 下拉面板（待办/通知两区）+ 已读 + 跳转
-    (function() {
+    // 注意：本布局不暴露全局 $（jQuery 由 layui 内部持有），须与主脚本一致经 layui.use('jquery') 获取
+    layui.use(['jquery'], function() {
+        var $ = layui.jquery;
         var badgeTimer = null, panelLoaded = false, currentTab = 'todo';
 
         function refreshBadge() {
@@ -800,7 +802,7 @@
                 }
             });
         });
-    })();
+    });
     </script>
 </body>
 </html>
