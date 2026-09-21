@@ -28,8 +28,6 @@ class NotificationService
 
     public function __construct(protected HookManager $hooks)
     {
-        // 将自身注册为应用卸载监听：应用卸载时清理其推送型通知
-        $this->hooks->registerAction('app.uninstalled', fn (string $appId) => $this->handleAppUninstalled($appId));
     }
 
     /**

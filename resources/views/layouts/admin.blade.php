@@ -93,6 +93,56 @@
     </style>
 </head>
 <body class="layui-layout-body pear-admin">
+    <style>
+    .notify-badge {
+        position: absolute; top: 8px; margin-left: -6px; min-width: 16px; height: 16px;
+        line-height: 16px; padding: 0 4px; border-radius: 8px; background: #ff5722;
+        color: #fff; font-size: 10px; text-align: center; font-style: normal;
+    }
+    .notify-panel {
+        display: none; position: fixed; top: 60px; right: 180px; width: 360px;
+        max-height: 480px; background: #fff; border-radius: 4px; z-index: 99999;
+        box-shadow: 0 3px 12px rgba(0,0,0,.15); overflow: hidden;
+    }
+    .notify-panel .notify-tabs { display: flex; border-bottom: 1px solid #eee; }
+    .notify-panel .notify-tab {
+        flex: 1; text-align: center; padding: 10px 0; cursor: pointer; font-size: 13px; color: #666;
+        border-bottom: 2px solid transparent;
+    }
+    .notify-panel .notify-tab.active { color: #16b777; border-bottom-color: #16b777; font-weight: 600; }
+    .notify-panel .notify-body { max-height: 360px; overflow-y: auto; }
+    .notify-panel .notify-entry {
+        display: flex; align-items: center; padding: 10px 14px; cursor: pointer;
+        border-bottom: 1px solid #f5f5f5; font-size: 13px; color: #333;
+    }
+    .notify-panel .notify-entry:hover { background: #f8f8f8; }
+    .notify-panel .notify-entry .n-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .notify-panel .notify-entry.unread .n-title { font-weight: 600; }
+    .notify-panel .notify-entry .n-dot {
+        width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; flex-shrink: 0; display: inline-block;
+    }
+    .notify-panel .notify-entry .n-count {
+        background: #ff5722; color: #fff; border-radius: 8px; padding: 0 7px;
+        font-size: 11px; line-height: 18px; margin-left: 8px;
+    }
+    .notify-panel .notify-footer {
+        display: flex; border-top: 1px solid #eee; text-align: center; font-size: 13px;
+    }
+    .notify-panel .notify-footer a { flex: 1; padding: 9px 0; color: #666; cursor: pointer; }
+    .notify-panel .notify-footer a:hover { color: #16b777; }
+    .notify-empty { padding: 30px 0; text-align: center; color: #999; font-size: 13px; }
+    </style>
+    <div class="notify-panel" id="notifyPanel">
+        <div class="notify-tabs">
+            <div class="notify-tab active" data-ntab="todo">待办</div>
+            <div class="notify-tab" data-ntab="notice">通知</div>
+        </div>
+        <div class="notify-body" id="notifyBody"></div>
+        <div class="notify-footer">
+            <a id="notifyReadAll">全部已读</a>
+            <a id="notifyViewAll">查看全部</a>
+        </div>
+    </div>
     <div class="layui-layout layui-layout-admin">
         <div class="layui-header">
             <div class="layui-logo">
@@ -106,6 +156,12 @@
             <div id="control" class="layui-layout-control"></div>
             <ul class="layui-nav layui-layout-right">
                 <li class="layui-nav-item layui-hide-xs"><a href="{{ url('/') }}" class="layui-icon layui-icon-website" target="_blank"></a></li>
+                <li class="layui-nav-item notify-item layui-hide-xs">
+                    <a href="javascript:;" id="notifyBell" title="通知">
+                        <i class="layui-icon layui-icon-notice"></i>
+                        <span class="notify-badge" id="notifyBadge" style="display:none;">0</span>
+                    </a>
+                </li>
                 @auth
                 <li class="layui-nav-item user">
                     <a class="layui-icon layui-icon-username" href="javascript:;"> {{ auth()->user()->name }}</a>
@@ -620,5 +676,130 @@
     </script>
     @yield('script')
     @stack('page_scripts')
+    <script>
+    // 后台消息通知：badge 轮询（30s）+ 下拉面板（待办/通知两区）+ 已读 + 跳转
+    (function() {
+        var badgeTimer = null, panelLoaded = false, currentTab = 'todo';
+
+        function refreshBadge() {
+            $.get('/api/admin/notifications/badge', function(res) {
+                if (!res || res.code !== 0) return;
+                var total = (res.data.unread || 0) + (res.data.todo_total || 0);
+                var $badge = $('#notifyBadge');
+                if (total > 0) { $badge.text(total > 99 ? '99+' : total).show(); }
+                else { $badge.hide(); }
+            });
+        }
+
+        function esc(s) {
+            return $('<div>').text(s == null ? '' : String(s)).html()
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        var LEVEL_COLORS = { info: '#1e9fff', success: '#16b777', warning: '#ffb800', error: '#ff5722' };
+
+        function renderPanel(data) {
+            var html = '';
+            if (currentTab === 'todo') {
+                if (!data.todos.length) {
+                    html = '<div class="notify-empty">暂无待办</div>';
+                } else {
+                    data.todos.forEach(function(t) {
+                        html += '<div class="notify-entry" data-link="' + esc(t.link) + '">' +
+                            '<span class="n-dot" style="background:' + LEVEL_COLORS.info + '"></span>' +
+                            '<span class="n-title">' + esc(t.title) + '</span>' +
+                            '<span class="n-count">' + esc(t.count) + '</span></div>';
+                    });
+                }
+            } else {
+                if (!data.notifications.length) {
+                    html = '<div class="notify-empty">暂无通知</div>';
+                } else {
+                    data.notifications.forEach(function(n) {
+                        if (!window.hasPermission(n.permission_code)) return;
+                        html += '<div class="notify-entry' + (n.is_read ? '' : ' unread') + '" data-id="' + esc(n.id) + '" data-link="' + esc(n.link || '') + '">' +
+                            '<span class="n-dot" style="background:' + (LEVEL_COLORS[n.level] || LEVEL_COLORS.info) + '"></span>' +
+                            '<span class="n-title">' + esc(n.title) + '</span></div>';
+                    });
+                }
+            }
+            $('#notifyBody').html(html);
+        }
+
+        function loadPanel() {
+            $.get('/api/admin/notifications/panel', function(res) {
+                if (!res || res.code !== 0) {
+                    $('#notifyBody').html('<div class="notify-empty">加载失败，请重试</div>');
+                    return;
+                }
+                renderPanel(res.data);
+                panelLoaded = true;
+            }).fail(function() {
+                $('#notifyBody').html('<div class="notify-empty">加载失败，请重试</div>');
+            });
+        }
+
+        function openPage(url) {
+            try {
+                PearAdmin.changePage({ id: 'notify_' + Date.now(), title: '详情', url: url, type: '_iframe', close: true });
+            } catch (e) {
+                window.open(url, '_blank');
+            }
+        }
+
+        $(function() {
+            refreshBadge();
+            badgeTimer = setInterval(refreshBadge, 30000);
+
+            $(document).on('click', '#notifyBell', function() {
+                var $panel = $('#notifyPanel');
+                if ($panel.is(':visible')) { $panel.hide(); return; }
+                $('.notify-tab[data-ntab="' + currentTab + '"]').addClass('active')
+                    .siblings().removeClass('active');
+                $('#notifyBody').html('<div class="notify-empty">加载中...</div>');
+                $panel.show();
+                loadPanel();
+            });
+
+            $(document).on('click', '.notify-tab', function() {
+                currentTab = $(this).data('ntab');
+                $(this).addClass('active').siblings().removeClass('active');
+                if (panelLoaded) loadPanel();
+            });
+
+            $(document).on('click', '.notify-entry', function() {
+                var $entry = $(this);
+                var id = $entry.data('id'), link = $entry.data('link');
+                if (id) {
+                    $.post('/api/admin/notifications/' + id + '/read', function(res) { if (!res || res.code !== 0) return; refreshBadge(); });
+                    $entry.removeClass('unread');
+                }
+                if (link) {
+                    $('#notifyPanel').hide();
+                    openPage(link);
+                }
+            });
+
+            $(document).on('click', '#notifyReadAll', function() {
+                $.post('/api/admin/notifications/read-all', function(res) {
+                    if (!res || res.code !== 0) return;
+                    refreshBadge();
+                    loadPanel();
+                });
+            });
+
+            $(document).on('click', '#notifyViewAll', function() {
+                $('#notifyPanel').hide();
+                openPage('/admin/notifications');
+            });
+
+            $(document).on('click', function(e) {
+                if (!$(e.target).closest('#notifyPanel').length && !$(e.target).closest('#notifyBell').length) {
+                    $('#notifyPanel').hide();
+                }
+            });
+        });
+    })();
+    </script>
 </body>
 </html>

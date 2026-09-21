@@ -33,6 +33,7 @@ class AppServiceProvider extends ServiceProvider
         $this->applyMailConfig();
         $this->registerEnabledApps();
         $this->registerDomainRoutesEarly();
+        $this->registerNotificationCleanup();
     }
 
     protected function registerEnabledApps(): void
@@ -300,6 +301,26 @@ class AppServiceProvider extends ServiceProvider
 
             // 标记域名路由已提前注册，避免应用 ServiceProvider 重复注册
             $this->app->instance("domain_routes_registered.{$appId}", true);
+        }
+    }
+
+    /**
+     * 应用卸载时清理该应用的推送型通知（admin_notifications.app_id）。
+     */
+    protected function registerNotificationCleanup(): void
+    {
+        try {
+            $hooks = $this->app->make(HookManager::class);
+            $notifications = $this->app->make(\App\Services\NotificationService::class);
+            $hooks->registerAction('app.uninstalled', function ($appId) use ($notifications) {
+                try {
+                    $notifications->handleAppUninstalled((string) $appId);
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+            });
+        } catch (\Throwable) {
+            // 表尚未创建等场景不阻断启动
         }
     }
 }
