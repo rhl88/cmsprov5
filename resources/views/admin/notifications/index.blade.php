@@ -164,88 +164,8 @@
             }
         });
 
-        // HTML 转义（详情弹层渲染用）
-        function esc(s) {
-            return $('<div>').text(s == null ? '' : String(s)).html()
-                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-        }
-
-        var LEVEL_COLORS = { info: '#1e9fff', success: '#16b777', warning: '#ffb800', error: '#ff5722' };
-
-        // 详情层跳转：本页为 iframe，需调用父级 PearAdmin 新开页签
-        function openLink(url) {
-            try {
-                parent.PearAdmin.changePage({ id: 'notify_' + Date.now(), title: '详情', url: url, type: '_iframe', close: true });
-            } catch (e) {
-                window.open(url, '_blank');
-            }
-        }
-
-        // 通知详情弹层：点击行弹出，maxmin 支持最小化/最大化；点开即标记已读；有 link 时保留「前往处理」按钮
-        var detailLayerIndex = null;
-        function openNotifyDetail(n) {
-            var levelColor = LEVEL_COLORS[n.level] || LEVEL_COLORS.info;
-            var html =
-                '<div style="padding:16px 18px 10px;">' +
-                    '<div style="font-size:15px;font-weight:600;color:#333;line-height:1.5;word-break:break-all;">' + esc(n.title) + '</div>' +
-                    '<div style="margin:10px 0 12px;font-size:12px;color:#999;">' +
-                        '<span style="color:' + levelColor + ';">●</span> ' + esc(n.level) +
-                        ' &nbsp;·&nbsp; 来源：' + esc(n.app_id || '系统') +
-                        ' &nbsp;·&nbsp; ' + esc(n.create_time || '') +
-                    '</div>' +
-                    '<div style="min-height:100px;font-size:13px;color:#555;line-height:1.8;white-space:pre-wrap;word-break:break-all;">' +
-                        (esc(n.content) || '<span style="color:#bbb;">（无正文内容）</span>') +
-                    '</div>' +
-                '</div>';
-
-            // 连续点击多行时只保留一个详情层
-            if (detailLayerIndex !== null) {
-                layer.close(detailLayerIndex);
-                detailLayerIndex = null;
-            }
-
-            var opts = {
-                type: 1,
-                title: '通知详情',
-                area: ['420px', '480px'],
-                maxmin: true,
-                shade: 0.1,
-                content: html
-            };
-            if (n.link) {
-                opts.btn = ['前往处理', '关闭'];
-                opts.yes = function(index) {
-                    layer.close(index);
-                    openLink(n.link);
-                };
-            }
-            detailLayerIndex = layer.open(opts);
-
-            // 点开即读：未读通知标记已读并刷新列表（状态列/操作列同步）
-            if (!n.is_read) {
-                $.ajax({
-                    url: '/api/admin/notifications/' + n.id + '/read',
-                    type: 'POST',
-                    dataType: 'json',
-                    success: function(res) {
-                        if (res.code === 0) {
-                            table.reload('notify-table');
-                        }
-                    }
-                });
-            }
-        }
-
-        // 点击行：弹出通知详情（操作列按钮点击会冒泡触发 row，用标记避免误弹）
-        var toolClicked = false;
-        table.on('row(notify-table)', function(obj) {
-            if (toolClicked) { toolClicked = false; return; }
-            openNotifyDetail(obj.data);
-        });
-
         // 行操作：标记已读 / 删除
         table.on('tool(notify-table)', function(obj) {
-            toolClicked = true;
             if (obj.event === 'read') {
                 markRead(obj.data.id);
             } else if (obj.event === 'del') {
