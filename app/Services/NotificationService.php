@@ -122,7 +122,28 @@ class NotificationService
             }
         }
 
-        return $todos;
+        // 已读过滤：点击条目后记录的已见数量 seen_count ≥ 当前数量时，
+        // 该条目在面板与徽标中一并消失（与「归零自动消失」同源）；
+        // 业务量减少时已见量收敛到当前量，之后新增的数量恢复显示
+        $userId = $this->currentUserId();
+        $seenMap = AdminTodoRead::where('user_id', $userId)->pluck('seen_count', 'todo_key');
+        $result = [];
+        foreach ($todos as $entry) {
+            $seenCount = (int) ($seenMap[$entry['key']] ?? 0);
+            if ($seenCount > $entry['count']) {
+                $seenCount = $entry['count'];
+                AdminTodoRead::where('user_id', $userId)
+                    ->where('todo_key', $entry['key'])
+                    ->update(['seen_count' => $seenCount, 'update_time' => Carbon::now()->format('Y-m-d H:i:s')]);
+            }
+            if ($entry['count'] <= $seenCount) {
+                continue;
+            }
+            $entry['seen'] = $seenCount;
+            $result[] = $entry;
+        }
+
+        return $result;
     }
 
     /**
@@ -170,26 +191,14 @@ class NotificationService
     /**
      * 顶栏徽标：未读推送数 + 待办未读增量。
      *
-     * 待办增量 = 当前数量 - 已见数量（seen_count）：点击待办条目即标记当前量为已见，
-     * 之后该条目不再计入徽标；业务量减少时已见量自动收敛到当前量，
-     * 保证后续新增量能正常提醒。
+     * todos() 已过滤已读（数量 ≤ 已见量）与归零条目，
+     * 剩余条目对徽标的贡献 = 当前数量 - 已见数量（新增量提醒）。
      */
     public function badge(): array
     {
-        $userId = $this->currentUserId();
-        $seenMap = AdminTodoRead::where('user_id', $userId)->pluck('seen_count', 'todo_key');
         $todoTotal = 0;
         foreach ($this->todos() as $todo) {
-            $seen = (int) ($seenMap[$todo['key']] ?? 0);
-            // 已见量超过当前数量（用户已处理部分业务）：收敛到当前数量，
-            // 避免历史已见量吞掉后续新增量的提醒
-            if ($seen > $todo['count']) {
-                $seen = $todo['count'];
-                AdminTodoRead::where('user_id', $userId)
-                    ->where('todo_key', $todo['key'])
-                    ->update(['seen_count' => $seen, 'update_time' => Carbon::now()->format('Y-m-d H:i:s')]);
-            }
-            $todoTotal += max(0, $todo['count'] - $seen);
+            $todoTotal += $todo['count'] - (int) ($todo['seen'] ?? 0);
         }
 
         return [

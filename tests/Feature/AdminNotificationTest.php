@@ -165,9 +165,9 @@ class AdminNotificationTest extends TestCase
 
         $this->service()->markTodoRead('cmspro.friendlink.applications', 3);
 
-        // 点击已见 3 条后徽标不再计入该待办；面板仍完整返回条目
+        // 点击已见 3 条后：徽标不再计入该待办，面板列表也一并隐藏
         $this->assertSame(0, $this->service()->badge()['todo_total']);
-        $this->assertCount(1, $this->service()->todos());
+        $this->assertCount(0, $this->service()->todos());
     }
 
     public function test_todo_badge_recovers_on_new_items(): void
