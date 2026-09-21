@@ -155,6 +155,59 @@ class AdminNotificationTest extends TestCase
         $this->assertSame(3, $badge['todo_total']);
     }
 
+    public function test_todo_read_excludes_seen_from_badge(): void
+    {
+        $this->actingAs($this->createUser(), 'admin');
+        $this->hooks->registerFilter('admin.notifications.todos', function ($todos) {
+            $todos[] = ['key' => 'cmspro.friendlink.applications', 'title' => '待审核友情链接', 'count' => 3, 'link' => '/admin/cmspro/friendlink/applications'];
+            return $todos;
+        });
+
+        $this->service()->markTodoRead('cmspro.friendlink.applications', 3);
+
+        // 点击已见 3 条后徽标不再计入该待办；面板仍完整返回条目
+        $this->assertSame(0, $this->service()->badge()['todo_total']);
+        $this->assertCount(1, $this->service()->todos());
+    }
+
+    public function test_todo_badge_recovers_on_new_items(): void
+    {
+        $this->actingAs($this->createUser(), 'admin');
+        // 同一钩子重复注册会链式叠加并被 key 去重保留旧值，故用引用闭包变更数量
+        $count = 3;
+        $this->hooks->registerFilter('admin.notifications.todos', function ($todos) use (&$count) {
+            $todos[] = ['key' => 'cmspro.friendlink.applications', 'title' => '待审核友情链接', 'count' => $count, 'link' => '/admin/cmspro/friendlink/applications'];
+            return $todos;
+        });
+        $this->service()->markTodoRead('cmspro.friendlink.applications', 3);
+        $this->assertSame(0, $this->service()->badge()['todo_total']);
+
+        // 新增 2 条待处理后，徽标按增量恢复提醒
+        $count = 5;
+        $this->assertSame(2, $this->service()->badge()['todo_total']);
+    }
+
+    public function test_todo_seen_converges_when_count_drops(): void
+    {
+        $user = $this->createUser();
+        $this->actingAs($user, 'admin');
+        $count = 3;
+        $this->hooks->registerFilter('admin.notifications.todos', function ($todos) use (&$count) {
+            $todos[] = ['key' => 'a.p', 'title' => 'A', 'count' => $count, 'link' => '/a'];
+            return $todos;
+        });
+        $this->service()->markTodoRead('a.p', 3);
+
+        // 业务被处理（count 3→1）：badge 读取时已见量收敛到当前量，增量归零
+        $count = 1;
+        $this->assertSame(0, $this->service()->badge()['todo_total']);
+        $this->assertDatabaseHas('admin_todo_reads', ['user_id' => $user->id, 'todo_key' => 'a.p', 'seen_count' => 1]);
+
+        // 收敛后新增 1 条（count 1→2）：增量正常提醒
+        $count = 2;
+        $this->assertSame(1, $this->service()->badge()['todo_total']);
+    }
+
     public function test_delete_removes_notification_and_reads(): void
     {
         $this->actingAs($this->createUser(), 'admin');

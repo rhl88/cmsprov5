@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\DatabaseController;
 use App\Http\Controllers\Api\ServerInfoController;
 use App\Http\Controllers\Api\LogController;
+use App\Http\Controllers\Api\LoginSecurityController;
 use App\Http\Controllers\Api\MenuController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\OperationLogController;
@@ -62,6 +63,10 @@ Route::get('/api/app/{appId}/icon', [AppController::class, 'icon']);
 
 // 站点身份验证（公开，供远程反向调用确认域名所有权）
 Route::get('/api/market/site/verify-identity', [AppController::class, 'marketSiteVerifyIdentity']);
+
+// 登录安全配置（公开；验证码写入当前 Session）
+Route::get('/api/login-security/{scene}', [LoginSecurityController::class, 'show'])
+    ->whereIn('scene', ['admin', 'user']);
 
 // 登录相关（公开）
 Route::get('/admin/login', [ViewController::class, 'login'])->name('admin.login');
@@ -420,6 +425,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('/', 'index');
         Route::post('read-all', 'readAll');
         Route::post('{id}/read', 'read')->whereNumber('id');
+        Route::post('todo-read', 'todoRead');
         Route::delete('{id}', 'destroy')->whereNumber('id');
     });
 

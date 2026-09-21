@@ -54,6 +54,22 @@ class NotificationController extends Controller
     }
 
     /**
+     * 标记待办条目已读：记录点击时已见的数量，徽标改为按增量提醒。
+     */
+    public function todoRead(Request $request): JsonResponse
+    {
+        $key = (string) $request->input('key', '');
+        $count = (int) $request->input('count', 0);
+        if ($key === '') {
+            return response()->json(ApiResponse::error(40001, '待办标识不能为空'));
+        }
+
+        $this->notifications->markTodoRead($key, $count);
+
+        return response()->json(ApiResponse::success(null, '已读'));
+    }
+
+    /**
      * 全部已读。
      */
     public function readAll(): JsonResponse

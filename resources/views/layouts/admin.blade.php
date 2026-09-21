@@ -708,7 +708,7 @@
                 } else {
                     data.todos.forEach(function(t) {
                         if (!window.hasPermission(t.permission_code)) return;
-                        html += '<div class="notify-entry" data-key="' + esc(t.key) + '" data-link="' + esc(t.link) + '">' +
+                        html += '<div class="notify-entry" data-key="' + esc(t.key) + '" data-count="' + esc(t.count) + '" data-link="' + esc(t.link) + '">' +
                             '<span class="n-dot" style="background:' + LEVEL_COLORS.info + '"></span>' +
                             '<span class="n-title">' + esc(t.title) + '</span>' +
                             '<span class="n-count">' + esc(t.count) + '</span></div>';
@@ -776,13 +776,19 @@
                 if (panelLoaded) loadPanel();
             });
 
-            // 条目点击：通知（有 id）标记已读；待办/通知均直接弹出 link 对应的管理页面层
+            // 条目点击：通知（有 id）标记已读、待办（有 key）记录已见数量；两类均已读后弹出处理页层
             $(document).on('click', '.notify-entry', function() {
                 var $entry = $(this);
-                var id = $entry.data('id'), link = $entry.data('link');
+                var id = $entry.data('id'), key = $entry.data('key'), link = $entry.data('link');
                 if (id) {
                     $.post('/api/admin/notifications/' + id + '/read', function(res) { if (!res || res.code !== 0) return; refreshBadge(); });
                     $entry.removeClass('unread');
+                }
+                if (key) {
+                    $.post('/api/admin/notifications/todo-read', {
+                        key: key,
+                        count: parseInt($entry.find('.n-count').text(), 10) || 0
+                    }, function(res) { if (!res || res.code !== 0) return; refreshBadge(); });
                 }
                 if (link) {
                     openLinkLayer($entry.find('.n-title').text(), link);

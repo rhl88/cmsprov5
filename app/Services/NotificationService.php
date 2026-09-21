@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\AdminNotification;
 use App\Models\AdminNotificationRead;
+use App\Models\AdminTodoRead;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -167,16 +168,49 @@ class NotificationService
     }
 
     /**
-     * 顶栏徽标：未读推送数 + 待办总数。
+     * 顶栏徽标：未读推送数 + 待办未读增量。
+     *
+     * 待办增量 = 当前数量 - 已见数量（seen_count）：点击待办条目即标记当前量为已见，
+     * 之后该条目不再计入徽标；业务量减少时已见量自动收敛到当前量，
+     * 保证后续新增量能正常提醒。
      */
     public function badge(): array
     {
-        $todoTotal = array_sum(array_column($this->todos(), 'count'));
+        $userId = $this->currentUserId();
+        $seenMap = AdminTodoRead::where('user_id', $userId)->pluck('seen_count', 'todo_key');
+        $todoTotal = 0;
+        foreach ($this->todos() as $todo) {
+            $seen = (int) ($seenMap[$todo['key']] ?? 0);
+            // 已见量超过当前数量（用户已处理部分业务）：收敛到当前数量，
+            // 避免历史已见量吞掉后续新增量的提醒
+            if ($seen > $todo['count']) {
+                $seen = $todo['count'];
+                AdminTodoRead::where('user_id', $userId)
+                    ->where('todo_key', $todo['key'])
+                    ->update(['seen_count' => $seen, 'update_time' => Carbon::now()->format('Y-m-d H:i:s')]);
+            }
+            $todoTotal += max(0, $todo['count'] - $seen);
+        }
 
         return [
             'unread' => $this->unreadCount(),
             'todo_total' => $todoTotal,
         ];
+    }
+
+    /**
+     * 标记待办条目已读：记录当前用户点击时已见的数量（user_id + todo_key 唯一，upsert 幂等）。
+     */
+    public function markTodoRead(string $key, int $count): void
+    {
+        if ($key === '' || $count < 0) {
+            return;
+        }
+
+        AdminTodoRead::updateOrCreate(
+            ['user_id' => $this->currentUserId(), 'todo_key' => mb_substr($key, 0, 150)],
+            ['seen_count' => $count]
+        );
     }
 
     /**
