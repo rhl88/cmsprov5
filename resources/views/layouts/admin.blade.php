@@ -682,9 +682,9 @@
     layui.use(['jquery', 'layer'], function() {
         var $ = layui.jquery, layer = layui.layer;
         var badgeTimer = null, panelLoaded = false, currentTab = 'todo';
-        // latestNotifications：面板最近一次渲染的通知数据（按 id 取详情用）
-        // detailLayerIndex：通知详情弹层索引，弹层复用（打开新详情前先关闭旧层）
-        var latestNotifications = [], detailLayerIndex = null;
+        // latestNotifications / latestTodos：面板最近一次渲染的通知与待办数据（按 id/key 取详情用）
+        // detailLayerIndex：详情弹层索引，弹层复用（打开新详情前先关闭旧层）
+        var latestNotifications = [], latestTodos = [], detailLayerIndex = null;
 
         function refreshBadge() {
             $.get('/api/admin/notifications/badge', function(res) {
@@ -706,12 +706,13 @@
         function renderPanel(data) {
             var html = '';
             if (currentTab === 'todo') {
+                latestTodos = data.todos;
                 if (!data.todos.length) {
                     html = '<div class="notify-empty">暂无待办</div>';
                 } else {
                     data.todos.forEach(function(t) {
                         if (!window.hasPermission(t.permission_code)) return;
-                        html += '<div class="notify-entry" data-link="' + esc(t.link) + '">' +
+                        html += '<div class="notify-entry" data-key="' + esc(t.key) + '" data-link="' + esc(t.link) + '">' +
                             '<span class="n-dot" style="background:' + LEVEL_COLORS.info + '"></span>' +
                             '<span class="n-title">' + esc(t.title) + '</span>' +
                             '<span class="n-count">' + esc(t.count) + '</span></div>';
@@ -796,6 +797,43 @@
             detailLayerIndex = layer.open(opts);
         }
 
+        // 待办详情弹层：待办无正文，展示标题与待处理数量，跳转入口收敛到「前往处理」按钮
+        function openTodoDetail(t) {
+            var html =
+                '<div style="padding:16px 18px 10px;">' +
+                    '<div style="font-size:15px;font-weight:600;color:#333;line-height:1.5;word-break:break-all;">' + esc(t.title) + '</div>' +
+                    '<div style="margin:10px 0 12px;font-size:12px;color:#999;">待办事项</div>' +
+                    '<div style="min-height:60px;font-size:13px;color:#555;line-height:1.8;">' +
+                        '待处理数量：<span style="color:#ff5722;font-weight:600;">' + esc(t.count) + '</span>' +
+                    '</div>' +
+                '</div>';
+
+            // 连续点击多条时只保留一个详情层
+            if (detailLayerIndex !== null) {
+                layer.close(detailLayerIndex);
+                detailLayerIndex = null;
+            }
+
+            var opts = {
+                type: 1,
+                title: '待办详情',
+                area: ['420px', '320px'],
+                maxmin: true,
+                shade: 0.1,
+                offset: 'rt',
+                content: html
+            };
+            if (t.link) {
+                opts.btn = ['前往处理', '关闭'];
+                opts.yes = function(index) {
+                    layer.close(index);
+                    $('#notifyPanel').hide();
+                    openPage(t.link);
+                };
+            }
+            detailLayerIndex = layer.open(opts);
+        }
+
         $(function() {
             refreshBadge();
             badgeTimer = setInterval(refreshBadge, 30000);
@@ -816,10 +854,11 @@
                 if (panelLoaded) loadPanel();
             });
 
-            // 待办条目（无 id）直接跳转；通知条目（有 id）标记已读并弹出详情层
+            // 通知条目（有 id）：标记已读并弹出详情层；待办条目（有 key）：弹出待办详情层；
+            // 两类条目的跳转均收敛到弹层内「前往处理」按钮，不再点击条目直接开页签
             $(document).on('click', '.notify-entry', function() {
                 var $entry = $(this);
-                var id = $entry.data('id'), link = $entry.data('link');
+                var id = $entry.data('id'), key = $entry.data('key');
                 if (id) {
                     $.post('/api/admin/notifications/' + id + '/read', function(res) { if (!res || res.code !== 0) return; refreshBadge(); });
                     $entry.removeClass('unread');
@@ -830,9 +869,12 @@
                     if (n) openNotifyDetail(n);
                     return;
                 }
-                if (link) {
-                    $('#notifyPanel').hide();
-                    openPage(link);
+                if (key) {
+                    var t = null;
+                    for (var j = 0; j < latestTodos.length; j++) {
+                        if (String(latestTodos[j].key) === String(key)) { t = latestTodos[j]; break; }
+                    }
+                    if (t) openTodoDetail(t);
                 }
             });
 
