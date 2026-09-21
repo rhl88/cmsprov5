@@ -100,7 +100,9 @@
         color: #fff; font-size: 10px; text-align: center; font-style: normal;
     }
     .notify-panel {
-        display: none; width: 100%; background: #fff; overflow: hidden;
+        display: none; position: fixed; top: 60px; right: 180px; width: 360px;
+        max-height: 480px; background: #fff; border-radius: 4px; z-index: 99999;
+        box-shadow: 0 3px 12px rgba(0,0,0,.15); overflow: hidden;
     }
     .notify-panel .notify-tabs { display: flex; border-bottom: 1px solid #eee; }
     .notify-panel .notify-tab {
@@ -108,7 +110,7 @@
         border-bottom: 2px solid transparent;
     }
     .notify-panel .notify-tab.active { color: #16b777; border-bottom-color: #16b777; font-weight: 600; }
-    .notify-panel .notify-body { max-height: 460px; overflow-y: auto; }
+    .notify-panel .notify-body { max-height: 360px; overflow-y: auto; }
     .notify-panel .notify-entry {
         display: flex; align-items: center; padding: 10px 14px; cursor: pointer;
         border-bottom: 1px solid #f5f5f5; font-size: 13px; color: #333;
@@ -675,13 +677,14 @@
     @yield('script')
     @stack('page_scripts')
     <script>
-    // 后台消息通知：badge 轮询（30s）+ 弹出层（待办/通知两区，支持最大化/最小化）+ 已读 + 跳转
+    // 后台消息通知：badge 轮询（30s）+ 下拉面板（待办/通知两区）+ 通知详情弹层（支持缩小）+ 已读 + 跳转
     // 注意：本布局不暴露全局 $（jQuery 由 layui 内部持有），须与主脚本一致经 layui.use 获取
     layui.use(['jquery', 'layer'], function() {
         var $ = layui.jquery, layer = layui.layer;
         var badgeTimer = null, panelLoaded = false, currentTab = 'todo';
-        // 弹层状态：notifyLayerIndex 为层索引（null=从未打开），notifyLayerMin 标记是否处于最小化
-        var notifyLayerIndex = null, notifyLayerMin = false;
+        // latestNotifications / latestTodos：面板最近一次渲染的通知与待办数据（按 id/key 取详情用）
+        // detailLayerIndex：详情弹层索引，弹层复用（打开新详情前先关闭旧层）
+        var latestNotifications = [], latestTodos = [], detailLayerIndex = null;
 
         function refreshBadge() {
             $.get('/api/admin/notifications/badge', function(res) {
@@ -703,18 +706,20 @@
         function renderPanel(data) {
             var html = '';
             if (currentTab === 'todo') {
+                latestTodos = data.todos;
                 if (!data.todos.length) {
                     html = '<div class="notify-empty">暂无待办</div>';
                 } else {
                     data.todos.forEach(function(t) {
                         if (!window.hasPermission(t.permission_code)) return;
-                        html += '<div class="notify-entry" data-link="' + esc(t.link) + '">' +
+                        html += '<div class="notify-entry" data-key="' + esc(t.key) + '" data-link="' + esc(t.link) + '">' +
                             '<span class="n-dot" style="background:' + LEVEL_COLORS.info + '"></span>' +
                             '<span class="n-title">' + esc(t.title) + '</span>' +
                             '<span class="n-count">' + esc(t.count) + '</span></div>';
                     });
                 }
             } else {
+                latestNotifications = data.notifications;
                 if (!data.notifications.length) {
                     html = '<div class="notify-empty">暂无通知</div>';
                 } else {
@@ -750,67 +755,97 @@
             }
         }
 
-        // 打开通知弹出层：首次 layer.open 创建，之后复用 show/restore，避免重复建层
-        function openNotifyLayer() {
-            // 同步 tab 激活态与加载中占位（数据每次打开都刷新，保证待办数最新）
-            $('.notify-tab[data-ntab="' + currentTab + '"]').addClass('active')
-                .siblings().removeClass('active');
-            $('#notifyBody').html('<div class="notify-empty">加载中...</div>');
+        // 通知详情弹层：点击列表条目弹出，maxmin 支持最小化/最大化；有 link 时保留「前往处理」按钮
+        function openNotifyDetail(n) {
+            var levelColor = LEVEL_COLORS[n.level] || LEVEL_COLORS.info;
+            var html =
+                '<div style="padding:16px 18px 10px;">' +
+                    '<div style="font-size:15px;font-weight:600;color:#333;line-height:1.5;word-break:break-all;">' + esc(n.title) + '</div>' +
+                    '<div style="margin:10px 0 12px;font-size:12px;color:#999;">' +
+                        '<span style="color:' + levelColor + ';">●</span> ' + esc(n.level) +
+                        ' &nbsp;·&nbsp; 来源：' + esc(n.app_id || '系统') +
+                        ' &nbsp;·&nbsp; ' + esc(n.create_time || '') +
+                    '</div>' +
+                    '<div style="min-height:100px;font-size:13px;color:#555;line-height:1.8;white-space:pre-wrap;word-break:break-all;">' +
+                        (esc(n.content) || '<span style="color:#bbb;">（无正文内容）</span>') +
+                    '</div>' +
+                '</div>';
 
-            if (notifyLayerIndex === null) {
-                notifyLayerIndex = layer.open({
-                    type: 1,
-                    title: '消息通知',
-                    area: ['420px', '560px'],
-                    maxmin: true,
-                    shade: 0,
-                    offset: 'rt',
-                    anim: -1,
-                    resize: false,
-                    content: $('#notifyPanel'),
-                    success: function() { notifyLayerMin = false; },
-                    // 点右上角关闭：拦截默认销毁改为隐藏，复用 DOM 以便再次打开
-                    cancel: function() {
-                        layer.hide(notifyLayerIndex);
-                        notifyLayerMin = false;
-                        return false;
-                    },
-                    min: function() { notifyLayerMin = true; },
-                    restore: function() { notifyLayerMin = false; }
-                });
-            } else if (notifyLayerMin) {
-                layer.restore(notifyLayerIndex);
-                notifyLayerMin = false;
-            } else {
-                layer.show(notifyLayerIndex);
+            // 连续点击多条时只保留一个详情层
+            if (detailLayerIndex !== null) {
+                layer.close(detailLayerIndex);
+                detailLayerIndex = null;
             }
-            loadPanel();
+
+            var opts = {
+                type: 1,
+                title: '通知详情',
+                area: ['420px', '480px'],
+                maxmin: true,
+                shade: 0.1,
+                offset: 'rt',
+                content: html
+            };
+            if (n.link) {
+                opts.btn = ['前往处理', '关闭'];
+                opts.yes = function(index) {
+                    layer.close(index);
+                    $('#notifyPanel').hide();
+                    openPage(n.link);
+                };
+            }
+            detailLayerIndex = layer.open(opts);
         }
 
-        // 隐藏通知弹出层（不销毁，保留 DOM 与内容，再次打开无需重建）
-        function hideNotifyLayer() {
-            if (notifyLayerIndex === null) return;
-            layer.hide(notifyLayerIndex);
-            notifyLayerMin = false;
+        // 待办详情弹层：待办无正文，展示标题与待处理数量，跳转入口收敛到「前往处理」按钮
+        function openTodoDetail(t) {
+            var html =
+                '<div style="padding:16px 18px 10px;">' +
+                    '<div style="font-size:15px;font-weight:600;color:#333;line-height:1.5;word-break:break-all;">' + esc(t.title) + '</div>' +
+                    '<div style="margin:10px 0 12px;font-size:12px;color:#999;">待办事项</div>' +
+                    '<div style="min-height:60px;font-size:13px;color:#555;line-height:1.8;">' +
+                        '待处理数量：<span style="color:#ff5722;font-weight:600;">' + esc(t.count) + '</span>' +
+                    '</div>' +
+                '</div>';
+
+            // 连续点击多条时只保留一个详情层
+            if (detailLayerIndex !== null) {
+                layer.close(detailLayerIndex);
+                detailLayerIndex = null;
+            }
+
+            var opts = {
+                type: 1,
+                title: '待办详情',
+                area: ['420px', '320px'],
+                maxmin: true,
+                shade: 0.1,
+                offset: 'rt',
+                content: html
+            };
+            if (t.link) {
+                opts.btn = ['前往处理', '关闭'];
+                opts.yes = function(index) {
+                    layer.close(index);
+                    $('#notifyPanel').hide();
+                    openPage(t.link);
+                };
+            }
+            detailLayerIndex = layer.open(opts);
         }
 
         $(function() {
             refreshBadge();
             badgeTimer = setInterval(refreshBadge, 30000);
 
-            // 铃铛点击三态：未打开→打开；显示中（非最小化）→隐藏；最小化→还原
             $(document).on('click', '#notifyBell', function() {
-                if (notifyLayerIndex === null) {
-                    openNotifyLayer();
-                } else if (notifyLayerMin) {
-                    layer.restore(notifyLayerIndex);
-                    notifyLayerMin = false;
-                } else if ($('#notifyPanel').closest('.layui-layer').is(':visible')) {
-                    hideNotifyLayer();
-                } else {
-                    layer.show(notifyLayerIndex);
-                    loadPanel();
-                }
+                var $panel = $('#notifyPanel');
+                if ($panel.is(':visible')) { $panel.hide(); return; }
+                $('.notify-tab[data-ntab="' + currentTab + '"]').addClass('active')
+                    .siblings().removeClass('active');
+                $('#notifyBody').html('<div class="notify-empty">加载中...</div>');
+                $panel.show();
+                loadPanel();
             });
 
             $(document).on('click', '.notify-tab', function() {
@@ -819,16 +854,27 @@
                 if (panelLoaded) loadPanel();
             });
 
+            // 通知条目（有 id）：标记已读并弹出详情层；待办条目（有 key）：弹出待办详情层；
+            // 两类条目的跳转均收敛到弹层内「前往处理」按钮，不再点击条目直接开页签
             $(document).on('click', '.notify-entry', function() {
                 var $entry = $(this);
-                var id = $entry.data('id'), link = $entry.data('link');
+                var id = $entry.data('id'), key = $entry.data('key');
                 if (id) {
                     $.post('/api/admin/notifications/' + id + '/read', function(res) { if (!res || res.code !== 0) return; refreshBadge(); });
                     $entry.removeClass('unread');
+                    var n = null;
+                    for (var i = 0; i < latestNotifications.length; i++) {
+                        if (String(latestNotifications[i].id) === String(id)) { n = latestNotifications[i]; break; }
+                    }
+                    if (n) openNotifyDetail(n);
+                    return;
                 }
-                if (link) {
-                    hideNotifyLayer();
-                    openPage(link);
+                if (key) {
+                    var t = null;
+                    for (var j = 0; j < latestTodos.length; j++) {
+                        if (String(latestTodos[j].key) === String(key)) { t = latestTodos[j]; break; }
+                    }
+                    if (t) openTodoDetail(t);
                 }
             });
 
@@ -841,8 +887,14 @@
             });
 
             $(document).on('click', '#notifyViewAll', function() {
-                hideNotifyLayer();
+                $('#notifyPanel').hide();
                 openPage('/admin/notifications');
+            });
+
+            $(document).on('click', function(e) {
+                if (!$(e.target).closest('#notifyPanel').length && !$(e.target).closest('#notifyBell').length) {
+                    $('#notifyPanel').hide();
+                }
             });
         });
     });
