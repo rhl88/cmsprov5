@@ -752,8 +752,23 @@
 
         // 条目处理页弹层：点击待办/通知条目直接弹出 link 对应的管理页面（iframe 层，maxmin 支持缩小/最大化）
         function openLinkLayer(title, url) {
-            $('#notifyPanel').hide();
+            hidePanel();
             layer.open({ type: 2, title: title, content: url, area: ['80%', '80%'], maxmin: true });
+        }
+
+        // 面板收起统一出口：主工作区是 iframe，iframe 内点击不冒泡到父页文档，
+        // 需在面板显示时垫一层透明遮罩（z-index 低于面板、高于 iframe 区）承接「点其它位置关闭」
+        var $notifyMask = $('<div id="notifyMask"></div>').css({
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            'z-index': 99998, display: 'none'
+        }).on('click', function() {
+            $('#notifyPanel').hide();
+            $notifyMask.hide();
+        });
+
+        function hidePanel() {
+            $('#notifyPanel').hide();
+            $notifyMask.hide();
         }
 
         $(function() {
@@ -762,11 +777,12 @@
 
             $(document).on('click', '#notifyBell', function() {
                 var $panel = $('#notifyPanel');
-                if ($panel.is(':visible')) { $panel.hide(); return; }
+                if ($panel.is(':visible')) { hidePanel(); return; }
                 $('.notify-tab[data-ntab="' + currentTab + '"]').addClass('active')
                     .siblings().removeClass('active');
                 $('#notifyBody').html('<div class="notify-empty">加载中...</div>');
                 $panel.show();
+                $notifyMask.show();
                 loadPanel();
             });
 
@@ -804,13 +820,13 @@
             });
 
             $(document).on('click', '#notifyViewAll', function() {
-                $('#notifyPanel').hide();
+                hidePanel();
                 openPage('/admin/notifications');
             });
 
             $(document).on('click', function(e) {
                 if (!$(e.target).closest('#notifyPanel').length && !$(e.target).closest('#notifyBell').length) {
-                    $('#notifyPanel').hide();
+                    hidePanel();
                 }
             });
         });
