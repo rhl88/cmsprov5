@@ -1,0 +1,1 @@
+open:()=>k("ie",{})},...(window.__xpDeskIcons?window.__xpDeskIcons.items(function(n){return(0,t.jsx)("img",{src:n,style:{width:"100%",height:"100%",objectFit:"contain"}})},k):[])].filter(e=>!1!==f[e.key])
