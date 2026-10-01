@@ -56,6 +56,31 @@ class MenuService
                 ->where('visible', 1)
                 ->orderBy('sort', 'asc')
                 ->get();
+
+            // 补全父级菜单：子菜单被授权时，其所有祖先菜单也需要显示（否则树形结构断裂），与后台 menus.json 逻辑一致
+            $menuIds = $menus->pluck('id')->all();
+            $missingIds = [];
+            $allMenus = null;
+            foreach ($menus as $menu) {
+                $parentId = $menu->parent_id;
+                while ($parentId != 0 && ! in_array($parentId, $menuIds)) {
+                    $missingIds[] = $parentId;
+                    $menuIds[] = $parentId;
+                    if ($allMenus === null) {
+                        $allMenus = AdminMenu::where('status', 1)->where('visible', 1)->get()->keyBy('id');
+                    }
+                    $parentId = isset($allMenus[$parentId]) ? $allMenus[$parentId]->parent_id : 0;
+                }
+            }
+
+            if (! empty($missingIds)) {
+                $parentMenus = AdminMenu::whereIn('id', array_unique($missingIds))
+                    ->where('status', 1)
+                    ->where('visible', 1)
+                    ->orderBy('sort', 'asc')
+                    ->get();
+                $menus = $menus->merge($parentMenus)->sortBy('sort')->values();
+            }
         }
 
         $tree = $this->buildTree($menus->toArray());
@@ -90,6 +115,7 @@ class MenuService
             'icon' => $data['icon'] ?? null,
             'path' => $data['path'] ?? null,
             'component' => $data['component'] ?? null,
+            'open_type' => $data['open_type'] ?? '_iframe',
             'permission_code' => $data['permission_code'] ?? null,
             'type' => $data['type'] ?? 1,
             'visible' => $data['visible'] ?? 1,
@@ -126,6 +152,7 @@ class MenuService
             'icon' => $data['icon'] ?? $menu->icon,
             'path' => $data['path'] ?? $menu->path,
             'component' => $data['component'] ?? $menu->component,
+            'open_type' => $data['open_type'] ?? $menu->open_type,
             'permission_code' => $data['permission_code'] ?? $menu->permission_code,
             'type' => $data['type'] ?? $menu->type,
             'visible' => $data['visible'] ?? $menu->visible,
