@@ -364,6 +364,16 @@ class AppController extends Controller
     }
 
     /**
+     * 市场首页聚合数据（随机推荐/官方精选/推荐位），代理远程市场 /api/market/home
+     */
+    public function marketHome()
+    {
+        $result = $this->marketService->getHome();
+
+        return response()->json($result);
+    }
+
+    /**
      * 创建购买订单（系统级 API，远程调用 v5.cmspro.cn）
      *
      * 客户站点后台应用市场购买应用时调用，通过 AppMarketService 远程请求

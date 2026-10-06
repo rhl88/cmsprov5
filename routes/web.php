@@ -474,6 +474,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::post('install/{appId}', 'marketInstall');
         Route::post('install/{appId}/prepare', 'marketInstallPrepare');
         Route::get('categories', 'marketCategories');
+        Route::get('home', 'marketHome');
         // 购买相关（系统级 API，远程调用 v5.cmspro.cn）
         Route::post('purchase/create', 'marketPurchaseCreate');
         Route::get('purchase/status', 'marketPurchaseStatus');

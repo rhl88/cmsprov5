@@ -300,6 +300,41 @@ class AppMarketService
     }
 
     /**
+     * 市场首页聚合数据（随机推荐/官方精选/推荐位区块）
+     *
+     * 短缓存（60秒）：random 为随机推荐，长缓存会导致多次刷新结果相同
+     */
+    public function getHome(): array
+    {
+        if (!config('apps.market.enabled')) {
+            return ApiResponse::error(50012, '应用市场未启用');
+        }
+
+        try {
+            $data = Cache::remember('market_home', 60, function () {
+                $response = $this->httpClient()->get($this->getApiUrl() . '/api/market/home');
+
+                if (!$response->successful()) {
+                    return null;
+                }
+
+                $json = $response->json();
+                return $json['data'] ?? null;
+            });
+
+            if ($data === null) {
+                return ApiResponse::error(50012, '应用市场服务不可用6');
+            }
+
+            return ApiResponse::success($data);
+        } catch (\Throwable $e) {
+            Log::error('应用市场首页请求失败', ['error' => $e->getMessage()]);
+
+            return ApiResponse::error(50012, '应用市场服务不可用7');
+        }
+    }
+
+    /**
      * 获取当前站点 site_key
      */
     protected function getSiteKey(): string
