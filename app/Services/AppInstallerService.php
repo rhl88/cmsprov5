@@ -19,6 +19,7 @@ use App\Models\ConfigItem;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
@@ -1433,6 +1434,11 @@ class AppInstallerService
         // （单步升级后若仍存在更高版本，has_update 应保持为 true，直至升级到最新版）
         $this->marketService->checkAppUpdate($appId, $newVersion);
 
+        // 失效「检查更新」聚合结果缓存（check-updates lazy 模式缓存 24h）：
+        // 否则升级完成后刷新页面，应用更新列表仍显示刚升级的应用，引起误会
+        Cache::forget('app_update_last_check');
+        Cache::forget('app_update_last_result');
+
         if ($isSameVersion) {
             return ApiResponse::success(null, "应用已覆盖安装（v{$newVersion}）");
         }
@@ -1715,6 +1721,14 @@ class AppInstallerService
             'code' => $code,
         ];
 
+        // 打开方式：仅当 manifest 显式声明合法值时才纳入同步（新建写入；升级时一并更新）
+        // 未声明时保留数据库现有值，避免覆盖管理员在菜单管理中手动调整的打开方式
+        $updatableFields = ['name', 'icon', 'path', 'code'];
+        if (!empty($data['open_type']) && in_array($data['open_type'], ['_iframe', '_component', '_blank', '_layer'], true)) {
+            $manifestAttributes['open_type'] = $data['open_type'];
+            $updatableFields[] = 'open_type';
+        }
+
         if (!$menu) {
             // 新建菜单：使用 manifest 中的 parent_id 和 sort
             $menu = AdminMenu::create(array_merge($manifestAttributes, [
@@ -1730,9 +1744,9 @@ class AppInstallerService
 
         // 更新现有菜单：保留 parent_id、sort、visible、status、type、terminal_type
         // 这些字段可能已被用户手动调整（如移动到其他分类、调整顺序、隐藏、禁用），
-        // 升级时不应覆盖。只更新 manifest 声明的属性（name/icon/path/code）。
+        // 升级时不应覆盖。只更新 manifest 声明的属性（name/icon/path/code，声明 open_type 时含之）。
         $changed = false;
-        foreach (['name', 'icon', 'path', 'code'] as $field) {
+        foreach ($updatableFields as $field) {
             if ($menu->{$field} !== $manifestAttributes[$field]) {
                 $changed = true;
                 break;
