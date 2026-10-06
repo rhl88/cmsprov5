@@ -366,9 +366,10 @@ class AppController extends Controller
     /**
      * 市场首页聚合数据（随机推荐/官方精选/推荐位），代理远程市场 /api/market/home
      */
-    public function marketHome()
+    public function marketHome(Request $request)
     {
-        $result = $this->marketService->getHome();
+        // refresh=1：跳过缓存重新拉取（前端「不可错过的应用」换一批）
+        $result = $this->marketService->getHome($request->boolean('refresh'));
 
         return response()->json($result);
     }

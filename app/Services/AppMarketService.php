@@ -304,23 +304,19 @@ class AppMarketService
      *
      * 短缓存（60秒）：random 为随机推荐，长缓存会导致多次刷新结果相同
      */
-    public function getHome(): array
+    public function getHome(bool $refresh = false): array
     {
         if (!config('apps.market.enabled')) {
             return ApiResponse::error(50012, '应用市场未启用');
         }
 
         try {
-            $data = Cache::remember('market_home', 60, function () {
-                $response = $this->httpClient()->get($this->getApiUrl() . '/api/market/home');
-
-                if (!$response->successful()) {
-                    return null;
-                }
-
-                $json = $response->json();
-                return $json['data'] ?? null;
-            });
+            // refresh=1：跳过缓存重新拉取（供站点端「不可错过的应用」换一批使用）
+            $data = $refresh
+                ? $this->fetchHome()
+                : Cache::remember('market_home', 60, function () {
+                    return $this->fetchHome();
+                });
 
             if ($data === null) {
                 return ApiResponse::error(50012, '应用市场服务不可用6');
@@ -332,6 +328,21 @@ class AppMarketService
 
             return ApiResponse::error(50012, '应用市场服务不可用7');
         }
+    }
+
+    /**
+     * 请求市场服务端首页聚合数据（返回 null 表示服务不可用）
+     */
+    private function fetchHome(): ?array
+    {
+        $response = $this->httpClient()->get($this->getApiUrl() . '/api/market/home');
+
+        if (!$response->successful()) {
+            return null;
+        }
+
+        $json = $response->json();
+        return $json['data'] ?? null;
     }
 
     /**
