@@ -213,6 +213,8 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
     Route::post('auth/logout', [AuthController::class, 'logout']);
     Route::get('auth/user', [AuthController::class, 'user']);
     Route::put('auth/password', [AuthController::class, 'changePassword']);
+    // 会话恢复：WebOS 桌面重新登录后获取新 CSRF Token（GET 不受 CSRF 校验限制）
+    Route::get('csrf-token', [AuthController::class, 'csrfToken']);
 
     // 仪表盘
     Route::get('dashboard/stats', [DashboardController::class, 'stats']);

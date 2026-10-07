@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\ChangePasswordRequest;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Http\Responses\ApiResponse;
 use App\Services\AuthService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -67,6 +68,17 @@ class AuthController extends Controller
     {
         return response()->json(
             $this->authService->refresh($request->user())
+        );
+    }
+
+    /**
+     * 返回当前会话的 CSRF Token：GET 请求不经过 CSRF 校验，供 WebOS 桌面
+     * 在会话恢复（重新登录）后获取新 Token，实现不刷新页面的会话恢复
+     */
+    public function csrfToken(): JsonResponse
+    {
+        return response()->json(
+            ApiResponse::success(['token' => csrf_token()])
         );
     }
 }
