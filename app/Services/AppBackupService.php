@@ -555,8 +555,14 @@ class AppBackupService
      */
     protected function restoreCodeFiles(string $codeDir, string $appPath): void
     {
-        // 先清空现有应用目录
-        File::deleteDirectory($appPath);
+        // 先清空现有应用目录：Windows 下应用文件可能被 Web 服务器/浏览器请求占用（sharing
+        // violation），File::deleteDirectory 内部 @unlink 静默部分失败导致目录残留，残留目录
+        // 会让下方 makeDirectory 抛 mkdir(): File exists——重试删除跨越占用窗口，仍失败时
+        // 给出可定位的业务错误（而非 mkdir(): File exists 天书报错）
+        $this->deleteDirectoryReliably($appPath);
+        if (File::isDirectory($appPath)) {
+            throw new \RuntimeException('应用目录无法清空，可能被其它进程占用，请稍后重试：' . $appPath);
+        }
         File::makeDirectory($appPath, 0755, true);
 
         // 从备份目录复制文件
@@ -579,6 +585,21 @@ class AppBackupService
                 File::makeDirectory($destDir, 0755, true);
             }
             File::copy($filePath, $appPath . '/' . $relativePath);
+        }
+    }
+
+    /**
+     * 可靠删除目录：Windows 下目标文件被进程占用时删除会部分失败
+     * （File::deleteDirectory 内部 @unlink 静默返回、目录残留），短暂等待后重试以跨越占用窗口
+     */
+    protected function deleteDirectoryReliably(string $directory, int $attempts = 3): void
+    {
+        for ($attempt = 0; $attempt < $attempts; $attempt++) {
+            File::deleteDirectory($directory);
+            if (! File::isDirectory($directory)) {
+                return;
+            }
+            usleep(300000);
         }
     }
 
