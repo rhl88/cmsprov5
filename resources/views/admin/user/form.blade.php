@@ -49,6 +49,13 @@
         .bottom .button-container button {
             margin-left: 10px;
         }
+        /* 管辖范围外角色的只读提示：橙色，与普通辅助文字区分 */
+        .unmanaged-roles-tip {
+            padding: 6px 0 0;
+            color: #ff9900;
+            font-size: 12px;
+            line-height: 20px;
+        }
     </style>
 </head>
 
@@ -62,9 +69,10 @@
                         <div class="layui-form-item">
                             <label class="layui-form-label">角色</label>
                             <div class="layui-input-block">
-                                <select id="role_id" name="role_id" lay-verify="required" lay-reqText="请选择角色" lay-search="">
-                                    <option value="">请选择角色</option>
-                                </select>
+                                {{-- xm-select 会隐藏原生 select（formSelects/index.css:2 的 display:none !important），
+                                     lay-verify 对隐藏元素失效，故必填校验改由提交回调兜底 --}}
+                                <select id="role_ids" name="role_ids" xm-select="role_ids" xm-select-search></select>
+                                <div id="unmanaged-roles-tip" class="unmanaged-roles-tip" style="display:none;"></div>
                             </div>
                         </div>
                         <div class="layui-form-item">
@@ -148,6 +156,60 @@
             var editId = new URLSearchParams(window.location.search).get('id');
             var isEdit = !!editId;
             var extFieldsDef = []; // 扩展字段定义缓存
+
+            // 角色下拉是否已完成 xm-select 渲染（渲染须在选项与选中态就绪之后，且只能执行一次）
+            var roleSelectRendered = false;
+            // 角色接口返回的可管辖角色 ID 集合，用于识别管辖范围外的已有角色
+            var manageableRoleIds = [];
+
+            // HTML 转义，写法对齐 admin/user/index.blade.php 中的同名函数
+            function escapeHtml(str) {
+                if (str === null || str === undefined) return '';
+                return String(str).replace(/[&<>"']/g, function(s) {
+                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s];
+                });
+            }
+
+            /**
+             * 渲染角色多选控件
+             *
+             * 初始选中值必须通过 init 配置传入，不能依赖 option 的 selected 属性：
+             * formSelects 模块加载时会对页面上所有 select[xm-select] 先渲染一次
+             * （formSelects.js:1448），此时角色选项尚未由 AJAX 填充，残留的空 init 配置
+             * 会在后续 render 时被合并回来（jQuery.extend 跳过 undefined，不会覆盖），
+             * 而空数组在 formSelects.js:227 判定为真，导致选中值被强制置空。
+             *
+             * @param {number[]} selectedIds 需要选中（回填）的角色 ID
+             */
+            function renderRoleSelect(selectedIds) {
+                if (roleSelectRendered) {
+                    return;
+                }
+                roleSelectRendered = true;
+                formSelects.render('role_ids', {
+                    isSearch: true,
+                    init: (selectedIds || []).map(Number)
+                });
+            }
+
+            /**
+             * 渲染「管辖范围外角色」只读提示
+             *
+             * UserService::show() 返回的是用户全部角色，而下拉只含可管辖角色，
+             * 差集即管辖范围外的角色。差量同步会原样保留它们，此处显式告知管理员，
+             * 避免误以为角色丢失。超权账号不存在差集，提示自然不显示。
+             *
+             * @param {Array<{id:number,name:string}>} unmanagedRoles
+             */
+            function renderUnmanagedRolesTip(unmanagedRoles) {
+                var $tip = $('#unmanaged-roles-tip');
+                if (!unmanagedRoles || unmanagedRoles.length === 0) {
+                    $tip.hide().html('');
+                    return;
+                }
+                var names = unmanagedRoles.map(function(r) { return escapeHtml(r.name); }).join('、');
+                $tip.html('另有 ' + unmanagedRoles.length + ' 个角色不在您的管辖范围，保存时保持不变：' + names).show();
+            }
 
             if (isEdit) {
                 $('#password-item').find('input').removeAttr('lay-verify');
@@ -335,6 +397,7 @@
                     if (res.code === 0 && res.data) {
                         // 兼容新旧返回结构：新结构为 {items, is_super_privileged}，旧结构为数组
                         var list = Array.isArray(res.data) ? res.data : (res.data.items || []);
+                        manageableRoleIds = list.map(function(item) { return Number(item.id); });
 
                         // 递归构建树形 option（使用 ├─ └─ │ 缩进前缀模拟树形层级）
                         function buildRoleTree(items, parentId, prefix) {
@@ -347,20 +410,22 @@
                                 var isLast = (i === children.length - 1);
                                 // 顶级角色不加前缀，子角色按层级加缩进
                                 var treePrefix = parentId == 0 ? '' : (prefix + (isLast ? '└─ ' : '├─ '));
-                                html += '<option value="' + item.id + '">' + treePrefix + item.name + '</option>';
+                                // super_admin 加醒目标记，提示该角色不可由非超权账号分配
+                                var label = (item.code === 'super_admin' ? '⚠ ' : '') + item.name;
+                                html += '<option value="' + item.id + '">' + escapeHtml(treePrefix + label) + '</option>';
                                 html += buildRoleTree(items, item.id, prefix + (isLast ? '   ' : '│  '));
                             }
                             return html;
                         }
 
-                        var options = '<option value="">请选择角色</option>' + buildRoleTree(list, 0, '');
-                        $('#role_id').html(options);
+                        $('#role_ids').html(buildRoleTree(list, 0, ''));
 
                         if (isEdit) {
+                            // 编辑模式：等用户数据返回后再渲染，确保 selected 属性一次写对
                             loadUserData();
+                        } else {
+                            renderRoleSelect([]);
                         }
-
-                        form.render('select');
                     }
                 }
             });
@@ -374,7 +439,22 @@
                         if (res.code === 0 && res.data) {
                             var d = res.data;
                             $('#id').val(d.id);
-                            $('#role_id').val(d.roles && d.roles.length > 0 ? d.roles[0].id : '');
+
+                            // 角色回填：下拉只含可管辖角色，故取「用户已有角色 ∩ 可管辖角色」为选中项，
+                            // 差集为管辖范围外的角色，交由差量同步在后端原样保留，前端以只读提示告知
+                            var allRoles = d.roles || [];
+                            var selectedRoleIds = [];
+                            var unmanagedRoles = [];
+                            allRoles.forEach(function(r) {
+                                if (manageableRoleIds.indexOf(Number(r.id)) !== -1) {
+                                    selectedRoleIds.push(Number(r.id));
+                                } else {
+                                    unmanagedRoles.push(r);
+                                }
+                            });
+                            renderRoleSelect(selectedRoleIds);
+                            renderUnmanagedRolesTip(unmanagedRoles);
+
                             $('#username').val(d.username);
                             $('#name').val(d.name);
                             $('#email').val(d.email);
@@ -398,6 +478,17 @@
             form.on('submit(save)', function(data) {
                 var url = isEdit ? '/api/admin/users/' + editId : '/api/admin/users';
                 var method = isEdit ? 'PUT' : 'POST';
+
+                // xm-select 隐藏了原生 select，lay-verify 无法生效，此处手工兜底必填校验
+                var roleIds = formSelects.value('role_ids', 'val').map(Number).filter(function(id) {
+                    return id > 0;
+                });
+                if (roleIds.length === 0) {
+                    layer.msg('请至少选择一个角色', { icon: 2, time: 2000 });
+                    return false;
+                }
+                // 原生 select 非 multiple，序列化只会得到单值，统一以 formSelects 的选中集合为准
+                data.field.role_ids = roleIds;
 
                 if (isEdit && !data.field.password) {
                     delete data.field.password;
