@@ -6,6 +6,7 @@ use App\Apps\CmsproChildrehab\Models\AdminUserHospital;
 use App\Http\Responses\ApiResponse;
 use App\Models\AdminRole;
 use App\Models\AdminUser;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
@@ -57,6 +58,18 @@ class UserService
         // 用户创建前钩子：允许应用改写入库数据
         $data = $this->hookManager()->applyFilter('admin_user.before_create', $data);
 
+        // 角色解析须在钩子之后：钩子可能改写 role_ids
+        $roleIds = $this->resolveRoleIds($data);
+        $operator = auth('admin')->user();
+
+        // 越权校验前置到建用户之前，避免校验失败却已产生脏数据
+        if ($roleIds !== null) {
+            $denied = $this->assertRoleAssignable($roleIds, $operator);
+            if ($denied !== null) {
+                return $denied;
+            }
+        }
+
         $user = AdminUser::create([
             'username' => $data['username'],
             'password' => Hash::make($data['password']),
@@ -67,8 +80,9 @@ class UserService
             'status' => $data['status'] ?? 1,
         ]);
 
-        if (isset($data['role_id']) && ! empty($data['role_id'])) {
-            $user->roles()->sync([$data['role_id']]);
+        if ($roleIds !== null) {
+            $user->roles()->sync($this->computeFinalRoleIds($user, $roleIds, $operator));
+            $this->clearUserPermissionCache($user->id);
         }
 
         // 保存扩展数据
@@ -115,6 +129,15 @@ class UserService
             }
         }
 
+        // 角色越权校验前置到写库之前
+        $roleIds = $this->resolveRoleIds($data);
+        if ($roleIds !== null) {
+            $denied = $this->assertRoleAssignable($roleIds, $currentUser);
+            if ($denied !== null) {
+                return $denied;
+            }
+        }
+
         $updateData = [
             'name' => $data['name'],
             'username' => $data['username'] ?? $user->username,
@@ -129,8 +152,9 @@ class UserService
 
         $user->update($updateData);
 
-        if (isset($data['role_id'])) {
-            $user->roles()->sync([$data['role_id']]);
+        if ($roleIds !== null) {
+            $user->roles()->sync($this->computeFinalRoleIds($user, $roleIds, $currentUser));
+            $this->clearUserPermissionCache($id);
         }
 
         // 保存扩展数据
@@ -175,6 +199,7 @@ class UserService
 
         $user->roles()->detach();
         $user->delete();
+        $this->clearUserPermissionCache($id);
 
         // 用户删除后钩子：用于级联清理
         $this->hookManager()->doAction('admin_user.after_delete', $user);
@@ -286,6 +311,7 @@ class UserService
                 $this->hookManager()->doAction('admin_user.before_delete', $user);
                 $user->roles()->detach();
                 $user->delete();
+                $this->clearUserPermissionCache($user->id);
             }
         });
 
@@ -339,6 +365,117 @@ class UserService
             }
             AdminUserHospital::insertOrIgnore($rows);
         }
+    }
+
+    // ============ 角色分配辅助方法 ============
+
+    /**
+     * 解析本次请求的目标角色 ID 集合
+     *
+     * 契约（见设计规格 4.2）：role_ids 优先，role_id 作为遗留兼容降级；
+     * 两者均不存在时返回 null，表示「本次请求完全不触碰角色关系」。
+     * 空数组是有效值，表示「清空管辖范围内的角色」。
+     *
+     * @param array $data 请求数据（store 场景下为钩子改写后的数据）
+     * @return int[]|null
+     */
+    private function resolveRoleIds(array $data): ?array
+    {
+        if (array_key_exists('role_ids', $data)) {
+            $raw = $data['role_ids'];
+        } elseif (array_key_exists('role_id', $data)) {
+            $raw = ($data['role_id'] === null || $data['role_id'] === '') ? [] : [$data['role_id']];
+        } else {
+            return null;
+        }
+
+        if (! is_array($raw)) {
+            $raw = [$raw];
+        }
+
+        // 清洗无效 ID：写法对齐 syncHospitalBindings()
+        $ids = array_filter(array_map('intval', $raw), function ($id) {
+            return $id > 0;
+        });
+
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * 校验角色分配是否越权
+     *
+     * 两道防线（见设计规格 4.3）：
+     *   1. 显式 super_admin 检查——不依赖层级数据正确性，作为纵深防御；
+     *   2. 子集校验——提交的角色必须全部落在操作者可管辖范围内，为主防线。
+     * 超权账号（id=1 或持有 super_admin 角色）不受限制，可为他人分配超管角色。
+     *
+     * @param int[] $roleIds 已完成清洗的目标角色 ID
+     * @param AdminUser|null $operator 操作者；为 null 时（如控制台调用）跳过校验
+     * @return array|null 校验失败返回错误响应数组，通过返回 null
+     */
+    private function assertRoleAssignable(array $roleIds, ?AdminUser $operator): ?array
+    {
+        if (empty($roleIds) || ! $operator || $this->isSuperPrivileged($operator)) {
+            return null;
+        }
+
+        $hasSuperAdmin = AdminRole::whereIn('id', $roleIds)
+            ->where('code', 'super_admin')
+            ->exists();
+        if ($hasSuperAdmin) {
+            return ApiResponse::error(40303, '无权分配超级管理员角色');
+        }
+
+        $manageableRoleIds = array_map('intval', $this->getManageableRoleIds($operator));
+        $exceeded = array_diff($roleIds, $manageableRoleIds);
+        if (! empty($exceeded)) {
+            return ApiResponse::error(40303, '存在超出您管辖范围的角色，无法分配');
+        }
+
+        return null;
+    }
+
+    /**
+     * 差量计算最终角色集合（设计规格 4.1 方案 A）
+     *
+     * 核心规则：操作者管辖范围外的角色原样保留，范围内的角色以提交值为准。
+     * 由此修复「编辑用户时静默丢失管辖外角色」缺陷（设计规格 3.1）。
+     * 超权账号无管辖边界，直接采用提交值。
+     *
+     * @param AdminUser $target 被操作的目标用户
+     * @param int[] $submittedIds 已通过越权校验的提交角色 ID
+     * @param AdminUser|null $operator 操作者；为 null 时视为无管辖边界
+     * @return int[]
+     */
+    private function computeFinalRoleIds(AdminUser $target, array $submittedIds, ?AdminUser $operator): array
+    {
+        if (! $operator || $this->isSuperPrivileged($operator)) {
+            return $submittedIds;
+        }
+
+        $currentIds = $target->roles()
+            ->pluck('admin_roles.id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $manageableRoleIds = array_map('intval', $this->getManageableRoleIds($operator));
+
+        // 范围外：保留；范围内：采纳提交值
+        $preserved = array_diff($currentIds, $manageableRoleIds);
+        $accepted = array_intersect($submittedIds, $manageableRoleIds);
+
+        return array_values(array_unique(array_merge($preserved, $accepted)));
+    }
+
+    /**
+     * 清理指定用户的权限缓存
+     *
+     * CheckPermission 中间件将权限缓存于 user:{id}:permissions（TTL 默认 3600 秒），
+     * 角色变更后必须主动失效，否则权限最长 1 小时才生效。
+     * 逻辑参照 RoleService::clearRoleUsersPermissionCache()。
+     */
+    private function clearUserPermissionCache(int $userId): void
+    {
+        Cache::forget("user:{$userId}:permissions");
     }
 
     // ============ 层级权限辅助方法（与 RoleService 对齐） ============
