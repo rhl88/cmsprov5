@@ -437,6 +437,10 @@ class AppBackupService
 
     /**
      * 备份应用程序文件
+     *
+     * 排除 .git/ 与 .exportignore 声明的路径：
+     * .git/objects/* 在 Windows 下带只读属性，一旦被打进备份包，恢复时清空
+     * 应用目录会因只读文件删不掉而失败，导致"代码已删、未能写回"的数据丢失。
      */
     protected function backupCodeFiles(string $backupDir, string $appPath): bool
     {
@@ -445,6 +449,8 @@ class AppBackupService
             if (! File::isDirectory($codeDir)) {
                 File::makeDirectory($codeDir, 0755, true);
             }
+
+            $excludePatterns = $this->readExportIgnorePatterns($appPath);
 
             $files = new \RecursiveIteratorIterator(
                 new \RecursiveDirectoryIterator($appPath, \RecursiveDirectoryIterator::SKIP_DOTS),
@@ -460,11 +466,18 @@ class AppBackupService
                 $relativePath = substr($filePath, strlen($appPathReal) + 1);
                 $relativePath = str_replace('\\', '/', $relativePath);
 
+                if ($this->isExcludedPath($relativePath, $excludePatterns)) {
+                    continue;
+                }
+
                 $destDir = $codeDir . '/' . dirname($relativePath);
                 if (! File::isDirectory($destDir)) {
                     File::makeDirectory($destDir, 0755, true);
                 }
-                File::copy($filePath, $codeDir . '/' . $relativePath);
+                $destPath = $codeDir . '/' . $relativePath;
+                File::copy($filePath, $destPath);
+                // Windows 下 copy 会继承源文件属性，去掉只读确保备份包内容可正常回写
+                @chmod($destPath, 0644);
             }
 
             return true;
@@ -473,6 +486,68 @@ class AppBackupService
 
             return false;
         }
+    }
+
+    /**
+     * 读取应用 .exportignore 排除规则（一行一个路径前缀模式，# 开头为注释）
+     *
+     * 与 AppInstallerService::exportPackage 的解析保持一致。
+     *
+     * @return string[]
+     */
+    protected function readExportIgnorePatterns(string $appPath): array
+    {
+        $patterns = [];
+        $ignoreFile = rtrim($appPath, '/\\') . '/.exportignore';
+
+        if (! is_file($ignoreFile)) {
+            return $patterns;
+        }
+
+        $lines = file($ignoreFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+        foreach ($lines as $line) {
+            $line = trim($line);
+            if ($line === '' || str_starts_with($line, '#')) {
+                continue;
+            }
+            $patterns[] = $line;
+        }
+
+        return $patterns;
+    }
+
+    /**
+     * 判断相对路径是否被排除
+     *
+     * 硬性排除 .git/（版本库，及其只读对象；无论 .exportignore 是否声明）；
+     * 其余按 .exportignore 规则匹配：目录模式（以 / 结尾）匹配任意层级的同名目录，
+     * 文件模式匹配精确文件名。
+     *
+     * @param string[] $patterns
+     */
+    protected function isExcludedPath(string $relativePath, array $patterns): bool
+    {
+        // 硬性排除：版本库目录及其内部所有内容
+        if ($relativePath === '.git' || str_starts_with($relativePath, '.git/')) {
+            return true;
+        }
+
+        foreach ($patterns as $pattern) {
+            if (str_ends_with($pattern, '/')) {
+                $dirName = rtrim($pattern, '/');
+                if ($relativePath === $dirName
+                    || str_starts_with($relativePath, $dirName . '/')
+                    || str_contains($relativePath, '/' . $dirName . '/')) {
+                    return true;
+                }
+            } else {
+                if ($relativePath === $pattern || str_ends_with($relativePath, '/' . $pattern)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -552,55 +627,196 @@ class AppBackupService
 
     /**
      * 恢复程序文件
+     *
+     * 采用「校验 → 暂存 → 原子替换 → 失败回滚」四步，避免"先删后建、删完建不回"
+     * 造成应用目录被清空且不可逆（历史事故：应用目录变成空洞，系统整体报错）。
+     *
+     * 具体约束：
+     *  1. 备份代码为空/不存在时直接抛错，绝不动现有目录；
+     *  2. 先把新代码完整暂存到同级临时目录，确认写全后再切换；
+     *  3. 替换采用 rename（Windows 下即使目录内含只读文件也能整体移动），
+     *     仅在 rename 不可用时才回退到「删除后重建」；
+     *  4. 任一环节失败，把原目录恢复回去，保证不产生半成品空洞。
      */
     protected function restoreCodeFiles(string $codeDir, string $appPath): void
     {
-        // 先清空现有应用目录：Windows 下应用文件可能被 Web 服务器/浏览器请求占用（sharing
-        // violation），File::deleteDirectory 内部 @unlink 静默部分失败导致目录残留，残留目录
-        // 会让下方 makeDirectory 抛 mkdir(): File exists——重试删除跨越占用窗口，仍失败时
-        // 给出可定位的业务错误（而非 mkdir(): File exists 天书报错）
-        $this->deleteDirectoryReliably($appPath);
-        if (File::isDirectory($appPath)) {
-            throw new \RuntimeException('应用目录无法清空，可能被其它进程占用，请稍后重试：' . $appPath);
+        // ① 校验：备份代码必须存在且含至少一个文件
+        if (! File::isDirectory($codeDir)) {
+            throw new \RuntimeException('备份包中缺少程序代码目录，已终止恢复以免清空应用：' . $codeDir);
         }
-        File::makeDirectory($appPath, 0755, true);
+        $sourceFiles = $this->collectCodeFiles($codeDir);
+        if (empty($sourceFiles)) {
+            throw new \RuntimeException('备份包中程序代码为空，已终止恢复以免清空应用：' . $codeDir);
+        }
 
-        // 从备份目录复制文件
-        $files = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($codeDir, \RecursiveDirectoryIterator::SKIP_DOTS),
-            \RecursiveIteratorIterator::LEAVES_ONLY
+        $parentDir = dirname(rtrim($appPath, '/\\'));
+        $stagingPath = $parentDir . '/.restore_staging_' . uniqid();
+        $rollbackPath = $parentDir . '/.restore_rollback_' . uniqid();
+
+        // ② 暂存：把新代码完整写入临时目录，此阶段不触碰现有应用目录
+        try {
+            File::makeDirectory($stagingPath, 0755, true);
+            foreach ($sourceFiles as $item) {
+                $destDir = $stagingPath . '/' . dirname($item['relative']);
+                if (! File::isDirectory($destDir)) {
+                    File::makeDirectory($destDir, 0755, true);
+                }
+                $destPath = $stagingPath . '/' . $item['relative'];
+                File::copy($item['absolute'], $destPath);
+                @chmod($destPath, 0644);
+            }
+        } catch (\Throwable $e) {
+            $this->deleteDirectoryReliably($stagingPath);
+            throw new \RuntimeException('恢复暂存失败，应用目录未改动：' . $e->getMessage(), 0, $e);
+        }
+
+        // 应用目录原本不存在：直接落位
+        if (! File::isDirectory($appPath)) {
+            if (! File::moveDirectory($stagingPath, $appPath)) {
+                $this->deleteDirectoryReliably($stagingPath);
+                throw new \RuntimeException('应用目录落位失败，请检查目录权限后重试：' . $appPath);
+            }
+
+            return;
+        }
+
+        // ③ 原子替换：先把旧目录整体移走，再把新目录落位
+        $rollbackReady = false;
+        $replaced = false;
+        try {
+            $this->deleteDirectoryReliably($rollbackPath);
+            if (@rename($appPath, $rollbackPath)) {
+                $rollbackReady = true;
+                if (@rename($stagingPath, $appPath)) {
+                    $replaced = true;
+                }
+            }
+        } catch (\Throwable $e) {
+            // 交由下方回滚处理
+        }
+
+        if ($replaced) {
+            // ④ 成功：清理回滚点
+            $this->deleteDirectoryReliably($rollbackPath);
+
+            return;
+        }
+
+        // rename 不可用（跨设备等）：回退到「删除后重建」
+        if (! $rollbackReady) {
+            $this->deleteDirectoryReliably($appPath);
+            if (! File::isDirectory($appPath)) {
+                if (File::moveDirectory($stagingPath, $appPath)) {
+                    return;
+                }
+                // 落位失败：原目录已删、新目录未就位，交给下方统一抛错
+            }
+        }
+
+        // ④ 失败：尽最大努力恢复现场，绝不留空洞
+        $rolledBack = false;
+        if ($rollbackReady && ! File::isDirectory($appPath) && File::isDirectory($rollbackPath)) {
+            // 新目录落位失败，把刚移走的原目录还原回去
+            $rolledBack = @rename($rollbackPath, $appPath);
+        }
+        $this->deleteDirectoryReliably($stagingPath);
+
+        if ($rolledBack) {
+            throw new \RuntimeException(
+                '应用目录替换失败，原目录已还原；可能被其它进程占用，请稍后重试：' . $appPath
+            );
+        }
+
+        // 原目录已移走且还原不回去：显式告知备份位置，避免用户误以为数据已丢失
+        if ($rollbackReady && File::isDirectory($rollbackPath)) {
+            throw new \RuntimeException(
+                '应用目录替换失败，原目录完整保留在：' . $rollbackPath
+                . ' —— 请稍后将该目录改名回 ' . $appPath . ' 后重试'
+            );
+        }
+
+        throw new \RuntimeException(
+            '应用目录替换失败，且原目录可能未能完整清除；请检查后重试：' . $appPath
         );
-
-        foreach ($files as $file) {
-            if (! $file->isFile()) {
-                continue;
-            }
-            $filePath = $file->getRealPath();
-            $codeDirReal = realpath($codeDir);
-            $relativePath = substr($filePath, strlen($codeDirReal) + 1);
-            $relativePath = str_replace('\\', '/', $relativePath);
-
-            $destDir = $appPath . '/' . dirname($relativePath);
-            if (! File::isDirectory($destDir)) {
-                File::makeDirectory($destDir, 0755, true);
-            }
-            File::copy($filePath, $appPath . '/' . $relativePath);
-        }
     }
 
     /**
-     * 可靠删除目录：Windows 下目标文件被进程占用时删除会部分失败
-     * （File::deleteDirectory 内部 @unlink 静默返回、目录残留），短暂等待后重试以跨越占用窗口
+     * 收集目录下全部文件（返回绝对路径 + 相对路径）
+     *
+     * @return array<int, array{absolute: string, relative: string}>
+     */
+    protected function collectCodeFiles(string $dir): array
+    {
+        $dirReal = realpath($dir);
+        if ($dirReal === false) {
+            return [];
+        }
+
+        $result = [];
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dirReal, \RecursiveDirectoryIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::LEAVES_ONLY
+        );
+        foreach ($iterator as $file) {
+            if (! $file->isFile()) {
+                continue;
+            }
+            $absolute = $file->getRealPath();
+            $relative = str_replace('\\', '/', substr($absolute, strlen($dirReal) + 1));
+            $result[] = ['absolute' => $absolute, 'relative' => $relative];
+        }
+
+        return $result;
+    }
+
+    /**
+     * 可靠删除目录
+     *
+     * Windows 下两类删除失败必须都覆盖：
+     *  - 文件被进程占用（sharing violation），短暂等待后重试跨越占用窗口；
+     *  - 文件带只读属性（如 .git/objects/*），@unlink 会静默失败并留下垃圾目录，
+     *    故删除前统一清除只读位。
      */
     protected function deleteDirectoryReliably(string $directory, int $attempts = 3): void
     {
+        if (! File::isDirectory($directory)) {
+            return;
+        }
+
         for ($attempt = 0; $attempt < $attempts; $attempt++) {
+            $this->clearReadOnlyRecursively($directory);
             File::deleteDirectory($directory);
             if (! File::isDirectory($directory)) {
                 return;
             }
             usleep(300000);
         }
+    }
+
+    /**
+     * 递归清除只读属性
+     *
+     * Windows 下只读文件无法被 @unlink 删除；git 对象默认只读，
+     * 这是"应用目录清不掉"的直接原因。
+     */
+    protected function clearReadOnlyRecursively(string $directory): void
+    {
+        if (! File::isDirectory($directory)) {
+            return;
+        }
+
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($directory, \RecursiveDirectoryIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($iterator as $item) {
+            if ($item->isDir()) {
+                @chmod($item->getPathname(), 0755);
+            } else {
+                @chmod($item->getPathname(), 0644);
+            }
+        }
+        @chmod($directory, 0755);
     }
 
     /**
