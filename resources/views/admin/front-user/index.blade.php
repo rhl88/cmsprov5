@@ -659,6 +659,7 @@
             table.render({
                 elem: '#ext-field-table',
                 url: extFieldApi,
+                where: { _t: Date.now() },
                 page: false,
                 cols: [[
                     { title: 'ID', field: 'id', align: 'center', sort: true },
@@ -718,7 +719,7 @@
                                 layer.close(loading);
                                 if (res.code === 0) {
                                     layer.msg('删除成功', { icon: 1, time: 1000 });
-                                    table.reload('ext-field-table');
+                                    table.reload('ext-field-table', { where: { _t: Date.now() } });
                                 } else {
                                     layer.msg(res.message || '删除失败', { icon: 2, time: 1000 });
                                 }
@@ -912,7 +913,7 @@
                                 if (res.code === 0) {
                                     layer.msg(isEdit ? '更新成功' : '创建成功', { icon: 1, time: 1000 }, function() {
                                         layer.closeAll();
-                                        table.reload('ext-field-table');
+                                        table.reload('ext-field-table', { where: { _t: Date.now() } });
                                     });
                                 } else {
                                     layer.msg(res.message || '操作失败', { icon: 2, time: 1000 });

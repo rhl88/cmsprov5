@@ -365,6 +365,8 @@
                         html += '<input type="text" name="ext_' + f.field_name + '" id="ext_date_' + f.field_name + '" placeholder="请选择' + f.field_label + '" class="layui-input" value="' + val + '">';
                     } else if (f.field_type === 'number') {
                         html += '<input type="number" name="ext_' + f.field_name + '" placeholder="请输入' + f.field_label + '" class="layui-input" value="' + val + '" autocomplete="off">';
+                    } else if (f.field_type === 'json') {
+                        html += '<textarea name="ext_' + f.field_name + '" placeholder="请输入' + f.field_label + '（JSON格式）" class="layui-textarea">' + val + '</textarea>';
                     } else {
                         html += '<input type="text" name="ext_' + f.field_name + '" placeholder="请输入' + f.field_label + '" class="layui-input" value="' + val + '" autocomplete="off">';
                     }
