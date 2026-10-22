@@ -53,10 +53,29 @@ class UserExtFieldService
 
     /**
      * 获取前台用户扩展字段列表
+     *
+     * 返回结果附加两个派生属性，供「扩展字段管理」渲染来源列与状态开关：
+     * - app_name：来源应用名称；app_id 为空（后台管理账号手动添加）时为 null
+     * - app_enabled：所属应用是否启用；框架自有字段恒为 true
+     *
+     * @param bool $onlyEnabledApp 为真时仅返回框架自有字段与已启用应用的字段，
+     *                             供前台用户表单、用户详情等业务场景使用；
+     *                             为假时返回全量字段，供「扩展字段管理」保留清理入口
      */
-    public function listUserFields(): array
+    public function listUserFields(bool $onlyEnabledApp = false): array
     {
-        $fields = UserExtField::orderBy('sort', 'asc')->orderBy('id', 'asc')->get();
+        $query = UserExtField::orderBy('sort', 'asc')->orderBy('id', 'asc');
+        $enabledAppIds = AppModel::enabled()->pluck('app_id')->all();
+        if ($onlyEnabledApp) {
+            $query = $this->filterByEnabledApp($query, $enabledAppIds);
+        }
+
+        $appNames = AppModel::pluck('name', 'app_id')->all();
+        $fields = $query->get()->each(function ($field) use ($appNames, $enabledAppIds) {
+            // app_id 匹配不到 apps 表时降级返回原始 app_id，便于管理员发现历史脏数据
+            $field->app_name = empty($field->app_id) ? null : ($appNames[$field->app_id] ?? $field->app_id);
+            $field->app_enabled = empty($field->app_id) || in_array($field->app_id, $enabledAppIds, true);
+        });
 
         return ApiResponse::success($fields);
     }
@@ -269,11 +288,16 @@ class UserExtFieldService
     }
 
     /**
-     * 获取前台用户扩展数据
+     * 获取前台用户扩展数据（以 field_name => field_value 形式返回）
+     *
+     * 所属应用未启用的字段不返回，其历史数据仍保留在库中，
+     * 待应用重新启用后自动恢复展示。
      */
     public function getUserExtData(int $userId): array
     {
-        $fields = UserExtField::enabled()->orderBy('sort')->get();
+        $fields = $this->filterByEnabledApp(UserExtField::enabled())
+            ->orderBy('sort')
+            ->get();
         $dataMap = UserExtData::where('user_id', $userId)
             ->get()
             ->keyBy('field_id');
@@ -326,10 +350,18 @@ class UserExtFieldService
 
     /**
      * 保存前台用户扩展数据
+     *
+     * 所属应用未启用的字段一律跳过，不写入也不删除，
+     * 避免应用停用期间的用户编辑操作覆盖或清空其历史数据。
+     *
+     * @param int $userId
+     * @param array $extData field_name => field_value 形式
      */
     public function saveUserExtData(int $userId, array $extData): void
     {
-        $fields = UserExtField::enabled()->get()->keyBy('field_name');
+        $fields = $this->filterByEnabledApp(UserExtField::enabled())
+            ->get()
+            ->keyBy('field_name');
 
         foreach ($extData as $fieldName => $value) {
             if (!$fields->has($fieldName)) {

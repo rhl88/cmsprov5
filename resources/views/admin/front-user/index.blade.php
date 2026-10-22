@@ -135,7 +135,8 @@
 
     @verbatim
     <script type="text/html" id="ext-field-status-tpl">
-        <input type="checkbox" name="ext_status" value="{{ d.id }}" lay-skin="switch" lay-text="启用|禁用" lay-filter="ext-field-status" {{ d.status == 1 ? 'checked' : '' }} />
+        <!-- 所属应用停用时：状态强制显示为禁用，且开关置灰不可点击（应用启用后自动恢复） -->
+        <input type="checkbox" name="ext_status" value="{{ d.id }}" lay-skin="switch" lay-text="启用|禁用" lay-filter="ext-field-status" {{ d.status == 1 && d.app_enabled !== false ? 'checked' : '' }} {{ d.app_enabled === false ? 'disabled' : '' }} />
     </script>
     @endverbatim
 
@@ -335,7 +336,7 @@
             var loading = layer.load();
             // 并发拉取用户详情 + 扩展字段定义（用于显示扩展字段 label）
             var userReq = $.ajax({ url: '/api/admin/front-users/' + id, type: 'GET', dataType: 'json' });
-            var extReq = $.ajax({ url: '/api/admin/user-ext-fields', type: 'GET', dataType: 'json' });
+            var extReq = $.ajax({ url: '/api/admin/user-ext-fields?scope=form', type: 'GET', dataType: 'json' });
             $.when(userReq, extReq).done(function(userRes, extRes) {
                 layer.close(loading);
                 userRes = userRes[0];
@@ -646,7 +647,7 @@
                 type: 1,
                 title: '扩展字段管理',
                 shade: 0.1,
-                area: ['900px', '560px'],
+                area: ['920px', '560px'],
                 content: '<div style="padding:10px 15px;"><table id="ext-field-table" lay-filter="ext-field-table"></table></div>',
                 success: function(layero, index) {
                     renderExtFieldTable(index);
@@ -661,6 +662,17 @@
                 page: false,
                 cols: [[
                     { title: 'ID', field: 'id', align: 'center', sort: true },
+                    { title: '来源', field: 'app_name', align: 'center', width: 150, templet: function(d) {
+                        // app_name 为空 = 后台管理账号手动添加；否则为应用注册，附带应用启用态
+                        if (!d.app_name) {
+                            return '<span class="layui-badge layui-bg-blue">后台添加</span>';
+                        }
+                        if (d.app_enabled === false) {
+                            return '<span style="color:#999;" title="所属应用已停用，该字段不会显示在前台用户表单中">'
+                                + escapeHtml(d.app_name) + '（已停用）</span>';
+                        }
+                        return escapeHtml(d.app_name);
+                    }},
                     { title: '字段标识', field: 'field_name', align: 'center' },
                     { title: '显示名称', field: 'field_label', align: 'center'},
                     { title: '字段类型', field: 'field_type', align: 'center'},

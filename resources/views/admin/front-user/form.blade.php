@@ -159,7 +159,7 @@
             // 加载扩展字段定义并渲染
             function loadExtFields() {
                 $.ajax({
-                    url: '/api/admin/user-ext-fields',
+                    url: '/api/admin/user-ext-fields?scope=form',
                     type: 'GET', dataType: 'json',
                     success: function(res) {
                         if (res.code === 0 && res.data) {
