@@ -186,6 +186,56 @@ class AdminUserExtFieldAppDisabledTest extends TestCase
     }
 
     /**
+     * 需求 1（来源列）：字段列表返回所属应用名称与启用标记
+     *
+     * 应用添加的字段返回 apps.name；后台管理账号手动添加的字段（app_id 为空）返回 null，
+     * 由前端渲染为「后台添加」。app_enabled 供前端决定状态开关是否置灰。
+     */
+    public function test_list_returns_app_name_and_enabled_flag(): void
+    {
+        $this->createApp(self::CHILDREHAB_APP_ID, AppStatus::ENABLED, '儿康管理系统');
+        $this->createApp(self::DEMO_APP_ID, AppStatus::DISABLED, 'Demo示例应用');
+        $this->defineField('staff_no', '工号', self::CHILDREHAB_APP_ID);
+        $this->defineField('demo_no', '示例工号', self::DEMO_APP_ID);
+        $this->defineField('framework_note', '框架备注', null);
+
+        $response = $this->actingAs($this->super, 'admin')
+            ->getJson('/api/admin/admin-user-ext-fields');
+
+        $response->assertOk();
+        $response->assertJson(['code' => 0]);
+
+        $fields = collect($response->json('data'))->keyBy('field_name');
+
+        $this->assertSame('儿康管理系统', $fields['staff_no']['app_name']);
+        $this->assertTrue($fields['staff_no']['app_enabled']);
+
+        $this->assertSame('Demo示例应用', $fields['demo_no']['app_name']);
+        $this->assertFalse($fields['demo_no']['app_enabled']);
+
+        $this->assertNull($fields['framework_note']['app_name']);
+        $this->assertTrue($fields['framework_note']['app_enabled']);
+    }
+
+    /**
+     * 需求 3（多应用共存）：一个应用停用不得影响另一个启用应用的字段显示
+     */
+    public function test_form_scope_returns_enabled_app_fields_when_another_app_disabled(): void
+    {
+        $this->createApp(self::DEMO_APP_ID, AppStatus::DISABLED, 'Demo示例应用');
+        $this->createApp(self::CHILDREHAB_APP_ID, AppStatus::ENABLED, '儿康管理系统');
+        $this->defineField('demo_no', '示例工号', self::DEMO_APP_ID);
+        $this->defineField('staff_no', '工号', self::CHILDREHAB_APP_ID);
+        $this->defineField('hospital_id', '所属医院', self::CHILDREHAB_APP_ID, 'select');
+
+        $names = $this->fetchFieldNames('/api/admin/admin-user-ext-fields?scope=form');
+
+        $this->assertNotContains('demo_no', $names);
+        $this->assertContains('staff_no', $names);
+        $this->assertContains('hospital_id', $names);
+    }
+
+    /**
      * 请求字段列表接口并取出 field_name 集合
      *
      * @return string[]
@@ -213,12 +263,14 @@ class AdminUserExtFieldAppDisabledTest extends TestCase
 
     /**
      * 写入应用记录
+     *
+     * @param string|null $name 应用名称，缺省时按 app_id 拼接，便于断言来源列文案
      */
-    private function createApp(string $appId, AppStatus $status): AppModel
+    private function createApp(string $appId, AppStatus $status, ?string $name = null): AppModel
     {
         return AppModel::create([
             'app_id' => $appId,
-            'name' => '测试应用 ' . $appId,
+            'name' => $name ?? '测试应用 ' . $appId,
             'status' => $status,
         ]);
     }

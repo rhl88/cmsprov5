@@ -123,9 +123,10 @@
     @endverbatim
 
     <!-- 扩展管理弹窗模板 -->
+    <!-- 所属应用停用时：状态强制显示为禁用，且开关置灰不可点击（应用启用后自动恢复） -->
     @verbatim
     <script type="text/html" id="ext-field-status-tpl">
-        <input type="checkbox" name="status" value="{{ d.id }}" lay-skin="switch" lay-text="启用|禁用" lay-filter="ext-field-status" {{ d.status == 1 ? 'checked' : '' }} />
+        <input type="checkbox" name="status" value="{{ d.id }}" lay-skin="switch" lay-text="启用|禁用" lay-filter="ext-field-status" {{ d.status == 1 && d.app_enabled !== false ? 'checked' : '' }} {{ d.app_enabled === false ? 'disabled' : '' }} />
     </script>
     @endverbatim
 
@@ -614,7 +615,7 @@
             layer.open({
                 type: 1,
                 title: '扩展字段管理',
-                area: ['800px', '520px'],
+                area: ['920px', '520px'],
                 shadeClose: false,
                 content: '<div style="padding:10px 15px;"><table id="ext-field-table" lay-filter="ext-field-table"></table></div>',
                 success: function(layero, index) {
@@ -632,6 +633,17 @@
                 page: false,
                 cols: [[
                     { title: 'ID', field: 'id', align: 'center', sort: true },
+                    { title: '来源', field: 'app_name', align: 'center', width: 150, templet: function(d) {
+                        // app_name 为空 = 后台管理账号手动添加；否则为应用注册，附带应用启用态
+                        if (!d.app_name) {
+                            return '<span class="layui-badge layui-bg-blue">后台添加</span>';
+                        }
+                        if (d.app_enabled === false) {
+                            return '<span style="color:#999;" title="所属应用已停用，该字段不会显示在用户表单中">'
+                                + escapeHtml(d.app_name) + '（已停用）</span>';
+                        }
+                        return escapeHtml(d.app_name);
+                    }},
                     { title: '字段标识', field: 'field_name', align: 'center' },
                     { title: '显示名称', field: 'field_label', align: 'center'},
                     { title: '字段类型', field: 'field_type', align: 'center'},

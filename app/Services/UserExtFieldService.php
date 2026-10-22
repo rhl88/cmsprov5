@@ -25,6 +25,10 @@ class UserExtFieldService
     /**
      * 获取后台用户扩展字段列表
      *
+     * 返回结果附加两个派生属性，供「扩展字段管理」渲染来源列与状态开关：
+     * - app_name：来源应用名称；app_id 为空（后台管理账号手动添加）时为 null
+     * - app_enabled：所属应用是否启用；框架自有字段恒为 true
+     *
      * @param bool $onlyEnabledApp 为真时仅返回框架自有字段与已启用应用的字段，
      *                             供用户表单、用户详情等业务场景使用；
      *                             为假时返回全量字段，供「扩展字段管理」保留清理入口
@@ -32,11 +36,19 @@ class UserExtFieldService
     public function listAdminFields(bool $onlyEnabledApp = false): array
     {
         $query = AdminUserExtField::orderBy('sort', 'asc')->orderBy('id', 'asc');
+        $enabledAppIds = AppModel::enabled()->pluck('app_id')->all();
         if ($onlyEnabledApp) {
-            $query = $this->filterByEnabledApp($query);
+            $query = $this->filterByEnabledApp($query, $enabledAppIds);
         }
 
-        return ApiResponse::success($query->get());
+        $appNames = AppModel::pluck('name', 'app_id')->all();
+        $fields = $query->get()->each(function ($field) use ($appNames, $enabledAppIds) {
+            // app_id 匹配不到 apps 表时降级返回原始 app_id，便于管理员发现历史脏数据
+            $field->app_name = empty($field->app_id) ? null : ($appNames[$field->app_id] ?? $field->app_id);
+            $field->app_enabled = empty($field->app_id) || in_array($field->app_id, $enabledAppIds, true);
+        });
+
+        return ApiResponse::success($fields);
     }
 
     /**
@@ -342,11 +354,12 @@ class UserExtFieldService
      * 已安装未启用（INSTALLED）与已禁用（DISABLED）均视为未启用。
      *
      * @param \Illuminate\Database\Eloquent\Builder $query 扩展字段查询构造器
+     * @param string[]|null $enabledAppIds 已启用应用的 app_id 列表，缺省时自行查询
      * @return \Illuminate\Database\Eloquent\Builder
      */
-    private function filterByEnabledApp($query)
+    private function filterByEnabledApp($query, ?array $enabledAppIds = null)
     {
-        $enabledAppIds = AppModel::enabled()->pluck('app_id')->all();
+        $enabledAppIds ??= AppModel::enabled()->pluck('app_id')->all();
 
         return $query->where(function ($q) use ($enabledAppIds) {
             $q->whereNull('app_id')
