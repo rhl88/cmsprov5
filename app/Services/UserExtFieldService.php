@@ -9,6 +9,7 @@ use App\Models\AdminUserExtField;
 use App\Models\UserExtData;
 use App\Models\UserExtField;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * 用户扩展字段服务
@@ -192,18 +193,12 @@ class UserExtFieldService
             ->get()
             ->keyBy('field_id');
 
-        // 从关联表读取医院绑定
-        $hospitalBindings = AdminUserHospital::where('admin_user_id', $adminUserId)
-            ->pluck('hospital_id')
-            ->map(fn($id) => (string) $id)
-            ->values()
-            ->toArray();
-
         $result = [];
+        $hospitalBindings = null;
         foreach ($fields as $field) {
             // hospital_id 字段优先从关联表读取
             if ($field->field_name === 'hospital_id' && $field->field_type === 'select') {
-                $result[$field->field_name] = $hospitalBindings;
+                $result[$field->field_name] = $hospitalBindings ??= $this->readHospitalBindings($adminUserId);
                 continue;
             }
 
@@ -219,6 +214,34 @@ class UserExtFieldService
         }
 
         return $result;
+    }
+
+    /**
+     * 读取后台用户绑定的医院 ID 列表
+     *
+     * 关联表由 CmsproChildrehab 应用提供：应用未安装时模型类不存在，
+     * 应用未执行迁移时数据表不存在。两种情况均降级返回空数组，
+     * 避免用户详情等通用接口因可选应用缺失而抛错。
+     *
+     * @param int $adminUserId
+     * @return string[]
+     */
+    private function readHospitalBindings(int $adminUserId): array
+    {
+        if (! class_exists(AdminUserHospital::class)) {
+            return [];
+        }
+
+        $table = (new AdminUserHospital())->getTable();
+        if (! Schema::hasTable($table)) {
+            return [];
+        }
+
+        return AdminUserHospital::where('admin_user_id', $adminUserId)
+            ->pluck('hospital_id')
+            ->map(fn($id) => (string) $id)
+            ->values()
+            ->toArray();
     }
 
     /**

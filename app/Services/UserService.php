@@ -9,6 +9,7 @@ use App\Models\AdminUser;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 
 class UserService
 {
@@ -329,12 +330,23 @@ class UserService
      * 当 ext_fields 中包含 hospital_id 时，将其同步到关联表，
      * 确保用户表单和医院管理页面的绑定数据一致。
      *
+     * 关联表由 CmsproChildrehab 应用提供：应用未安装（模型类缺失）
+     * 或迁移未执行（数据表缺失）时静默跳过同步，不阻断用户新增/编辑主流程。
+     *
      * @param int $adminUserId
      * @param array $extFields
      */
     protected function syncHospitalBindings(int $adminUserId, array $extFields): void
     {
         if (!isset($extFields['hospital_id'])) {
+            return;
+        }
+
+        if (! class_exists(AdminUserHospital::class)) {
+            return;
+        }
+
+        if (! Schema::hasTable((new AdminUserHospital())->getTable())) {
             return;
         }
 
