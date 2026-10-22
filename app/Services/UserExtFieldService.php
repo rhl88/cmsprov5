@@ -6,6 +6,7 @@ use App\Apps\CmsproChildrehab\Models\AdminUserHospital;
 use App\Http\Responses\ApiResponse;
 use App\Models\AdminUserExtData;
 use App\Models\AdminUserExtField;
+use App\Models\AppModel;
 use App\Models\UserExtData;
 use App\Models\UserExtField;
 use Illuminate\Support\Facades\DB;
@@ -23,12 +24,19 @@ class UserExtFieldService
 
     /**
      * 获取后台用户扩展字段列表
+     *
+     * @param bool $onlyEnabledApp 为真时仅返回框架自有字段与已启用应用的字段，
+     *                             供用户表单、用户详情等业务场景使用；
+     *                             为假时返回全量字段，供「扩展字段管理」保留清理入口
      */
-    public function listAdminFields(): array
+    public function listAdminFields(bool $onlyEnabledApp = false): array
     {
-        $fields = AdminUserExtField::orderBy('sort', 'asc')->orderBy('id', 'asc')->get();
+        $query = AdminUserExtField::orderBy('sort', 'asc')->orderBy('id', 'asc');
+        if ($onlyEnabledApp) {
+            $query = $this->filterByEnabledApp($query);
+        }
 
-        return ApiResponse::success($fields);
+        return ApiResponse::success($query->get());
     }
 
     /**
@@ -185,10 +193,14 @@ class UserExtFieldService
      *
      * hospital_id 字段优先从 admin_user_hospitals 关联表读取，
      * 确保医院管理页面和用户表单的数据一致。
+     * 所属应用未启用的字段不返回，其历史数据仍保留在库中，
+     * 待应用重新启用后自动恢复展示。
      */
     public function getAdminUserExtData(int $adminUserId): array
     {
-        $fields = AdminUserExtField::enabled()->orderBy('sort')->get();
+        $fields = $this->filterByEnabledApp(AdminUserExtField::enabled())
+            ->orderBy('sort')
+            ->get();
         $dataMap = AdminUserExtData::where('admin_user_id', $adminUserId)
             ->get()
             ->keyBy('field_id');
@@ -273,12 +285,17 @@ class UserExtFieldService
     /**
      * 保存后台用户扩展数据
      *
+     * 所属应用未启用的字段一律跳过，不写入也不删除，
+     * 避免应用停用期间的用户编辑操作覆盖或清空其历史数据。
+     *
      * @param int $adminUserId
      * @param array $extData field_name => field_value 形式
      */
     public function saveAdminUserExtData(int $adminUserId, array $extData): void
     {
-        $fields = AdminUserExtField::enabled()->get()->keyBy('field_name');
+        $fields = $this->filterByEnabledApp(AdminUserExtField::enabled())
+            ->get()
+            ->keyBy('field_name');
 
         foreach ($extData as $fieldName => $value) {
             if (!$fields->has($fieldName)) {
@@ -315,6 +332,27 @@ class UserExtFieldService
                 ['field_value' => $storedValue]
             );
         }
+    }
+
+    /**
+     * 为扩展字段查询追加「仅已启用应用」过滤条件
+     *
+     * app_id 为空表示框架自有字段，不受应用启用态影响，恒返回。
+     * 判定基准与 AppServiceProvider::enabledApps() 一致：仅 AppStatus::ENABLED，
+     * 已安装未启用（INSTALLED）与已禁用（DISABLED）均视为未启用。
+     *
+     * @param \Illuminate\Database\Eloquent\Builder $query 扩展字段查询构造器
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    private function filterByEnabledApp($query)
+    {
+        $enabledAppIds = AppModel::enabled()->pluck('app_id')->all();
+
+        return $query->where(function ($q) use ($enabledAppIds) {
+            $q->whereNull('app_id')
+                ->orWhere('app_id', '')
+                ->orWhereIn('app_id', $enabledAppIds);
+        });
     }
 
     // ========== 应用卸载清理 ==========

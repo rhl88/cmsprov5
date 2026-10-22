@@ -20,10 +20,16 @@ class AdminUserExtFieldController extends Controller
 
     /**
      * 获取扩展字段列表
+     *
+     * scope=form 时仅返回框架自有字段与已启用应用的字段，
+     * 供用户新增/编辑表单、用户详情弹窗使用；
+     * 不传 scope 时返回全量字段，供「扩展字段管理」弹窗保留残留字段的清理入口。
      */
-    public function index()
+    public function index(Request $request)
     {
-        return response()->json($this->service->listAdminFields());
+        $onlyEnabledApp = $request->query('scope') === 'form';
+
+        return response()->json($this->service->listAdminFields($onlyEnabledApp));
     }
 
     /**

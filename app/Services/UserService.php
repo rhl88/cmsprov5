@@ -6,6 +6,8 @@ use App\Apps\CmsproChildrehab\Models\AdminUserHospital;
 use App\Http\Responses\ApiResponse;
 use App\Models\AdminRole;
 use App\Models\AdminUser;
+use App\Models\AdminUserExtField;
+use App\Models\AppModel;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -332,6 +334,7 @@ class UserService
      *
      * 关联表由 CmsproChildrehab 应用提供：应用未安装（模型类缺失）
      * 或迁移未执行（数据表缺失）时静默跳过同步，不阻断用户新增/编辑主流程。
+     * 应用已安装但未启用时同样跳过，保留关联表中的历史绑定不被覆盖或清空。
      *
      * @param int $adminUserId
      * @param array $extFields
@@ -339,6 +342,10 @@ class UserService
     protected function syncHospitalBindings(int $adminUserId, array $extFields): void
     {
         if (!isset($extFields['hospital_id'])) {
+            return;
+        }
+
+        if (! $this->isHospitalFieldAppEnabled()) {
             return;
         }
 
@@ -377,6 +384,23 @@ class UserService
             }
             AdminUserHospital::insertOrIgnore($rows);
         }
+    }
+
+    /**
+     * 判断 hospital_id 扩展字段所属应用是否已启用
+     *
+     * app_id 从字段定义反查，避免在框架代码中硬编码应用标识。
+     * 字段未设置 app_id（框架自有字段）或字段未定义时视为允许同步；
+     * 判定基准与 UserExtFieldService::filterByEnabledApp() 一致，仅 AppStatus::ENABLED 为启用。
+     */
+    private function isHospitalFieldAppEnabled(): bool
+    {
+        $appId = AdminUserExtField::where('field_name', 'hospital_id')->value('app_id');
+        if (empty($appId)) {
+            return true;
+        }
+
+        return AppModel::enabled()->where('app_id', $appId)->exists();
     }
 
     // ============ 角色分配辅助方法 ============

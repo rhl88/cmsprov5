@@ -311,8 +311,9 @@
         window.viewDetail = function(id) {
             var loading = layer.load();
             // 并发拉取用户详情 + 扩展字段定义（用于显示扩展字段 label）
+            // scope=form：与用户表单保持一致，应用停用后其字段不展示
             var userReq = $.ajax({ url: '/api/admin/users/' + id, type: 'GET', dataType: 'json' });
-            var extReq = $.ajax({ url: '/api/admin/admin-user-ext-fields', type: 'GET', dataType: 'json' });
+            var extReq = $.ajax({ url: '/api/admin/admin-user-ext-fields?scope=form', type: 'GET', dataType: 'json' });
             $.when(userReq, extReq).done(function(userRes, extRes) {
                 layer.close(loading);
                 userRes = userRes[0];

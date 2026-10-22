@@ -224,9 +224,10 @@
             var pendingExtValues = null;
 
             // 加载扩展字段定义并渲染
+            // scope=form：仅取框架自有字段与已启用应用的字段，应用停用后其字段不再出现
             function loadExtFields() {
                 $.ajax({
-                    url: '/api/admin/admin-user-ext-fields',
+                    url: '/api/admin/admin-user-ext-fields?scope=form',
                     type: 'GET', dataType: 'json',
                     success: function(res) {
                         if (res.code === 0 && res.data) {

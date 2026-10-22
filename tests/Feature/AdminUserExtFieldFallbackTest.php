@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Enums\AppStatus;
 use App\Models\AdminUser;
 use App\Models\AdminUserExtField;
+use App\Models\AppModel;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -196,9 +198,19 @@ class AdminUserExtFieldFallbackTest extends TestCase
 
     /**
      * 定义 hospital_id 多选扩展字段（与应用安装的字段定义一致）
+     *
+     * 同时确保 apps 表中存在该应用的「已启用」记录：扩展字段的可见性与
+     * 可写性均以所属应用已启用为前提（见 UserExtFieldService::filterByEnabledApp
+     * 与 UserService::isHospitalFieldAppEnabled），本测试只关注关联表缺失的降级，
+     * 故须把这一前提显式建立起来。
      */
     private function defineHospitalField(): AdminUserExtField
     {
+        AppModel::firstOrCreate(
+            ['app_id' => 'cmspro.childrehab'],
+            ['name' => '儿童康复应用', 'status' => AppStatus::ENABLED]
+        );
+
         return AdminUserExtField::create([
             'field_name' => 'hospital_id',
             'field_label' => '所属医院',
