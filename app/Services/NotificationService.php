@@ -68,6 +68,48 @@ class NotificationService
      */
     public function todos(): array
     {
+        $todos = $this->aggregateTodoEntries();
+
+        // 已读过滤：点击条目后记录的已见数量 seen_count ≥ 当前数量时，
+        // 该条目在面板与徽标中一并消失（与「归零自动消失」同源）；
+        // 业务量减少时已见量收敛到当前量，之后新增的数量恢复显示
+        $userId = $this->currentUserId();
+        $seenMap = AdminTodoRead::where('user_id', $userId)->pluck('seen_count', 'todo_key');
+        $result = [];
+        foreach ($todos as $entry) {
+            $seenCount = (int) ($seenMap[$entry['key']] ?? 0);
+            if ($seenCount > $entry['count']) {
+                $seenCount = $entry['count'];
+                AdminTodoRead::where('user_id', $userId)
+                    ->where('todo_key', $entry['key'])
+                    ->update(['seen_count' => $seenCount, 'update_time' => Carbon::now()->format('Y-m-d H:i:s')]);
+            }
+            if ($entry['count'] <= $seenCount) {
+                continue;
+            }
+            $entry['seen'] = $seenCount;
+            $result[] = $entry;
+        }
+
+        return $result;
+    }
+
+    /**
+     * 全量待办条目（聚合 + 权限过滤 + 去重容错，但不做已读过滤）。
+     *
+     * 供通知中心窗口「全部待办（含已读）」视图使用：已读条目仍需展示（标注已读状态），
+     * 已读判定由调用方结合 AdminTodoRead 的 seen_count 计算。
+     */
+    public function allTodos(): array
+    {
+        return $this->aggregateTodoEntries();
+    }
+
+    /**
+     * 聚合原始待办条目：hook 收集 + 字段校验 + 权限过滤 + key 去重 + 数量归零过滤 + 异常容错。
+     */
+    protected function aggregateTodoEntries(): array
+    {
         $raw = $this->applyTodoFilters();
         if (! is_array($raw)) {
             return [];
@@ -122,28 +164,7 @@ class NotificationService
             }
         }
 
-        // 已读过滤：点击条目后记录的已见数量 seen_count ≥ 当前数量时，
-        // 该条目在面板与徽标中一并消失（与「归零自动消失」同源）；
-        // 业务量减少时已见量收敛到当前量，之后新增的数量恢复显示
-        $userId = $this->currentUserId();
-        $seenMap = AdminTodoRead::where('user_id', $userId)->pluck('seen_count', 'todo_key');
-        $result = [];
-        foreach ($todos as $entry) {
-            $seenCount = (int) ($seenMap[$entry['key']] ?? 0);
-            if ($seenCount > $entry['count']) {
-                $seenCount = $entry['count'];
-                AdminTodoRead::where('user_id', $userId)
-                    ->where('todo_key', $entry['key'])
-                    ->update(['seen_count' => $seenCount, 'update_time' => Carbon::now()->format('Y-m-d H:i:s')]);
-            }
-            if ($entry['count'] <= $seenCount) {
-                continue;
-            }
-            $entry['seen'] = $seenCount;
-            $result[] = $entry;
-        }
-
-        return $result;
+        return $todos;
     }
 
     /**

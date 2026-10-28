@@ -7,6 +7,7 @@ use App\Http\Middleware\RecordOperationLog;
 use App\Http\Middleware\SubdomainSession;
 use App\Http\Responses\ApiResponse;
 use App\Models\AppModel;
+use App\Services\AppCircuitBreaker;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -51,15 +52,55 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->prepend(AllowSubdomainCors::class);
 
+        // 开发模式视图路径提示条：APP_DEV_MODE 为 true 时，在 HTML 页面顶部显示当前视图
+        // 文件相对项目根目录的路径（含 app/Apps 应用视图）；关闭时中间件内部直接透传。
+        // 置于全局栈末尾（最贴近路由），以确保拿到的是路由渲染完成的完整页面响应。
+        $middleware->append(\App\Http\Middleware\DevViewPathBanner::class);
+
         $middleware->validateCsrfTokens(except: [
             'api/user/*',
             'api/comment/*',
             'admin/*/api/*',
             'api/v1/*',
             'api/lmarena/*',
+            // XP 在线版后台桌面入口：静态 Next.js 产物无 CSRF token 机制，
+            // 写接口豁免 CSRF 后仍受 auth:admin + permission + EnsureXpAdminPermission 保护
+            'api/admin/cmspro/windowsxponline/v1/*',
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        // 应用熔断提示页渲染器。
+        // 应用被熔断后其路由不再注册，请求会以 404 落到下方的 NotFoundHttpException 回调，
+        // 必须优先于「应用未启用」判断给出明确的故障原因，否则管理员只能看到普通 404，
+        // 无从得知应用为何凭空消失。
+        $renderCircuitPage = function (string $appId, \Illuminate\Http\Request $request) {
+            $state = AppCircuitBreaker::read($appId) ?? [];
+            $appName = $appId;
+
+            try {
+                $appName = AppModel::where('app_id', $appId)->value('name') ?: $appId;
+            } catch (\Throwable) {
+                // 数据库不可用时退化为直接展示 app_id
+            }
+
+            if ($request->expectsJson()) {
+                return response()->json(
+                    ApiResponse::error(50301, "应用「{$appName}」启动异常已被自动熔断，请联系管理员"),
+                    503
+                );
+            }
+
+            return response()->view('errors.app-circuit-tripped', [
+                'appName' => $appName,
+                'appId' => $appId,
+                'state' => $state,
+                'stateFile' => AppCircuitBreaker::stateFile($appId),
+                'retryAfter' => AppCircuitBreaker::retryAfter($appId),
+                // 错误详情仅在调试模式展示，避免生产环境向访客泄露内部路径等信息
+                'showDetail' => (bool) config('app.debug'),
+            ], 503);
+        };
+
         $exceptions->render(function (ValidationException $e, $request) {
             if ($request->expectsJson()) {
                 return response()->json(
@@ -106,7 +147,7 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->view('errors.404', [], 200);
         });
 
-        $exceptions->render(function (NotFoundHttpException $e, $request) {
+        $exceptions->render(function (NotFoundHttpException $e, $request) use ($renderCircuitPage) {
             $path = $request->path();
             $segments = explode('/', $path);
 
@@ -115,6 +156,12 @@ return Application::configure(basePath: dirname(__DIR__))
                 try {
                     $appId = resolve_app_id_from_path($path);
                     $app = $appId ? AppModel::where('app_id', $appId)->first() : null;
+
+                    // 熔断优先于「未启用」判断：熔断中的应用在库里仍是启用状态，
+                    // 不先拦截就会掉到本回调末尾的普通 404，故障原因被完全掩盖
+                    if ($appId !== null && AppCircuitBreaker::isOpen($appId)) {
+                        return $renderCircuitPage($appId, $request);
+                    }
 
                     if ($app && $app->status !== AppStatus::ENABLED) {
                         if ($request->expectsJson()) {
@@ -140,6 +187,11 @@ return Application::configure(basePath: dirname(__DIR__))
                 try {
                     $appId = resolve_app_id_from_domain($request->getHost());
                     $app = $appId ? AppModel::where('app_id', $appId)->first() : null;
+
+                    // 子域名模式下同样优先拦截熔断状态，给出明确原因而非普通 404
+                    if ($appId !== null && AppCircuitBreaker::isOpen($appId)) {
+                        return $renderCircuitPage($appId, $request);
+                    }
 
                     if ($app && $app->status !== AppStatus::ENABLED) {
                         if ($request->expectsJson()) {
@@ -188,6 +240,10 @@ return Application::configure(basePath: dirname(__DIR__))
         });
 
         $exceptions->render(function (Throwable $e, $request) {
+            // 说明：应用启动故障的熔断计数不在此处进行。
+            // 应用 Provider 的 register()/boot() 已由 App\Providers\AppServiceProvider
+            // 在 booted 回调中用 try-catch 包裹并直接计数，HTTP 与 Console 两种场景
+            // 均走同一条路径，异常不会再逃逸到本回调。
             if ($request->expectsJson()) {
                 $data = null;
                 if (config('app.debug')) {

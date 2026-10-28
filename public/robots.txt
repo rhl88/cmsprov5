@@ -10,3 +10,5 @@ Disallow: /*?redirect=
 Disallow: /*?code=
 Disallow: /*?state=
 Crawl-Delay: 10
+
+Sitemap: https://www.cmspro.cn/sitemap.xml

@@ -5,18 +5,20 @@ namespace App\Http\Controllers\User;
 use App\Enums\AppStatus;
 use App\Http\Controllers\Controller;
 use App\Models\AppModel;
+use App\Models\User;
+use App\Services\LoginSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 class ViewController extends Controller
 {
-    public function login()
+    public function login(Request $request, LoginSecurityService $loginSecurity)
     {
         if (Auth::guard('web')->check()) {
             return redirect('/user/');
         }
 
-        return view('user.login');
+        return view('user.login', $loginSecurity->issueCaptcha($request, 'user'));
     }
 
     public function register()
@@ -37,23 +39,34 @@ class ViewController extends Controller
         return view('user.forgot-password');
     }
 
-    public function loginSubmit(Request $request)
+    public function loginSubmit(Request $request, LoginSecurityService $loginSecurity)
     {
-        $credentials = $request->validate([
+        $validated = $request->validate([
             'username' => 'required|string',
             'password' => 'required|string',
+            'captcha' => 'nullable|string|max:10',
         ]);
 
-        $loginField = $this->resolveLoginField($credentials['username']);
+        if (! $loginSecurity->validateCaptcha($request, 'user')) {
+            return back()->withErrors(['captcha' => '验证码错误或已过期'])->onlyInput('username');
+        }
+
+        $loginField = $this->resolveLoginField($validated['username']);
         $attemptData = [
-            $loginField => $credentials['username'],
-            'password' => $credentials['password'],
+            $loginField => $validated['username'],
+            'password' => $validated['password'],
             'status' => 1,
         ];
+        $identity = $this->userLockIdentity($loginField, $validated['username']);
+
+        if ($loginSecurity->isLocked('user', $identity)) {
+            return $this->userLockedResponse($loginSecurity, $identity);
+        }
 
         $remember = (bool) $request->input('remember');
 
         if (Auth::guard('web')->attempt($attemptData, $remember)) {
+            $loginSecurity->clearFailures('user', $identity);
             $request->session()->regenerate();
             $user = Auth::guard('web')->user();
             $user->incrementLoginCount($request->ip());
@@ -68,9 +81,11 @@ class ViewController extends Controller
             return redirect()->intended('/user/');
         }
 
-        return back()->withErrors([
-            'username' => '账号或密码错误',
-        ])->onlyInput('username');
+        if ($loginSecurity->recordFailure('user', $identity)) {
+            return $this->userLockedResponse($loginSecurity, $identity);
+        }
+
+        return back()->withErrors(['username' => '账号或密码错误'])->onlyInput('username');
     }
 
     public function logout(Request $request)
@@ -124,5 +139,21 @@ class ViewController extends Controller
         }
 
         return 'username';
+    }
+
+    private function userLockIdentity(string $field, string $value): string
+    {
+        $userId = User::where($field, $value)->value('id');
+
+        return $userId ? 'id:'.$userId : $value;
+    }
+
+    private function userLockedResponse(LoginSecurityService $loginSecurity, string $identity)
+    {
+        $seconds = max(1, $loginSecurity->availableIn('user', $identity));
+
+        return back()->withErrors([
+            'username' => "登录失败次数过多，请 {$seconds} 秒后再试",
+        ])->onlyInput('username');
     }
 }

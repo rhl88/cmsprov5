@@ -555,7 +555,7 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
 
             var actionBtn = '';
             if (hasUpdate) {
-                actionBtn = '<button class="layui-btn layui-btn-sm layui-btn-warm" onclick="installFromMarket(\''+app.app_id+'\')">更新</button>';
+                actionBtn = '<button class="layui-btn layui-btn-sm layui-btn-warm" onclick="upgradeFromMarket(\''+app.app_id+'\', \''+(app.name||'').replace(/'/g, "\\'")+'\')">更新</button>';
             } else if (isInstalled) {
                 actionBtn = '<button class="layui-btn layui-btn-sm layui-btn-disabled">已安装</button>';
             } else if (parseFloat(app.price) > 0) {
@@ -667,9 +667,9 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         });
     }
 
-    // 应用安装成功后，询问是否现在启用当前应用（点击"是"则启用，否则不做任何操作）
-    function promptEnableApp(appId, appName) {
-        layer.confirm('「' + appName + '」安装成功，是否现在启用当前应用？', {
+    // 应用安装/升级成功后，询问是否现在启用当前应用（点击"是"则启用，否则不做任何操作）
+    function promptEnableApp(appId, appName, message) {
+        layer.confirm(message || ('「' + appName + '」安装成功，是否现在启用当前应用？'), {
             icon: 0,
             title: '启用应用',
             btn: ['是', '取消']
@@ -699,6 +699,203 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                     promptEnableApp(app.app_id, app.name);
                 }
             });
+        });
+    }
+
+    // ===== 应用市场升级（对齐已安装应用页 upgradeApp 流程：启用中的应用先禁用再升级，完成后询问是否启用）=====
+
+    // 升级成功后清除该应用的待升级记录（与已安装应用页共享 localStorage，避免"有更新"徽标残留）
+    function clearPendingUpdate(appId) {
+        try {
+            var map = JSON.parse(localStorage.getItem('cmspro_app_pending_updates') || '{}') || {};
+            if (map[appId] !== undefined) {
+                delete map[appId];
+                localStorage.setItem('cmspro_app_pending_updates', JSON.stringify(map));
+            }
+        } catch (e) {}
+    }
+
+    // 应用升级成功后询问是否启用：先查询最新状态，若应用已处于启用状态则不再询问
+    function promptEnableAfterUpgrade(appId) {
+        $.get('/api/admin/apps', function(res) {
+            if (res.code !== 0) return;
+            var app = (res.data || []).find(function(a) { return a.app_id === appId; });
+            if (!app || app.status === 1) return;
+            // 重新拉取已安装应用列表，获取真实版本号，避免市场列表误判为可更新
+            installedApps = {};
+            (res.data || []).forEach(function(a) {
+                installedApps[a.app_id.toLowerCase()] = a.version;
+            });
+            loadMarketApps(currentPage);
+            promptEnableApp(appId, app.name, '「' + app.name + '」升级成功，当前版本 v' + app.version + '，是否现在启用当前应用？');
+        });
+    }
+
+    // 市场升级入口：升级前检查应用启用状态（启用中需先禁用），完成后询问是否启用
+    window.upgradeFromMarket = function(appId, appName) {
+        appName = appName || '此应用';
+        var loadIdx = layer.load(2);
+        // 并行获取已安装应用状态与可用更新版本
+        $.when(
+            $.get('/api/admin/apps'),
+            $.post('/api/admin/apps/check-updates')
+        ).then(function(appsRes, updatesRes) {
+            layer.close(loadIdx);
+            var apps = (appsRes[0].code === 0) ? (appsRes[0].data || []) : [];
+            var app = apps.find(function(a) { return a.app_id === appId; });
+            var updates = (updatesRes[0].code === 0) ? (updatesRes[0].data || []) : [];
+            var updateInfo = updates.find(function(u) { return u.app_id === appId; });
+            var availableVersions = updateInfo ? (updateInfo.available_versions || []) : [];
+            if (!availableVersions.length) {
+                layer.msg('没有可用的更新', {icon:1});
+                return;
+            }
+            var proceed = function() {
+                showMarketUpgradeDialog(appId, appName, app ? app.version : (installedApps[(appId||'').toLowerCase()] || '?'), availableVersions);
+            };
+            // 启用中的应用需先禁用（与已安装应用页升级拦截一致）
+            if (app && app.status === 1) {
+                layer.confirm('「' + appName + '」当前仍处于启用状态，请先禁用应用再进行升级操作。', {
+                    icon: 0,
+                    title: '操作提示',
+                    btn: ['禁用并继续升级', '取消']
+                }, function(idx) {
+                    layer.close(idx);
+                    var disIdx = layer.load(2);
+                    $.post('/api/admin/apps/' + appId + '/disable', function(res) {
+                        layer.close(disIdx);
+                        if (res.code === 0) {
+                            if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                            layer.msg('已禁用应用，正在继续升级', {icon:1, time:1200}, function() {
+                                proceed();
+                            });
+                        } else {
+                            layer.msg(res.message || '禁用失败', {icon:2});
+                        }
+                    }).fail(function() {
+                        layer.close(disIdx);
+                        layer.msg('禁用请求失败，请稍后重试', {icon:2});
+                    });
+                });
+                return;
+            }
+            proceed();
+        }, function() {
+            layer.close(loadIdx);
+            layer.msg('获取更新信息失败，请检查网络连接', {icon:2});
+        });
+    };
+
+    // 升级版本选择弹窗（样式与已安装应用页一致）
+    function showMarketUpgradeDialog(appId, appName, currentVersion, availableVersions) {
+        var radioHtml = '<div style="padding:15px;">'
+            + '<div style="margin-bottom:10px;color:#666;">当前版本：<strong style="color:#333;">v' + currentVersion + '</strong></div>'
+            + '<div style="margin-bottom:12px;padding:8px 12px;background:#fff8e1;border-left:3px solid #ff9800;color:#e65100;font-size:13px;">'
+            + '<i class="fa fa-exclamation-triangle"></i> 升级前请先使用「备份」功能备份应用，以防升级失败可恢复'
+            + '</div>'
+            + '<form class="layui-form" id="marketUpgradeVersionForm">';
+
+        availableVersions.forEach(function(v, idx) {
+            var checked = (idx === 0) ? 'checked' : '';
+            var label;
+            if (idx === 0) {
+                label = '（单步升级，推荐）';
+            } else if (idx === availableVersions.length - 1) {
+                label = '（直接最新）';
+            } else {
+                label = '（跳跃升级）';
+            }
+            radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
+                + '<input type="radio" name="upgrade_version" value="' + v.version + '" title="v' + v.version + ' ' + label + '" ' + checked + '>'
+                + '<div style="padding-left:24px;color:#999;font-size:12px;margin-top:4px;">' + (v.changelog || '无更新日志') + '</div>'
+                + '</div>';
+        });
+
+        // 追加「一键升级到最新版」单选选项（逐级自动升级）
+        radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
+            + '<input type="radio" name="upgrade_version" value="__auto__" title="一键升级到最新版">'
+            + '<i class="fa fa-question-circle" id="marketAutoUpgradeTip" style="color:#999;cursor:pointer;margin-left:4px;"></i>'
+            + '</div>';
+
+        radioHtml += '</form></div>';
+
+        layer.open({
+            type: 1,
+            title: '升级「' + appName + '」',
+            area: ['500px', '450px'],
+            content: radioHtml,
+            btn: ['我已备份，确认升级', '取消'],
+            success: function(layero) {
+                layui.form.render('radio');
+                layero.find('#marketAutoUpgradeTip').off('mouseenter').on('mouseenter', function() {
+                    layer.tips('按版本自动升级到最新（逐级升级，任一步失败即停止）！', this, {tips: [1, '#666']});
+                });
+            },
+            btn1: function(idx) {
+                var targetVersion = $('input[name="upgrade_version"]:checked').val();
+                if (!targetVersion) {
+                    layer.msg('请选择升级版本', {icon:2});
+                    return;
+                }
+                layer.close(idx);
+                if (targetVersion === '__auto__') {
+                    // 一键升级到最新版：逐级自动升级
+                    runMarketAutoUpgradeStep(appId, availableVersions, 0);
+                } else {
+                    doMarketUpgrade(appId, targetVersion);
+                }
+            }
+        });
+    }
+
+    // 执行升级（下载升级包并安装）
+    function doMarketUpgrade(appId, targetVersion) {
+        var loadIdx = layer.load(2, {content:'正在下载升级包 v' + targetVersion + '...', time:0});
+        $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
+            layer.close(loadIdx);
+            if (res.code === 0) {
+                clearPendingUpdate(appId);
+                layer.msg('升级成功，当前版本：v' + targetVersion, {icon:1}, function() {
+                    promptEnableAfterUpgrade(appId);
+                });
+            } else {
+                layer.msg(res.message, {icon:2});
+            }
+        }).fail(function() {
+            layer.close(loadIdx);
+            layer.msg('升级失败，请检查网络连接', {icon:2});
+        });
+    }
+
+    // 一键升级到最新版：从当前版本逐级升级，任一步失败即停止并报错
+    function runMarketAutoUpgradeStep(appId, versions, step) {
+        if (step >= versions.length) {
+            clearPendingUpdate(appId);
+            layer.msg('已升级到最新版本', {icon:1}, function() {
+                promptEnableAfterUpgrade(appId);
+            });
+            return;
+        }
+        var targetVersion = versions[step].version;
+        var loadIdx = layer.load(2, {content:'正在自动升级（' + (step + 1) + '/' + versions.length + '）到 v' + targetVersion + '...', time:0});
+        $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
+            layer.close(loadIdx);
+            if (res.code === 0) {
+                // 本步成功，继续下一步
+                runMarketAutoUpgradeStep(appId, versions, step + 1);
+            } else if (res.code === 50010 && (res.message || '').indexOf('没有可用的更新') !== -1) {
+                // 已升级到最新版，后端提示无可用更新，视为升级完成
+                clearPendingUpdate(appId);
+                layer.msg('已升级到最新版本', {icon:1}, function() {
+                    promptEnableAfterUpgrade(appId);
+                });
+            } else {
+                // 任一步失败即停止并报错
+                layer.msg('自动升级在第 ' + (step + 1) + ' 步（v' + targetVersion + '）失败：' + (res.message || '未知错误'), {icon:2});
+            }
+        }).fail(function() {
+            layer.close(loadIdx);
+            layer.msg('自动升级在第 ' + (step + 1) + ' 步（v' + targetVersion + '）失败：网络错误', {icon:2});
         });
     }
 
@@ -853,7 +1050,7 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
             html += '<div class="app-detail-header">';
             html += '<div class="app-detail-icon">' + (app.icon ? '<img src="'+resolveIconUrl(app.icon)+'" style="width:100%;height:100%;object-fit:cover;border-radius:14px;" onerror="this.style.display=\'none\';this.nextElementSibling||(this.parentNode.innerHTML+=\'<i class=\\\'fa fa-puzzle-piece\\\'></i>\');">' : '<i class="fa fa-puzzle-piece"></i>') + '</div>';
             html += '<div style="flex:1;">';
-            html += '<div class="app-detail-title" style="display:flex;align-items:center;justify-content:space-between;gap:12px;"><span>'+app.name+'</span>'+(app.forum_url ? '<a href="'+app.forum_url+'" target="_blank" rel="noopener noreferrer" style="font-size:14px;font-weight:normal;color:#1e9fff;text-decoration:none;">应用文档</a>' : '')+'</div>';
+            html += '<div class="app-detail-title" style="display:flex;align-items:center;justify-content:space-between;gap:12px;"><span>'+app.name+'</span>'+(app.forum_url ? '<a href="'+app.forum_url+'" target="_blank" rel="noopener noreferrer" style="font-size:14px;font-weight:normal;color:#1e9fff;text-decoration:none;">论坛讨论</a>' : '')+'</div>';
             html += '<div class="app-detail-author">by '+(app.author_url ? '<a href="'+app.author_url+'" target="_blank">'+app.author+'</a>' : app.author)+'</div>';
             html += '</div></div>';
 
@@ -943,7 +1140,7 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
 
             html += '<div class="app-detail-footer">';
             if (hasUpdate) {
-                html += '<button class="layui-btn layui-btn-warm" onclick="layer.closeAll();setTimeout(function(){installFromMarket(\''+app.app_id+'\', \''+app.name.replace(/'/g, "\\'")+'\')},150);">更新</button>';
+                html += '<button class="layui-btn layui-btn-warm" onclick="layer.closeAll();setTimeout(function(){upgradeFromMarket(\''+app.app_id+'\', \''+app.name.replace(/'/g, "\\'")+'\')},150);">更新</button>';
             } else if (isInstalled) {
                 html += '<button class="layui-btn layui-btn-disabled">已安装</button>';
             } else if (parseFloat(app.price) > 0) {

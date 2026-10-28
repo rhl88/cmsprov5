@@ -8,6 +8,71 @@ if (version_compare(PHP_VERSION, '8.3.0', '<')) {
     exit;
 }
 
+/**
+ * 系统预装应用清单：随系统安装后自动安装并启用，同时标记为系统应用（不可卸载）。
+ *
+ * 分片执行模式下每个应用独占一个安装步骤。cmspro.aidev 单应用安装约需 50 秒，
+ * 若与其他应用挤在同一步骤内，单个 HTTP 请求耗时会过长。
+ *
+ * @return string[] 应用 ID 列表，顺序即安装顺序
+ */
+function systemApps(): array
+{
+    return ['versionmgr', 'cmspro.webos', 'cmspro.aidev'];
+}
+
+/**
+ * 安装步骤计划表：步骤名与处理函数的唯一来源。
+ *
+ * 每行结构为 [步骤名, 处理函数, 附加参数（可选）]，索引即分片执行的步骤号。
+ * TOTAL_INSTALL_STEPS 由本表推导，前端步骤名也由本表注入，增删步骤只需改这里，
+ * 不必再同步修改任何硬编码的步骤序号。
+ *
+ * 处理函数统一接收安装配置作为第一个参数（无参函数亦可直接传入，PHP 会忽略多余实参），
+ * 返回 void 表示成功，返回 ['status' => ..., 'message' => ...] 表示自定义结果。
+ *
+ * @return array<int, array{0: string, 1: callable-string, 2?: string}>
+ */
+function installPlan(): array
+{
+    $plan = [
+        ['生成 .env 配置文件', 'stepGenerateEnv'],
+        ['生成 APP_KEY', 'stepGenerateAppKey'],
+        ['生成站点识别码', 'stepGenerateSiteKey'],
+        ['测试数据库连接', 'stepTestDatabase'],
+        ['初始化数据库表结构', 'stepImportSchema'],
+        ['执行数据填充', 'stepSeedDatabase'],
+        ['同步数据库结构', 'stepRunMigrations'],
+    ];
+
+    // 每个系统应用独占一步，避免单请求耗时过长（cmspro.aidev 约需 50 秒）
+    foreach (systemApps() as $appId) {
+        $plan[] = ['安装应用 ' . $appId, 'stepInstallSystemApp', $appId];
+    }
+
+    // 「生成安装锁」必须排在最后一步：写锁之后，本脚本顶层的 lock 检查会拦截一切
+    // 后续请求并返回 403。若其后还有步骤，该步骤的请求将永远无法进入 POST 处理器，
+    // 前端只会看到一个与真实原因无关的「HTTP 403」而误判为安装中断。
+    return array_merge($plan, [
+        ['标记系统应用', 'stepMarkSystemApps'],
+        ['初始化终端菜单', 'stepInitTerminalMenus'],
+        ['创建管理员账号', 'stepCreateAdmin'],
+        ['开启 WebOS 后台首页直达', 'stepEnableWebosAdminHome'],
+        ['上报站点到应用市场', 'stepReportSite'],
+        ['生成安装锁', 'stepWriteInstallLock'],
+    ]);
+}
+
+/**
+ * 安装步骤名称清单（0-based 索引即分片执行的步骤号）。
+ *
+ * @return string[]
+ */
+function installStepNames(): array
+{
+    return array_map(static fn(array $item) => $item[0], installPlan());
+}
+
 define('ROOT_PATH', dirname(__DIR__));
 define('PUBLIC_PATH', __DIR__);
 define('STORAGE_PATH', ROOT_PATH . '/storage');
@@ -16,28 +81,19 @@ define('LOCK_FILE', STORAGE_PATH . '/installed.lock');
 define('LOG_PATH', STORAGE_PATH . '/logs');
 define('DEBUG_LOG', PUBLIC_PATH . '/install_debug.log');
 define('PROGRESS_FILE', STORAGE_PATH . '/install_progress.json');
-// 安装总步骤数（与 runInstallation 中的步骤数量保持一致），用于前端计算进度百分比
-define('TOTAL_INSTALL_STEPS', 12);
+// 安装总步骤数，由 installStepNames() 推导，避免与实际步骤数量不一致
+define('TOTAL_INSTALL_STEPS', count(installStepNames()));
+// Composer 依赖在线获取：与 setup.php 使用同一缓存路径，两个安装器可互相复用已下载的包
+define('VENDOR_ZIP_FILE', STORAGE_PATH . '/installer/vendor.zip');
+define('VENDOR_ZIP_URL', 'http://www.cmspro.cn/uploads/vendor.zip');
+// 依赖部署独立进度文件（与安装进度 install_progress.json 互不干扰）
+define('VENDOR_PROGRESS_FILE', STORAGE_PATH . '/installer/vendor_progress.json');
+// 应用市场服务端地址，用于安装成功后自动上报站点
+// 注意：旧域名 v5.cmspro.cn 已 308 永久重定向到 www.cmspro.cn，此处必须填写重定向后的最终地址
+define('MARKET_API_URL', 'https://www.cmspro.cn');
 
 if (!is_dir(LOG_PATH)) {
     mkdir(LOG_PATH, 0755, true);
-}
-
-// ==================== get_progress：安装进度轮询（必须在 lock 检查之前） ====================
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['get_progress'])) {
-    header('Content-Type: application/json; charset=utf-8');
-    header('Cache-Control: no-cache, no-store');
-    if (!file_exists(PROGRESS_FILE)) {
-        echo json_encode(null);
-        exit;
-    }
-    $content = file_get_contents(PROGRESS_FILE);
-    if ($content === false) { echo json_encode(null); exit; }
-    $data = json_decode($content, true);
-    if (!is_array($data)) { echo json_encode(null); exit; }
-    if (time() - ($data['timestamp'] ?? 0) > 600) { echo json_encode(null); exit; }
-    echo json_encode($data);
-    exit;
 }
 
 if (file_exists(LOCK_FILE)) {
@@ -55,7 +111,10 @@ function log_message(string $message, string $level = 'info')
 }
 
 /**
- * 写入安装进度到 JSON 文件，供前端轮询读取。
+ * 写入安装进度到 JSON 文件。
+ *
+ * 分片执行模式下前端进度直接取自每步响应，本文件仅用于运维诊断：
+ * 请求异常中断时可据此确认服务端实际执行到哪一步。
  *
  * @param array $steps     步骤列表 [[name, status, message?], ...]
  * @param int   $current   当前步骤索引（0-based）
@@ -76,31 +135,6 @@ function writeProgress(array $steps, int $current, bool $done = false, bool $suc
 }
 
 /**
- * 读取安装进度。
- *
- * @return array|null 进度数据，文件不存在或已过期返回 null
- */
-function readProgress(): ?array
-{
-    if (!file_exists(PROGRESS_FILE)) {
-        return null;
-    }
-    $content = file_get_contents(PROGRESS_FILE);
-    if ($content === false) {
-        return null;
-    }
-    $data = json_decode($content, true);
-    if (!is_array($data)) {
-        return null;
-    }
-    // 超过 600 秒视为过期（安装不会超过 10 分钟）
-    if (time() - ($data['timestamp'] ?? 0) > 600) {
-        return null;
-    }
-    return $data;
-}
-
-/**
  * 清理进度文件。
  */
 function clearProgress(): void
@@ -108,6 +142,490 @@ function clearProgress(): void
     if (file_exists(PROGRESS_FILE)) {
         unlink(PROGRESS_FILE);
     }
+}
+
+// ==================== Composer 依赖在线获取（与 setup.php 同源逻辑，保持本文件可独立部署） ====================
+
+/**
+ * 写入依赖部署进度（下载期间供前端轮询展示实时大小）。
+ *
+ * @param array  $steps 步骤列表 [[name, status, message?], ...]
+ * @param string $done  完成标记：'' 未完成 / 'success' / 'failed'
+ */
+function writeVendorProgress(array $steps, string $done = ''): void
+{
+    $dir = dirname(VENDOR_PROGRESS_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    $data = ['steps' => $steps, 'done' => $done, 'timestamp' => time()];
+    @file_put_contents(VENDOR_PROGRESS_FILE, json_encode($data, JSON_UNESCAPED_UNICODE), LOCK_EX);
+}
+
+/**
+ * 读取依赖部署进度，文件不存在或已过期（600 秒）返回 null。
+ */
+function readVendorProgress(): ?array
+{
+    if (!file_exists(VENDOR_PROGRESS_FILE)) {
+        return null;
+    }
+    $data = json_decode((string) file_get_contents(VENDOR_PROGRESS_FILE), true);
+    if (!is_array($data) || time() - ($data['timestamp'] ?? 0) > 600) {
+        return null;
+    }
+    return $data;
+}
+
+/**
+ * 标记依赖下载失败：进度列表首项置为 error 并写入完成标记，前端据此停止轮询。
+ *
+ * @return array{success: false, message: string}
+ */
+function vendorDownloadFailed(array $steps, string $message): array
+{
+    $steps[0]['status'] = 'error';
+    $steps[0]['message'] = $message;
+    writeVendorProgress($steps, 'failed');
+    log_message('Composer 依赖包下载失败：' . $message, 'error');
+    return ['success' => false, 'message' => '下载失败：' . $message];
+}
+
+/**
+ * 校验 ZIP 文件有效性（存在且可通过一致性检查）。
+ */
+function isZipFileValid(string $path): bool
+{
+    if (!file_exists($path) || filesize($path) < 100) {
+        return false;
+    }
+    $zip = new \ZipArchive();
+    if ($zip->open($path, \ZipArchive::CHECKCONS) !== true) {
+        return false;
+    }
+    $zip->close();
+    return true;
+}
+
+/**
+ * 递归删除目录（用于临时目录与旧 vendor 的清理）。
+ */
+function deleteDirectory(string $dir): void
+{
+    if (!is_dir($dir)) {
+        return;
+    }
+    $items = new \RecursiveIteratorIterator(
+        new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+        \RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($items as $item) {
+        $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+    }
+    @rmdir($dir);
+}
+
+/**
+ * 移动目录：优先 rename（同盘瞬间完成），跨盘时退化为递归复制。
+ */
+function moveDirectory(string $src, string $dest): bool
+{
+    if (@rename($src, $dest)) {
+        return true;
+    }
+    if (!is_dir($dest)) {
+        @mkdir($dest, 0755, true);
+    }
+    $items = new \RecursiveIteratorIterator(
+        new \RecursiveDirectoryIterator($src, \FilesystemIterator::SKIP_DOTS),
+        \RecursiveIteratorIterator::SELF_FIRST
+    );
+    foreach ($items as $item) {
+        $target = $dest . '/' . $items->getSubPathName();
+        if ($item->isDir()) {
+            if (!is_dir($target) && !@mkdir($target, 0755, true)) {
+                return false;
+            }
+        } elseif (!@copy($item->getPathname(), $target)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * 解压 ZIP 到目标目录，兼容 Windows 打包产生的反斜杠路径条目。
+ *
+ * 部分打包环境（Windows）会把 ZIP 条目名中的目录分隔符写为 "\"，违反 ZIP 规范。
+ * Linux 下 ZipArchive::extractTo 不做归一化，目录结构会被压平为文件名含反斜杠的
+ * 普通文件。检测到反斜杠条目时改为逐条目归一化解压。
+ *
+ * @param \ZipArchive $zip       已打开的 ZIP 句柄
+ * @param string      $targetDir 解压目标目录
+ * @return bool 是否解压成功
+ */
+function extractZipNormalized(\ZipArchive $zip, string $targetDir): bool
+{
+    $count = $zip->numFiles;
+    $needNormalize = false;
+    for ($i = 0; $i < $count; $i++) {
+        if (str_contains((string) $zip->getNameIndex($i), '\\')) {
+            $needNormalize = true;
+            break;
+        }
+    }
+    if (!$needNormalize) {
+        return $zip->extractTo($targetDir);
+    }
+
+    if (!is_dir($targetDir) && !@mkdir($targetDir, 0755, true)) {
+        return false;
+    }
+    $targetReal = rtrim(str_replace('\\', '/', (string) realpath($targetDir)), '/');
+
+    for ($i = 0; $i < $count; $i++) {
+        $name = ltrim(str_replace('\\', '/', (string) $zip->getNameIndex($i)), '/');
+        if ($name === '') {
+            continue;
+        }
+        $dest = $targetReal . '/' . $name;
+        // zip-slip 防护：归一化后的路径不得越出目标目录
+        if (!str_starts_with($dest, $targetReal . '/')) {
+            continue;
+        }
+        if (str_ends_with($name, '/')) {
+            if (!is_dir($dest) && !@mkdir($dest, 0755, true)) {
+                return false;
+            }
+            continue;
+        }
+        $parent = dirname($dest);
+        if (!is_dir($parent) && !@mkdir($parent, 0755, true)) {
+            return false;
+        }
+        $content = $zip->getFromIndex($i);
+        if ($content === false || @file_put_contents($dest, $content) === false) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * cURL 流式下载到文件，每 1MB 更新一次进度供前端轮询。
+ *
+ * @param array $steps 进度步骤数组（引用写入）
+ * @return array{success: bool, message?: string}
+ */
+function downloadFileWithCurl(string $url, string $tmpFile, array &$steps): array
+{
+    $fp = @fopen($tmpFile, 'wb');
+    if (!$fp) {
+        return ['success' => false, 'message' => '无法创建临时文件，请检查 storage/ 目录写入权限'];
+    }
+    $lastWriteBytes = 0;
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_FILE => $fp,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT => 0,
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => 0,
+        CURLOPT_NOPROGRESS => false, // 必须：PHP cURL 默认禁用进度回调，不关闭则 XFERINFOFUNCTION 永不触发
+        CURLOPT_XFERINFOFUNCTION => function ($ch, $dlTotal, $dlNow) use (&$steps, &$lastWriteBytes) {
+            if ($dlNow - $lastWriteBytes >= 1048576 || ($dlTotal > 0 && $dlNow >= $dlTotal)) {
+                $lastWriteBytes = $dlNow;
+                $steps[0]['message'] = sprintf('已下载 %.1f MB%s', $dlNow / 1048576, $dlTotal > 0 ? sprintf(' / %.1f MB', $dlTotal / 1048576) : '');
+                writeVendorProgress($steps);
+            }
+            return 0;
+        },
+    ]);
+    $execOk = curl_exec($ch);
+    $httpCode = intval(curl_getinfo($ch, CURLINFO_RESPONSE_CODE));
+    $error = '';
+    if (!$execOk) {
+        $error = 'cURL 错误：' . curl_error($ch) . '（#' . curl_errno($ch) . '）';
+    } elseif ($httpCode !== 200) {
+        $error = '服务器返回 HTTP ' . $httpCode;
+    }
+    curl_close($ch);
+    fclose($fp);
+
+    return $error === '' ? ['success' => true] : ['success' => false, 'message' => $error];
+}
+
+/**
+ * cURL 不可用时退化为 file_get_contents 下载（需 allow_url_fopen）。
+ *
+ * @return array{success: bool, message?: string}
+ */
+function downloadFileWithStream(string $url, string $tmpFile): array
+{
+    $context = stream_context_create([
+        'http' => ['method' => 'GET', 'timeout' => 1800, 'follow_location' => 1, 'ignore_errors' => true],
+        'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
+    ]);
+    $body = @file_get_contents($url, false, $context);
+    if ($body === false) {
+        return ['success' => false, 'message' => 'cURL 不可用且 file_get_contents 失败（请检查 allow_url_fopen 与 disable_functions 配置）'];
+    }
+    if (@file_put_contents($tmpFile, $body) === false) {
+        return ['success' => false, 'message' => '无法写入临时文件，请检查 storage/ 目录写入权限'];
+    }
+    return ['success' => true];
+}
+
+/**
+ * 校验下载产物：错误响应常为 JSON/HTML 文本，需识别并给出可定位的提示。
+ *
+ * @return string 校验通过返回空串，否则返回错误描述
+ */
+function verifyZipPayload(string $tmpFile): string
+{
+    $headTrim = ltrim((string) @file_get_contents($tmpFile, false, null, 0, 512));
+    if ($headTrim !== '' && ($headTrim[0] === '{' || $headTrim[0] === '<')) {
+        $json = json_decode($headTrim, true);
+        return isset($json['message']) || isset($json['msg'])
+            ? '服务器返回错误：' . ($json['message'] ?? $json['msg'])
+            : '下载地址返回的不是有效的 ZIP 文件（请检查地址是否正确）';
+    }
+    return isZipFileValid($tmpFile) ? '' : '下载的文件不是有效的 ZIP 包';
+}
+
+/**
+ * 在线下载 Composer 依赖包到 storage/installer/vendor.zip（已缓存有效包则直接复用）。
+ *
+ * @return array{success: bool, message: string, size?: int, reused?: bool}
+ */
+function downloadVendorZip(string $url): array
+{
+    $steps = [
+        ['name' => '下载依赖包', 'status' => 'running', 'message' => '正在连接服务器...'],
+        ['name' => '解压部署 vendor', 'status' => 'pending'],
+    ];
+
+    $dir = dirname(VENDOR_ZIP_FILE);
+    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+        return ['success' => false, 'message' => '无法创建 storage/installer/ 目录，请检查写入权限'];
+    }
+
+    // 已有有效包则复用（含 setup.php 下载过的包）
+    if (isZipFileValid(VENDOR_ZIP_FILE)) {
+        $steps[0]['status'] = 'success';
+        $steps[0]['message'] = sprintf('已缓存（%.1f MB），直接复用', filesize(VENDOR_ZIP_FILE) / 1048576);
+        writeVendorProgress($steps);
+        return ['success' => true, 'message' => '依赖包已缓存，无需重复下载', 'reused' => true];
+    }
+    if (file_exists(VENDOR_ZIP_FILE)) {
+        @unlink(VENDOR_ZIP_FILE);
+    }
+
+    writeVendorProgress($steps);
+    $tmpFile = VENDOR_ZIP_FILE . '.tmp';
+    $result = (function_exists('curl_init') && function_exists('curl_exec'))
+        ? downloadFileWithCurl($url, $tmpFile, $steps)
+        : downloadFileWithStream($url, $tmpFile);
+    if (!$result['success']) {
+        @unlink($tmpFile);
+        return vendorDownloadFailed($steps, $result['message'] ?? '未知错误');
+    }
+
+    $verifyError = verifyZipPayload($tmpFile);
+    if ($verifyError !== '') {
+        @unlink($tmpFile);
+        return vendorDownloadFailed($steps, $verifyError);
+    }
+
+    if (!@rename($tmpFile, VENDOR_ZIP_FILE)) {
+        @unlink($tmpFile);
+        return vendorDownloadFailed($steps, '无法保存依赖包，请检查 storage/ 目录写入权限');
+    }
+    $size = filesize(VENDOR_ZIP_FILE);
+    $steps[0]['status'] = 'success';
+    $steps[0]['message'] = sprintf('下载完成（%.1f MB）', $size / 1048576);
+    writeVendorProgress($steps);
+    log_message('Composer 依赖包下载完成：' . VENDOR_ZIP_FILE . '（' . $size . ' 字节，来源 ' . $url . '）');
+
+    return ['success' => true, 'message' => '依赖包下载完成', 'size' => $size];
+}
+
+/**
+ * 探测依赖包结构：是否以 vendor/ 为顶层目录。
+ *
+ * @return bool|null true=含 vendor/ 顶层目录；false=顶层即 vendor 内容；null=结构异常（无 autoload.php）
+ */
+function detectVendorZipTopDir(string $zipFile): ?bool
+{
+    $zip = new \ZipArchive();
+    if ($zip->open($zipFile) !== true) {
+        return null;
+    }
+    $hasVendorTop = false;
+    $hasRootAutoload = false;
+    for ($i = 0; $i < $zip->numFiles; $i++) {
+        $entryName = strtolower(str_replace('\\', '/', (string) $zip->getNameIndex($i)));
+        if ($entryName === 'vendor/autoload.php') {
+            $hasVendorTop = true;
+        } elseif ($entryName === 'autoload.php') {
+            $hasRootAutoload = true;
+        }
+    }
+    $zip->close();
+
+    if ($hasVendorTop) {
+        return true;
+    }
+    return $hasRootAutoload ? false : null;
+}
+
+/**
+ * 解压依赖包并部署到站点根目录 vendor/（覆盖已有目录）。
+ *
+ * @param bool $hasVendorTop 包内是否含 vendor/ 顶层目录
+ * @return bool 是否部署成功
+ */
+function deployVendorZip(bool $hasVendorTop, string $targetDir, string $tmpDir): bool
+{
+    $zip = new \ZipArchive();
+    if ($zip->open(VENDOR_ZIP_FILE) !== true) {
+        return false;
+    }
+
+    if (!$hasVendorTop) {
+        // 包顶层即 vendor 内容：直接解压到目标目录
+        if (!is_dir($targetDir) && !@mkdir($targetDir, 0755, true)) {
+            $zip->close();
+            return false;
+        }
+        $ok = extractZipNormalized($zip, $targetDir);
+        $zip->close();
+        return $ok;
+    }
+
+    // 包内含 vendor/ 顶层目录：先解压到临时目录，再整体移动覆盖
+    if (is_dir($tmpDir)) {
+        deleteDirectory($tmpDir);
+    }
+    $ok = extractZipNormalized($zip, $tmpDir);
+    $zip->close();
+    if (!$ok) {
+        return false;
+    }
+    if (is_dir($targetDir)) {
+        deleteDirectory($targetDir);
+    }
+    if (!moveDirectory($tmpDir . '/vendor', $targetDir)) {
+        return false;
+    }
+    deleteDirectory($tmpDir);
+    return true;
+}
+
+/**
+ * 解压部署依赖包到站点根目录 vendor/，自适应两种包结构。
+ *
+ * @return array{success: bool, message: string}
+ */
+function extractVendorZip(): array
+{
+    if (!file_exists(VENDOR_ZIP_FILE)) {
+        return ['success' => false, 'message' => '依赖包不存在，请先下载'];
+    }
+    if (!isZipFileValid(VENDOR_ZIP_FILE)) {
+        return ['success' => false, 'message' => '依赖包已损坏，请删除 storage/installer/vendor.zip 后重新下载'];
+    }
+
+    $hasVendorTop = detectVendorZipTopDir(VENDOR_ZIP_FILE);
+    if ($hasVendorTop === null) {
+        return ['success' => false, 'message' => '依赖包结构异常：未找到 autoload.php，请确认打包方式'];
+    }
+
+    $targetDir = ROOT_PATH . '/vendor';
+    $tmpDir = STORAGE_PATH . '/installer/vendor_extract';
+    if (!deployVendorZip($hasVendorTop, $targetDir, $tmpDir)) {
+        return ['success' => false, 'message' => '解压部署失败：请检查 storage/ 与站点根目录写入权限'];
+    }
+    if (!file_exists($targetDir . '/autoload.php')) {
+        return ['success' => false, 'message' => 'vendor 部署不完整：缺少 autoload.php'];
+    }
+
+    $steps = [
+        ['name' => '下载依赖包', 'status' => 'success', 'message' => sprintf('%.1f MB', filesize(VENDOR_ZIP_FILE) / 1048576)],
+        ['name' => '解压部署 vendor', 'status' => 'success', 'message' => '已部署到站点根目录'],
+    ];
+    writeVendorProgress($steps, 'success');
+    log_message('Composer 依赖部署完成：' . $targetDir);
+
+    return ['success' => true, 'message' => 'Composer 依赖部署完成'];
+}
+
+/**
+ * 判断路径是否在 open_basedir 允许范围内
+ *
+ * open_basedir 限制下访问受限路径会触发 PHP 告警并污染 JSON 响应，
+ * 读写 php.ini 等站点外文件前需先预检。
+ */
+function pathWithinOpenBasedir(string $path): bool
+{
+    $openBasedir = ini_get('open_basedir');
+    if ($openBasedir === '' || $openBasedir === false) {
+        return true;
+    }
+
+    foreach (array_filter(explode(PATH_SEPARATOR, $openBasedir)) as $dir) {
+        if (str_starts_with($path, rtrim($dir, '/\\') . DIRECTORY_SEPARATOR)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * 通过实际发起 HTTPS 请求验证当前环境 CA 证书可用性
+ *
+ * 直接验证「证书验证能力」本身，无需枚举各平台 CA 文件路径：
+ * - 请求成功：当前环境具备可用 CA
+ * - SSL/TLS 类错误：证书验证失败，缺少可用 CA（如 ini 未配置且系统无默认证书）
+ * - 网络/DNS/超时类错误：无法判定 CA 状态，不应误报缺 CA
+ *
+ * @return array{state:string, detail:string}  state: ok | no_ca | network | no_curl
+ */
+function verifyHttpsCa(): array
+{
+    if (! function_exists('curl_init') || ! function_exists('curl_exec')) {
+        return ['state' => 'no_curl', 'detail' => 'cURL 扩展不可用，无法发起 HTTPS 请求'];
+    }
+
+    $ch = curl_init(MARKET_API_URL);
+    curl_setopt_array($ch, [
+        CURLOPT_NOBODY         => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS      => 2,
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_TIMEOUT        => 5,
+        CURLOPT_USERAGENT      => 'CmsPro-Installer CA Check',
+    ]);
+    curl_exec($ch);
+    $errno = curl_errno($ch);
+    $error = (string) curl_error($ch);
+    curl_close($ch);
+
+    if ($errno === 0) {
+        return ['state' => 'ok', 'detail' => 'HTTPS 请求验证通过'];
+    }
+
+    // SSL/TLS 类错误码（cURL 标准值，用字面量规避不同 PHP 构建常量注册差异）：
+    // 35 TLS 握手失败 / 51 远端证书校验失败 / 60 缺少本地 CA / 77 CA 文件读取失败 / 90 pinned key 不匹配
+    // 以上错误 TCP 均已连通，仅证书验证失败 → 缺少可用 CA
+    if (in_array($errno, [35, 51, 60, 77, 90], true)) {
+        return ['state' => 'no_ca', 'detail' => $error];
+    }
+
+    return ['state' => 'network', 'detail' => $error];
 }
 
 function checkEnvironment()
@@ -169,7 +687,6 @@ function checkEnvironment()
 
     // 核心必用函数（缺失则 Composer/Laravel 无法运行）
     $criticalFunctions = [
-        'putenv' => '环境变量设置（Composer/Laravel 必需）',
         'getenv' => '环境变量读取（Composer/Laravel 必需）',
         'file_get_contents' => '文件读取（Composer 读写依赖文件）',
         'file_put_contents' => '文件写入（Composer 生成缓存/锁文件）',
@@ -198,6 +715,7 @@ function checkEnvironment()
 
     // 强烈建议可用的函数（缺失会警告/部分功能失效）
     $recommendedFunctions = [
+        'putenv' => '环境变量写入（phpdotenv 适配器，禁用时自动跳过，不影响安装与运行）',
         'proc_open' => '进程调用（Composer 执行 git/hg/svn 拉取源码）',
         'popen' => '进程调用（Composer 备用进程通道）',
         'shell_exec' => 'Shell 执行（Composer 调用系统命令）',
@@ -237,6 +755,21 @@ function checkEnvironment()
 
     // 检测 Composer 运行必需的 PHP 函数 --END
 
+    // 检测 CA 证书：实际发起 HTTPS 请求验证（安装流程自身外呼已关闭验证，结果不阻断安装）
+    $ca = verifyHttpsCa();
+    if ($ca['state'] === 'ok') {
+        $items[] = ['name' => 'CA 证书', 'require' => '建议配置', 'current' => '验证通过（HTTPS 请求正常）', 'status' => 'success'];
+    } elseif ($ca['state'] === 'network') {
+        $warnings[] = '无法连接 ' . MARKET_API_URL . '，CA 证书状态无法验证（网络不可达，不代表本机缺少 CA）';
+        $items[] = ['name' => 'CA 证书', 'require' => '建议配置', 'current' => '无法验证（网络不可达）', 'status' => 'warning'];
+    } elseif ($ca['state'] === 'no_curl') {
+        $warnings[] = 'cURL 扩展不可用，无法验证 CA 证书状态';
+        $items[] = ['name' => 'CA 证书', 'require' => '建议配置', 'current' => '无法验证（cURL 不可用）', 'status' => 'warning'];
+    } else {
+        $warnings[] = 'HTTPS 证书验证失败（' . $ca['detail'] . '），缺少可用 CA 证书，安装后系统外呼 HTTPS 请求将失败';
+        $items[] = ['name' => 'CA 证书', 'require' => '建议配置', 'current' => 'HTTPS 证书验证失败', 'status' => 'warning'];
+    }
+
     $writableDirs = [
         '项目根目录（.env 写入）' => ROOT_PATH,
         'storage/' => STORAGE_PATH,
@@ -262,7 +795,7 @@ function checkEnvironment()
 
     $vendorAutoload = ROOT_PATH . '/vendor/autoload.php';
     if (!file_exists($vendorAutoload)) {
-        $errors[] = 'Composer 依赖未安装，请在服务器上执行 composer install 后重新检测';
+        $errors[] = 'Composer 依赖未安装，请在服务器上执行 composer install 后重新检测或点击右侧在线安装';
         $items[] = ['name' => 'Composer 依赖', 'require' => '已安装', 'current' => '未安装（请在服务器执行 composer install）', 'status' => 'error'];
     } else {
         $pailProvider = ROOT_PATH . '/vendor/laravel/pail/src/PailServiceProvider.php';
@@ -283,7 +816,7 @@ function checkEnvironment()
             $items[] = ['name' => '包自动发现缓存', 'require' => '存在', 'current' => '存在', 'status' => 'success'];
         }
 
-    return ['errors' => $errors, 'warnings' => $warnings, 'items' => $items];
+    return ['errors' => $errors, 'warnings' => $warnings, 'items' => $items, 'ca_state' => $ca['state']];
 }
 
 function testDatabaseConnection(string $host, string $port, string $database, string $username, string $password)
@@ -517,6 +1050,7 @@ function generateEnvFile(array $config)
         'QUEUE_CONNECTION' => $queueConnection,
         'MAIL_MAILER' => 'log',
         'LOG_CHANNEL' => 'stack',
+        'LOG_STACK' => 'daily',
         'LOG_LEVEL' => 'error',
     ];
 
@@ -665,330 +1199,746 @@ function executeArtisanCommand(string $command, array $parameters = [])
 }
 
 /**
- * 更新步骤状态并写入进度文件。
+ * 安装成功后静默上报站点到应用市场。
  *
- * @param array  $steps    步骤引用
- * @param int    $index    当前步骤索引
- * @param string $status   状态：running/success/error/warning
- * @param string $message  可选消息
+ * 上报的站点会写入市场服务端的 app_appstore_sites 表，
+ * 从而自动出现在后台「应用市场 → 站点管理」列表中，无需管理员手动添加。
+ * 本步骤为尽力而为：任何失败只写入安装日志，不影响安装结果。
+ *
+ * @param string $domain  站点域名（不含协议、端口与路径）
+ * @param string $siteKey 安装过程中生成并写入 .env 的 CMSPRO_SITE_KEY
  */
-function updateStep(array &$steps, int $index, string $status, string $message = ''): void
+function reportSiteToMarket(string $domain, string $siteKey): void
 {
-    $steps[$index]['status'] = $status;
-    if ($message !== '') {
-        $steps[$index]['message'] = $message;
+    if ($domain === '' || $siteKey === '') {
+        log_message('跳过站点上报：域名或站点识别码为空', 'warning');
+        return;
     }
-    $done = ($status === 'error');
-    $success = false;
-    writeProgress($steps, $index, $done, $success);
+    if (!function_exists('curl_init')) {
+        log_message('跳过站点上报：当前环境未启用 cURL 扩展', 'warning');
+        return;
+    }
+
+    // 系统版本号取自安装时写入的 .env（安装器独立运行，无法使用 Laravel 的 env() 辅助函数）
+    $cmsproVersion = '';
+    $envContent = @file_get_contents(ROOT_PATH . '/.env');
+    if ($envContent !== false && preg_match('/^APP_VERSION=(.*)$/m', $envContent, $matches)) {
+        $cmsproVersion = trim($matches[1], " \t\n\r\0\x0B\"'");
+    }
+
+    $payload = json_encode([
+        'domain' => $domain,
+        'site_key' => $siteKey,
+        'cmspro_version' => $cmsproVersion,
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+    $ch = curl_init(MARKET_API_URL . '/api/market/site/register');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => $payload,
+        CURLOPT_RETURNTRANSFER => true,
+        // 跟随重定向（308 会保留 POST 方法与请求体），避免服务端域名迁移后上报直接失败
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS => 3,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 20,
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => 0,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Accept: application/json'],
+    ]);
+    $body = curl_exec($ch);
+    $httpCode = intval(curl_getinfo($ch, CURLINFO_RESPONSE_CODE));
+    $curlError = curl_error($ch);
+    curl_close($ch);
+
+    if ($body === false) {
+        log_message('站点上报失败：cURL 错误 ' . $curlError, 'warning');
+        return;
+    }
+
+    $result = json_decode($body, true);
+    if ($httpCode === 200 && is_array($result) && ($result['code'] ?? -1) === 0) {
+        // 服务端已存在该域名但 site_key 不同，且 HTTP 反向验证未通过（内网站点重装常见）
+        // 此时服务端只刷新最后活跃时间，不会改动归属，本次生成的 site_key 未被采纳
+        if (!empty($result['data']['verify_failed'])) {
+            log_message(sprintf(
+                '站点上报未完成：域名 %s 在市场站点管理中已存在且识别码不同，反向验证未通过（内网或公网不可达）。'
+                . '如需让市场采纳本次生成的识别码，请在本站后台「应用管理 → 应用市场」点击「立即注册」，'
+                . '在弹窗中选择「跳过验证，直接注册」（人工确认模式）',
+                $domain
+            ), 'warning');
+            return;
+        }
+
+        log_message(sprintf(
+            '站点上报成功：domain=%s site_key=%s%s',
+            $result['data']['domain'] ?? $domain,
+            $result['data']['site_key'] ?? $siteKey,
+            !empty($result['data']['is_new']) ? '（新站点）' : ''
+        ));
+        return;
+    }
+
+    $message = is_array($result) ? (string) ($result['message'] ?? '') : '';
+    log_message('站点上报失败：HTTP ' . $httpCode . ' ' . ($message !== '' ? $message : substr((string) $body, 0, 200)), 'warning');
 }
 
-function runInstallation(array $config): array
+/**
+ * 写入或更新 .env 中的指定配置项，键不存在时追加到文件末尾。
+ *
+ * @param string $key   配置键名
+ * @param string $value 配置值
+ * @throws \RuntimeException .env 缺失、不可读或不可写
+ */
+function updateEnvValue(string $key, string $value): void
 {
-    $steps = [];
-    // 系统预装应用：随系统安装后自动安装并启用，同时标记为系统应用（不可卸载）
-    $systemApps = ['versionmgr', 'cmspro.aidev'];
-    $cleanReinstall = !empty($config['clean_reinstall']);
-
-    // 清理旧的进度文件
-    clearProgress();
-
-    log_message('========== 开始安装 CmsPro 系统 ==========');
-    log_message('安装配置：DB=' . $config['db_host'] . ':' . $config['db_port'] . '/' . $config['db_database'] . ' User=' . $config['db_username'] . ' Admin=' . $config['admin_username']);
-
-    $steps[] = ['name' => '生成 .env 配置文件', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
-    try {
-        generateEnvFile($config);
-        updateStep($steps, 0, 'success');
-        log_message('生成 .env 配置文件成功');
-    } catch (\Throwable $e) {
-        updateStep($steps, 0, 'error', $e->getMessage());
-        log_message('生成 .env 配置文件失败：' . $e->getMessage(), 'error');
-        writeProgress($steps, 0, true, false);
-        return ['success' => false, 'steps' => $steps];
+    $envPath = ROOT_PATH . '/.env';
+    if (!file_exists($envPath)) {
+        throw new \RuntimeException('.env 文件不存在，无法写入 ' . $key);
     }
-
-    $steps[] = ['name' => '生成 APP_KEY', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
-    try {
-        $appKey = 'base64:' . base64_encode(random_bytes(32));
-        $envPath = ROOT_PATH . '/.env';
-        if (file_exists($envPath)) {
-            $envContent = file_get_contents($envPath);
-            $envContent = preg_replace('/^APP_KEY=.*$/m', 'APP_KEY=' . $appKey, $envContent);
-            $writeResult = file_put_contents($envPath, $envContent);
-            if ($writeResult === false) {
-                throw new \RuntimeException('无法写入 APP_KEY 到 .env 文件，请检查文件权限');
-            }
-        }
-        updateStep($steps, 1, 'success');
-        log_message('生成 APP_KEY 成功');
-    } catch (\Throwable $e) {
-        updateStep($steps, 1, 'error', $e->getMessage());
-        log_message('生成 APP_KEY 失败：' . $e->getMessage(), 'error');
-        writeProgress($steps, 1, true, false);
-        return ['success' => false, 'steps' => $steps];
+    $content = file_get_contents($envPath);
+    if ($content === false) {
+        throw new \RuntimeException('无法读取 .env 文件，请检查文件权限');
     }
-
-    // 生成 CMSPRO_SITE_KEY（站点唯一识别码，用于应用市场通讯验证）
-    $steps[] = ['name' => '生成站点识别码', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
-    try {
-        $siteKey = bin2hex(random_bytes(16));
-        $envPath = ROOT_PATH . '/.env';
-        if (file_exists($envPath)) {
-            $envContent = file_get_contents($envPath);
-            if (preg_match('/^CMSPRO_SITE_KEY=/m', $envContent)) {
-                $envContent = preg_replace('/^CMSPRO_SITE_KEY=.*$/m', 'CMSPRO_SITE_KEY=' . $siteKey, $envContent);
-            } else {
-                $envContent = rtrim($envContent) . "\nCMSPRO_SITE_KEY=" . $siteKey . "\n";
-            }
-            $writeResult = file_put_contents($envPath, $envContent);
-            if ($writeResult === false) {
-                throw new \RuntimeException('无法写入 CMSPRO_SITE_KEY 到 .env 文件');
-            }
-        }
-        updateStep($steps, 2, 'success');
-        log_message('生成 CMSPRO_SITE_KEY 成功');
-    } catch (\Throwable $e) {
-        updateStep($steps, 2, 'error', $e->getMessage());
-        log_message('生成 CMSPRO_SITE_KEY 失败：' . $e->getMessage(), 'error');
-        writeProgress($steps, 2, true, false);
-        return ['success' => false, 'steps' => $steps];
+    $pattern = '/^' . preg_quote($key, '/') . '=.*$/m';
+    if (preg_match('/^' . preg_quote($key, '/') . '=/m', $content)) {
+        $content = preg_replace($pattern, $key . '=' . $value, $content);
+    } else {
+        $content = rtrim($content) . "\n" . $key . '=' . $value . "\n";
     }
+    if (file_put_contents($envPath, $content) === false) {
+        throw new \RuntimeException('无法写入 ' . $key . ' 到 .env 文件，请检查文件权限');
+    }
+}
 
-    $steps[] = ['name' => '测试数据库连接', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
-    $dbTest = testDatabaseConnection(
+/**
+ * 步骤 0：根据安装表单生成 .env 配置文件。
+ */
+function stepGenerateEnv(array $config): void
+{
+    generateEnvFile($config);
+    log_message('生成 .env 配置文件成功');
+}
+
+/**
+ * 步骤 1：生成并写入 APP_KEY（Laravel 应用加密密钥）。
+ */
+function stepGenerateAppKey(): void
+{
+    updateEnvValue('APP_KEY', 'base64:' . base64_encode(random_bytes(32)));
+    log_message('生成 APP_KEY 成功');
+}
+
+/**
+ * 步骤 2：生成并写入 CMSPRO_SITE_KEY（站点唯一识别码，用于应用市场通讯验证）。
+ *
+ * 该值在最后一步由 readSiteKeyFromEnv() 从 .env 读回用于站点上报，
+ * 因此分片执行时无需在多个请求之间传递。
+ */
+function stepGenerateSiteKey(): void
+{
+    updateEnvValue('CMSPRO_SITE_KEY', bin2hex(random_bytes(16)));
+    log_message('生成 CMSPRO_SITE_KEY 成功');
+}
+
+/**
+ * 从 .env 读回 CMSPRO_SITE_KEY。
+ *
+ * @return string 站点识别码，缺失或不可读时返回空字符串
+ */
+function readSiteKeyFromEnv(): string
+{
+    $envPath = ROOT_PATH . '/.env';
+    if (!file_exists($envPath)) {
+        return '';
+    }
+    $content = file_get_contents($envPath);
+    if ($content === false || !preg_match('/^CMSPRO_SITE_KEY=(.*)$/m', $content, $matches)) {
+        return '';
+    }
+    return trim($matches[1]);
+}
+
+/**
+ * 创建指向安装目标库的 PDO 连接。
+ *
+ * 安装器在 Laravel 引导前后都需要直接读写数据库（启用应用、标记系统应用、初始化菜单），
+ * 统一由此函数建连，避免 DSN 拼接在多处重复。
+ *
+ * @param array $config 安装配置，需含 db_host/db_port/db_database/db_username/db_password
+ * @throws \PDOException 连接失败
+ */
+function installPdo(array $config): PDO
+{
+    $dsn = sprintf(
+        'mysql:host=%s;port=%s;dbname=%s',
+        $config['db_host'],
+        $config['db_port'],
+        $config['db_database']
+    );
+
+    return new PDO($dsn, $config['db_username'], $config['db_password'], [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    ]);
+}
+
+/**
+ * 步骤 3：测试数据库连接是否可用。
+ *
+ * @param array $config 安装配置
+ * @return array 步骤结果，status 为 error 表示需中断安装
+ */
+function stepTestDatabase(array $config): array
+{
+    $result = testDatabaseConnection(
         $config['db_host'],
         $config['db_port'],
         $config['db_database'],
         $config['db_username'],
         $config['db_password']
     );
-    if ($dbTest === true) {
-        updateStep($steps, 3, 'success');
+
+    if ($result === true) {
         log_message('数据库连接测试成功');
-    } else {
-        updateStep($steps, 3, 'error', $dbTest);
-        log_message('数据库连接测试失败：' . $dbTest, 'error');
-        writeProgress($steps, 3, true, false);
-        return ['success' => false, 'steps' => $steps];
+        return ['status' => 'success', 'message' => ''];
     }
 
-    $steps[] = ['name' => '初始化数据库表结构', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
-    $schemaResult = importSchemaSql(
+    log_message('数据库连接测试失败：' . $result, 'error');
+    return ['status' => 'error', 'message' => $result];
+}
+
+/**
+ * 步骤 4：初始化数据库表结构。
+ *
+ * clean_reinstall 为真时会先 DROP 全部已有数据表（当前约 232 张），
+ * 该操作是本安装流程中耗时第二长的环节。
+ *
+ * @param array $config 安装配置
+ * @return array 步骤结果，status 为 error 表示需中断安装
+ */
+function stepImportSchema(array $config): array
+{
+    $result = importSchemaSql(
         $config['db_host'],
         $config['db_port'],
         $config['db_database'],
         $config['db_username'],
         $config['db_password'],
-        $cleanReinstall
+        $config['clean_reinstall']
     );
-    if ($schemaResult['success']) {
-        updateStep($steps, 4, 'success');
+
+    if ($result['success']) {
         log_message('初始化数据库表结构成功');
-    } else {
-        updateStep($steps, 4, 'error', $schemaResult['message']);
-        log_message('初始化数据库表结构失败：' . $schemaResult['message'], 'error');
-        writeProgress($steps, 4, true, false);
-        return ['success' => false, 'steps' => $steps];
+        return ['status' => 'success', 'message' => ''];
     }
 
-    $steps[] = ['name' => '执行数据填充', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
+    log_message('初始化数据库表结构失败：' . $result['message'], 'error');
+    return ['status' => 'error', 'message' => $result['message']];
+}
+
+/**
+ * 步骤 5：执行数据填充（artisan db:seed --force）。
+ *
+ * @return array 步骤结果，status 为 error 表示需中断安装
+ */
+function stepSeedDatabase(): array
+{
     $result = executeArtisanCommand('db:seed', ['--force' => true]);
     log_message('db:seed --force 返回码：' . $result['return_code'] . ' 输出：' . substr($result['output'], 0, 500));
+
     if ($result['return_code'] === 0) {
-        updateStep($steps, 5, 'success');
         log_message('数据填充执行成功');
-    } else {
-        updateStep($steps, 5, 'error', $result['output']);
-        log_message('数据填充执行失败：' . $result['output'], 'error');
-        writeProgress($steps, 5, true, false);
-        return ['success' => false, 'steps' => $steps];
+        return ['status' => 'success', 'message' => ''];
     }
 
-    $steps[] = ['name' => '同步数据库结构', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
-    $migrateResult = executeArtisanCommand('migrate', ['--force' => true]);
-    log_message('migrate --force 返回码：' . $migrateResult['return_code'] . ' 输出：' . substr($migrateResult['output'], 0, 500));
-    if ($migrateResult['return_code'] === 0) {
-        updateStep($steps, 6, 'success');
+    log_message('数据填充执行失败：' . $result['output'], 'error');
+    return ['status' => 'error', 'message' => $result['output']];
+}
+
+/**
+ * 步骤 6：同步数据库结构（artisan migrate --force）。
+ *
+ * 应用安装依赖此步产出的表结构，故必须在所有 app:install 之前完成。
+ *
+ * @return array 步骤结果，status 为 error 表示需中断安装
+ */
+function stepRunMigrations(): array
+{
+    $result = executeArtisanCommand('migrate', ['--force' => true]);
+    log_message('migrate --force 返回码：' . $result['return_code'] . ' 输出：' . substr($result['output'], 0, 500));
+
+    if ($result['return_code'] === 0) {
         log_message('同步数据库结构成功');
-    } else {
-        updateStep($steps, 6, 'error', '数据库迁移失败：' . mb_substr($migrateResult['output'], 0, 200));
-        log_message('同步数据库结构失败：' . $migrateResult['output'], 'error');
-        writeProgress($steps, 6, true, false);
-        return ['success' => false, 'steps' => $steps];
+        return ['status' => 'success', 'message' => ''];
     }
 
-    $steps[] = ['name' => '安装系统应用', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
-    $appResults = [];
-    $allAppSuccess = true;
-    $installPdo = null;
-    $doneApps = []; // 已处理完的应用：appId => 是否安装成功（含「应用已安装」视为成功）
-    $appTotal = count($systemApps);
-    foreach ($systemApps as $appIndex => $appId) {
-        // 实时透出应用安装进度：如「已安装 versionmgr，正在安装 cmspro.aidev（2/2）」
-        $doneParts = [];
-        foreach ($doneApps as $doneId => $ok) {
-            $doneParts[] = $ok ? $doneId : $doneId . '（失败）';
-        }
-        $steps[7]['message'] = (count($doneParts) > 0 ? '已安装 ' . implode('、', $doneParts) . '，' : '')
-            . '正在安装 ' . $appId . '（' . ($appIndex + 1) . '/' . $appTotal . '）';
-        writeProgress($steps, 7);
+    log_message('同步数据库结构失败：' . $result['output'], 'error');
+    return ['status' => 'error', 'message' => '数据库迁移失败：' . mb_substr($result['output'], 0, 200)];
+}
 
-        $appResult = executeArtisanCommand('app:install', ['app_id' => $appId]);
-        $appResults[$appId] = $appResult;
-        log_message("app:install {$appId} 返回码：{$appResult['return_code']} 输出：" . substr($appResult['output'], 0, 200));
-
-        // 已安装（50005）视为成功，避免 db:seed 预写入导致重复安装误判
-        $isAlreadyInstalled = ($appResult['return_code'] !== 0)
-            && strpos($appResult['output'], '应用已安装') !== false;
-        $doneApps[$appId] = ($appResult['return_code'] === 0) || $isAlreadyInstalled;
-
-        if ($appResult['return_code'] !== 0 && !$isAlreadyInstalled) {
-            $allAppSuccess = false;
-            log_message("系统应用 {$appId} 安装失败：" . $appResult['output'], 'warning');
-        } else {
-            log_message("系统应用 {$appId} 安装成功");
-            try {
-                if (!$installPdo) {
-                    $dsn = "mysql:host={$config['db_host']};port={$config['db_port']};dbname={$config['db_database']}";
-                    $installPdo = new PDO($dsn, $config['db_username'], $config['db_password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-                }
-                $installPdo->prepare("UPDATE apps SET status = 1 WHERE app_id = ?")->execute([$appId]);
-                log_message("已启用应用：{$appId}");
-            } catch (\Throwable $e) {
-                log_message("启用应用 {$appId} 失败（可忽略）：" . $e->getMessage(), 'warning');
-            }
-        }
-    }
-    if ($allAppSuccess) {
-        // 显式写入完成摘要，覆盖循环中残留的「正在安装 X」进度消息
-        updateStep($steps, 7, 'success', '已安装 ' . implode('、', $systemApps));
-    } else {
-        $failedApps = implode(', ', array_keys(array_filter($appResults, fn($r) => $r['return_code'] !== 0)));
-        updateStep($steps, 7, 'warning', "部分应用安装失败：{$failedApps}");
-    }
-
-    $steps[] = ['name' => '标记系统应用', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
+/**
+ * 启用已安装的应用（apps.status = 1）。
+ *
+ * 失败不影响安装结果：应用记录此时已写入，可在后台手动启用。
+ *
+ * @param array  $config 安装配置
+ * @param string $appId  应用 ID
+ */
+function enableInstalledApp(array $config, string $appId): void
+{
     try {
-        $dsn = "mysql:host={$config['db_host']};port={$config['db_port']};dbname={$config['db_database']}";
-        $pdo = new PDO($dsn, $config['db_username'], $config['db_password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        installPdo($config)->prepare('UPDATE apps SET status = 1 WHERE app_id = ?')->execute([$appId]);
+        log_message("已启用应用：{$appId}");
+    } catch (\Throwable $e) {
+        log_message("启用应用 {$appId} 失败（可忽略）：" . $e->getMessage(), 'warning');
+    }
+}
+
+/**
+ * 步骤 7-9：安装单个系统应用并启用（systemApps() 中每个应用独占一步）。
+ *
+ * 拆分理由：cmspro.aidev 单应用安装约需 50 秒，若三个应用挤在同一步骤内，
+ * 单个 HTTP 请求耗时会过长，与分片执行「每请求只做一件事」的目标相悖。
+ *
+ * 「应用已安装」（返回码非 0 且输出含该字样，对应错误码 50005）视为成功，
+ * 避免 db:seed 预写入应用记录导致重复安装被误判为失败。
+ *
+ * @param array  $config 安装配置
+ * @param string $appId  应用 ID
+ * @return array 步骤结果，安装失败为 warning（不中断后续步骤）
+ */
+function stepInstallSystemApp(array $config, string $appId): array
+{
+    $result = executeArtisanCommand('app:install', ['app_id' => $appId]);
+    log_message("app:install {$appId} 返回码：{$result['return_code']} 输出：" . substr($result['output'], 0, 200));
+
+    $isAlreadyInstalled = ($result['return_code'] !== 0)
+        && strpos($result['output'], '应用已安装') !== false;
+
+    if ($result['return_code'] !== 0 && !$isAlreadyInstalled) {
+        log_message("系统应用 {$appId} 安装失败：" . $result['output'], 'warning');
+        return [
+            'status' => 'warning',
+            'message' => $appId . ' 安装失败：' . mb_substr($result['output'], 0, 200),
+        ];
+    }
+
+    log_message("系统应用 {$appId} 安装成功");
+    enableInstalledApp($config, $appId);
+
+    return ['status' => 'success', 'message' => $appId . ' 已安装并启用'];
+}
+
+/**
+ * 步骤 10：将系统预装应用标记为系统应用（apps.is_system = 1，后台不可卸载）。
+ *
+ * @param array $config 安装配置
+ * @return array 步骤结果，失败为 warning（不中断安装，可后台手动设置）
+ */
+function stepMarkSystemApps(array $config): array
+{
+    try {
+        $systemApps = array_values(systemApps());
         $placeholders = implode(',', array_fill(0, count($systemApps), '?'));
-        $sql = "UPDATE apps SET is_system = 1 WHERE app_id IN ({$placeholders})";
-        log_message('标记系统应用 SQL：' . $sql);
-        log_message('标记系统应用参数：' . json_encode($systemApps));
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute(array_values($systemApps));
+        $stmt = installPdo($config)->prepare("UPDATE apps SET is_system = 1 WHERE app_id IN ({$placeholders})");
+        $stmt->execute($systemApps);
         $affectedRows = $stmt->rowCount();
-        updateStep($steps, 8, 'success');
         log_message('标记系统应用成功，影响行数：' . $affectedRows);
+
+        return ['status' => 'success', 'message' => '已标记 ' . $affectedRows . ' 个系统应用'];
     } catch (\Throwable $e) {
-        updateStep($steps, 8, 'warning', '标记系统应用失败，请手动设置');
         log_message('标记系统应用失败：' . $e->getMessage(), 'warning');
+
+        return ['status' => 'warning', 'message' => '标记系统应用失败，请手动设置'];
+    }
+}
+
+/**
+ * 初始化终端类型记录，确保 admin_menu_terminals 表包含后台、用户、前端三类终端。
+ *
+ * @param PDO $pdo 安装目标库连接
+ * @throws \PDOException 查询或写入失败
+ */
+function initTerminalTypes(PDO $pdo): void
+{
+    $terminalTypes = [
+        ['type' => 'admin', 'name' => '后台', 'description' => '后台管理终端', 'sort' => 1],
+        ['type' => 'user', 'name' => '用户', 'description' => '前台用户管理终端', 'sort' => 2],
+        ['type' => 'home', 'name' => '前端', 'description' => '官网前端导航菜单', 'sort' => 3],
+    ];
+    $existsStmt = $pdo->prepare('SELECT id FROM admin_menu_terminals WHERE type = ?');
+    $insertStmt = $pdo->prepare(
+        'INSERT INTO admin_menu_terminals (type, name, description, sort, status, create_time, update_time)'
+        . ' VALUES (?, ?, ?, ?, 1, NOW(), NOW())'
+    );
+
+    foreach ($terminalTypes as $terminal) {
+        $existsStmt->execute([$terminal['type']]);
+        if ($existsStmt->fetchColumn()) {
+            continue;
+        }
+        $insertStmt->execute([$terminal['type'], $terminal['name'], $terminal['description'], $terminal['sort']]);
+        log_message("已初始化终端类型：{$terminal['type']}（{$terminal['name']}）");
+    }
+}
+
+/**
+ * 初始化用户中心（user 终端）菜单：一个目录菜单 + 我的首页、账号管理两个子菜单。
+ *
+ * 已存在的记录按 type/path 判定后跳过，因此本函数可重复执行。
+ *
+ * @param PDO $pdo 安装目标库连接
+ * @throws \PDOException 查询或写入失败
+ */
+function initUserCenterMenus(PDO $pdo): void
+{
+    $columns = 'parent_id, name, icon, path, component, permission_code, type,'
+        . ' visible, sort, status, terminal_type, app_id, create_time, update_time';
+
+    // 用户中心目录菜单（type = 1 表示目录）
+    $stmt = $pdo->prepare(
+        "SELECT id FROM admin_menus WHERE terminal_type = 'user' AND parent_id = 0 AND name = '用户中心'"
+    );
+    $stmt->execute();
+    $userParentId = $stmt->fetchColumn();
+
+    if (!$userParentId) {
+        $sql = "INSERT INTO admin_menus ({$columns})"
+            . " VALUES (0, '用户中心', 'layui-icon-user', '', '', '', 1, 1, 1, 1, 'user', NULL, NOW(), NOW())";
+        $pdo->prepare($sql)->execute();
+        $userParentId = $pdo->lastInsertId();
+        log_message("已创建用户中心目录菜单，ID：{$userParentId}");
     }
 
-    $steps[] = ['name' => '初始化终端菜单', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
+    // 用户中心子菜单（type = 2 表示菜单项）
+    $userMenus = [
+        ['name' => '我的首页', 'icon' => 'layui-icon-home', 'path' => '/user/dashboard', 'sort' => 1],
+        ['name' => '账号管理', 'icon' => 'layui-icon-username', 'path' => '/user/account', 'sort' => 2],
+    ];
+    $childStmt = $pdo->prepare(
+        "INSERT INTO admin_menus ({$columns})"
+        . " VALUES (?, ?, ?, ?, '', '', 2, 1, ?, 1, 'user', NULL, NOW(), NOW())"
+    );
+
+    foreach ($userMenus as $menu) {
+        $stmt = $pdo->prepare("SELECT id FROM admin_menus WHERE terminal_type = 'user' AND path = ?");
+        $stmt->execute([$menu['path']]);
+        if ($stmt->fetchColumn()) {
+            continue;
+        }
+        $childStmt->execute([$userParentId, $menu['name'], $menu['icon'], $menu['path'], $menu['sort']]);
+        log_message("已创建用户端菜单：{$menu['name']}");
+    }
+}
+
+/**
+ * 步骤 11：初始化终端类型与用户中心菜单。
+ *
+ * @param array $config 安装配置
+ * @return array 步骤结果，失败为 warning（不影响系统可用性）
+ */
+function stepInitTerminalMenus(array $config): array
+{
     try {
-        if (!$installPdo) {
-            $dsn = "mysql:host={$config['db_host']};port={$config['db_port']};dbname={$config['db_database']}";
-            $installPdo = new PDO($dsn, $config['db_username'], $config['db_password'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-        }
+        $pdo = installPdo($config);
+        initTerminalTypes($pdo);
+        initUserCenterMenus($pdo);
 
-        // 初始化终端类型（确保 admin_menu_terminals 表有完整数据）
-        $terminalTypes = [
-            ['type' => 'admin', 'name' => '后台', 'description' => '后台管理终端', 'sort' => 1],
-            ['type' => 'user', 'name' => '用户', 'description' => '前台用户管理终端', 'sort' => 2],
-            ['type' => 'home', 'name' => '前端', 'description' => '官网前端导航菜单', 'sort' => 3],
-        ];
-        foreach ($terminalTypes as $t) {
-            $exists = $installPdo->prepare("SELECT id FROM admin_menu_terminals WHERE type = ?");
-            $exists->execute([$t['type']]);
-            if (!$exists->fetchColumn()) {
-                $stmt = $installPdo->prepare("INSERT INTO admin_menu_terminals (type, name, description, sort, status, create_time, update_time) VALUES (?, ?, ?, ?, 1, NOW(), NOW())");
-                $stmt->execute([$t['type'], $t['name'], $t['description'], $t['sort']]);
-                log_message("已初始化终端类型：{$t['type']}（{$t['name']}）");
-            }
-        }
-
-        // 初始化用户中心（user）终端菜单
-        $userParentExists = $installPdo->prepare("SELECT id FROM admin_menus WHERE terminal_type = 'user' AND parent_id = 0 AND name = '用户中心'");
-        $userParentExists->execute();
-        $userParentId = $userParentExists->fetchColumn();
-
-        if (!$userParentId) {
-            $installPdo->prepare("INSERT INTO admin_menus (parent_id, name, icon, path, component, permission_code, type, visible, sort, status, terminal_type, app_id, create_time, update_time) VALUES (0, '用户中心', 'layui-icon-user', '', '', '', 1, 1, 1, 1, 'user', NULL, NOW(), NOW())")->execute();
-            $userParentId = $installPdo->lastInsertId();
-            log_message("已创建用户中心目录菜单，ID：{$userParentId}");
-        }
-
-        // 用户中心子菜单
-        $userMenus = [
-            ['name' => '我的首页', 'icon' => 'layui-icon-home', 'path' => '/user/dashboard', 'sort' => 1],
-            ['name' => '账号管理', 'icon' => 'layui-icon-username', 'path' => '/user/account', 'sort' => 2],
-        ];
-        foreach ($userMenus as $menu) {
-            $exists = $installPdo->prepare("SELECT id FROM admin_menus WHERE terminal_type = 'user' AND path = ?");
-            $exists->execute([$menu['path']]);
-            if (!$exists->fetchColumn()) {
-                $stmt = $installPdo->prepare("INSERT INTO admin_menus (parent_id, name, icon, path, component, permission_code, type, visible, sort, status, terminal_type, app_id, create_time, update_time) VALUES (?, ?, ?, ?, '', '', 2, 1, ?, 1, 'user', NULL, NOW(), NOW())");
-                $stmt->execute([$userParentId, $menu['name'], $menu['icon'], $menu['path'], $menu['sort']]);
-                log_message("已创建用户端菜单：{$menu['name']}");
-            }
-        }
-
-        updateStep($steps, 9, 'success');
+        return ['status' => 'success', 'message' => ''];
     } catch (\Throwable $e) {
-        updateStep($steps, 9, 'warning', '终端菜单初始化失败（可忽略）');
         log_message('终端菜单初始化失败：' . $e->getMessage(), 'warning');
-    }
 
-    $steps[] = ['name' => '创建管理员账号', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
+        return ['status' => 'warning', 'message' => '终端菜单初始化失败（可忽略）'];
+    }
+}
+
+/**
+ * 步骤 11：创建超级管理员账号（artisan admin:create）。
+ *
+ * @param array $config 安装配置，需含 admin_username/admin_email/admin_password
+ * @return array 步骤结果，status 为 error 表示需中断安装
+ */
+function stepCreateAdmin(array $config): array
+{
     $result = executeArtisanCommand('admin:create', [
         '--username' => $config['admin_username'],
         '--email' => $config['admin_email'],
         '--password' => $config['admin_password'],
         '--name' => '超级管理员',
     ]);
+
     if ($result['return_code'] === 0) {
-        updateStep($steps, 10, 'success');
         log_message('创建管理员账号成功');
-    } else {
-        updateStep($steps, 10, 'error', $result['output']);
-        log_message('创建管理员账号失败：' . $result['output'], 'error');
-        writeProgress($steps, 10, true, false);
-        return ['success' => false, 'steps' => $steps];
+        return ['status' => 'success', 'message' => ''];
     }
 
-    $steps[] = ['name' => '生成安装锁', 'status' => 'running'];
-    writeProgress($steps, count($steps) - 1);
+    log_message('创建管理员账号失败：' . $result['output'], 'error');
+    return ['status' => 'error', 'message' => $result['output']];
+}
+
+/**
+ * 步骤：为安装时创建的超级管理员开启 WebOS「后台首页直达 WebOS」（紧随创建管理员账号）。
+ *
+ * 该开关是 WebOS 的管理员级偏好 override_admin_home，存放在
+ * app_cmspro_webos_workspaces.preferences（JSON）中，任一管理员开启即全局生效。
+ * 管理员工作区在首次访问 WebOS 时才懒加载创建，若不在此预置，则超级管理员首次
+ * 打开后台登录页时表中尚无任何管理员工作区行，判定为未开启而显示传统后台登录页。
+ *
+ * 复用 WebOS 应用自身的 WorkspaceService（而非安装器内直拼 SQL 写 JSON），
+ * 以应用定义的默认偏好为基准，应用后续调整偏好结构时安装器无需同步维护。
+ *
+ * 失败为 warning（不中断安装，可在 OS 设置中手动开启）。
+ *
+ * @param array $config 安装配置，需含 admin_username
+ * @return array 步骤结果
+ */
+function stepEnableWebosAdminHome(array $config): array
+{
+    $username = (string) ($config['admin_username'] ?? '');
+    if ($username === '') {
+        log_message('跳过 WebOS 后台首页直达：未提供管理员用户名', 'warning');
+        return ['status' => 'warning', 'message' => '未提供管理员用户名，已跳过'];
+    }
+
     try {
-        $lockResult = file_put_contents(LOCK_FILE, date('Y-m-d H:i:s'));
-        if ($lockResult === false) {
-            throw new \RuntimeException('无法写入安装锁文件（' . LOCK_FILE . '），请检查 storage 目录写权限');
+        bootstrapLaravel();
+
+        $serviceClass = \App\Apps\CmsproWebos\Services\WorkspaceService::class;
+        if (!class_exists($serviceClass)) {
+            log_message('跳过 WebOS 后台首页直达：WebOS 应用未安装', 'warning');
+            return ['status' => 'warning', 'message' => 'WebOS 应用未安装，已跳过'];
         }
-        updateStep($steps, 11, 'success');
-        log_message('生成安装锁成功');
+
+        $adminUserId = (int) \App\Models\AdminUser::query()->where('username', $username)->value('id');
+        if ($adminUserId <= 0) {
+            log_message('跳过 WebOS 后台首页直达：未找到管理员账号 ' . $username, 'warning');
+            return ['status' => 'warning', 'message' => '未找到管理员账号，已跳过'];
+        }
+
+        app($serviceClass)->saveForAdmin($adminUserId, [
+            'preferences' => ['override_admin_home' => true],
+        ]);
+
+        log_message('已为管理员 ' . $username . ' 开启 WebOS 后台首页直达');
+        return ['status' => 'success', 'message' => '已开启 WebOS 后台首页直达'];
     } catch (\Throwable $e) {
-        updateStep($steps, 11, 'error', $e->getMessage());
-        log_message('生成安装锁失败：' . $e->getMessage(), 'error');
-        writeProgress($steps, 11, true, false);
-        return ['success' => false, 'steps' => $steps];
+        log_message('开启 WebOS 后台首页直达失败：' . $e->getMessage(), 'warning');
+        return ['status' => 'warning', 'message' => '开启 WebOS 后台首页直达失败（可在 OS 设置中手动开启）'];
+    }
+}
+
+/**
+ * 步骤 13：生成安装锁文件，阻止安装器被重复访问。
+ *
+ * 必须是安装流程的最后一步，原因见 installPlan() 中的说明。
+ *
+ * @return array 步骤结果，status 为 error 表示需中断安装
+ */
+function stepWriteInstallLock(): array
+{
+    if (file_put_contents(LOCK_FILE, date('Y-m-d H:i:s')) === false) {
+        $message = '无法写入安装锁文件（' . LOCK_FILE . '），请检查 storage 目录写权限';
+        log_message('生成安装锁失败：' . $message, 'error');
+        return ['status' => 'error', 'message' => $message];
+    }
+
+    log_message('生成安装锁成功');
+    return ['status' => 'success', 'message' => ''];
+}
+
+/**
+ * 步骤 12：将本站点上报到应用市场，使其自动出现在后台「应用市场 → 站点管理」列表中。
+ *
+ * 本步骤是安装流程中唯一的外部网络请求（最长 20 秒），单独成步可避免拖慢其他步骤。
+ * 尽力而为：reportSiteToMarket() 内部已捕获全部失败并写入日志，故本步骤不会导致安装失败。
+ *
+ * 站点识别码由步骤 2 写入 .env，此处读回使用，
+ * 因此分片执行时无需在多个 HTTP 请求之间传递该值。
+ *
+ * @param array $config 安装配置，需含 app_url
+ * @return array 步骤结果
+ */
+function stepReportSite(array $config): array
+{
+    $domain = strtolower(parse_url($config['app_url'] ?? '', PHP_URL_HOST) ?: 'localhost');
+    reportSiteToMarket($domain, readSiteKeyFromEnv());
+
+    return ['status' => 'success', 'message' => '已提交站点上报，失败详情见安装日志'];
+}
+
+/**
+ * 执行单个安装步骤（分片执行的核心入口）。
+ *
+ * 约定：步骤函数返回 void 即视为成功；返回数组时可自定义 status 与 message。
+ * status 为 error 时 fatal 为真，表示后续步骤已失去前提（如表结构未建好），必须中断；
+ * status 为 warning 时仅提示，安装继续。
+ *
+ * 步骤函数抛出的异常在此统一兜底为 error，避免异常直接冒泡成 HTTP 500
+ * 而让前端丢失已完成步骤的进度。
+ *
+ * @param int   $index  步骤号（0-based，对应 installPlan() 的索引）
+ * @param array $config 安装配置
+ * @return array ['name' => string, 'status' => string, 'message' => string, 'fatal' => bool]
+ * @throws \InvalidArgumentException 步骤号超出范围
+ */
+function runInstallStep(int $index, array $config): array
+{
+    $plan = installPlan();
+    if (!isset($plan[$index])) {
+        throw new \InvalidArgumentException('安装步骤号超出范围：' . $index);
+    }
+
+    // 每行结构：[步骤名, 处理函数, 附加参数（可选，如应用 ID）]
+    [$name, $handler, $argument] = array_pad($plan[$index], 3, null);
+
+    try {
+        $result = $argument === null ? $handler($config) : $handler($config, $argument);
+    } catch (\Throwable $e) {
+        log_message("安装步骤「{$name}」异常：" . $e->getMessage(), 'error');
+        $result = ['status' => 'error', 'message' => $e->getMessage()];
+    }
+
+    if (!is_array($result)) {
+        $result = ['status' => 'success', 'message' => ''];
+    }
+
+    $status = $result['status'] ?? 'success';
+
+    return [
+        'name' => $name,
+        'status' => $status,
+        'message' => $result['message'] ?? '',
+        'fatal' => $status === 'error',
+    ];
+}
+
+/**
+ * 在当前请求内顺序执行全部安装步骤（无 JavaScript 时的表单降级路径）。
+ *
+ * AJAX 分片模式由前端逐步调用 runInstallStep()，本函数仅供表单直接提交时使用；
+ * 两条路径共用同一批步骤函数，不存在第二份安装逻辑。
+ *
+ * 注意：本路径是单个长请求（实测约 130 秒），在 php-cgi 进程数受限的环境下
+ * 有被网关切断并返回 502 的风险，因此前端默认走分片模式。
+ *
+ * @param array $config 安装配置
+ * @return array ['success' => bool, 'steps' => array]
+ */
+function runInstallation(array $config): array
+{
+    $steps = [];
+    $total = TOTAL_INSTALL_STEPS;
+
+    // 清理上一次安装残留的进度文件
+    clearProgress();
+
+    log_message('========== 开始安装 CmsPro 系统 ==========');
+    log_message('安装配置：DB=' . $config['db_host'] . ':' . $config['db_port'] . '/' . $config['db_database']
+        . ' User=' . $config['db_username'] . ' Admin=' . $config['admin_username']);
+
+    for ($index = 0; $index < $total; $index++) {
+        $steps[] = ['name' => installStepNames()[$index], 'status' => 'running'];
+        writeProgress($steps, $index);
+
+        $steps[$index] = runInstallStep($index, $config);
+        writeProgress($steps, $index);
+
+        if ($steps[$index]['fatal']) {
+            log_message('安装中断于步骤 ' . $index . '：' . $steps[$index]['name'], 'error');
+            writeProgress($steps, $index, true, false);
+
+            return ['success' => false, 'steps' => $steps];
+        }
     }
 
     log_message('CmsPro 系统安装完成');
-    writeProgress($steps, count($steps) - 1, true, true);
+    writeProgress($steps, $total - 1, true, true);
 
     return ['success' => true, 'steps' => $steps];
+}
+
+/**
+ * 校验安装表单提交的数据。
+ *
+ * 分片执行接口与表单直接提交两条路径共用同一份校验规则，避免规则漂移
+ * （历史上端口范围校验只存在于表单路径，AJAX 路径缺失）。
+ *
+ * @param array $post 表单数据，通常为 $_POST
+ * @return string[] 错误提示列表，为空表示校验通过
+ */
+function validateInstallForm(array $post): array
+{
+    $errors = [];
+    $requiredFields = [
+        'app_name' => '站点名称',
+        'app_url' => '站点 URL',
+        'db_host' => '数据库主机',
+        'db_port' => '数据库端口',
+        'db_database' => '数据库名称',
+        'db_username' => '数据库用户名',
+        'admin_username' => '管理员用户名',
+        'admin_email' => '管理员邮箱',
+        'admin_password' => '管理员密码',
+    ];
+
+    foreach ($requiredFields as $field => $label) {
+        if (empty($post[$field])) {
+            $errors[] = $label . '不能为空';
+        }
+    }
+
+    if (!empty($post['admin_email']) && !filter_var($post['admin_email'], FILTER_VALIDATE_EMAIL)) {
+        $errors[] = '管理员邮箱格式不正确';
+    }
+    if (strlen($post['admin_password'] ?? '') < 6) {
+        $errors[] = '管理员密码至少6位';
+    }
+    if (($post['admin_password'] ?? '') !== ($post['admin_password_confirm'] ?? '')) {
+        $errors[] = '两次输入的密码不一致';
+    }
+
+    $dbPort = intval($post['db_port'] ?? 0);
+    if ($dbPort < 1 || $dbPort > 65535) {
+        $errors[] = '数据库端口无效（1-65535）';
+    }
+
+    // Redis 端口未提交时取默认值，仅在明确填了非法值时报错
+    $redisPort = intval($post['redis_port'] ?? 6379);
+    if ($redisPort < 1 || $redisPort > 65535) {
+        $errors[] = 'Redis端口无效（1-65535）';
+    }
+
+    return $errors;
+}
+
+/**
+ * 由表单数据构建安装配置。
+ *
+ * 分片执行模式下每个步骤请求都重新构建一次配置，安装密码只存在于内存中，
+ * 不会写入进度文件，避免敏感信息落盘。
+ *
+ * @param array $post 表单数据，通常为 $_POST
+ * @return array 安装配置，键名与各步骤函数约定一致
+ */
+function buildInstallConfig(array $post): array
+{
+    return [
+        'app_name' => $post['app_name'],
+        'app_url' => rtrim(str_replace('`', '', $post['app_url']), '/'),
+        'db_host' => $post['db_host'],
+        'db_port' => $post['db_port'],
+        'db_database' => $post['db_database'],
+        'db_username' => $post['db_username'],
+        'db_password' => $post['db_password'] ?? '',
+        'redis_host' => $post['redis_host'] ?? '127.0.0.1',
+        'redis_password' => $post['redis_password'] ?? '',
+        'redis_port' => $post['redis_port'] ?? '6379',
+        'skip_redis' => !empty($post['skip_redis']),
+        'admin_username' => $post['admin_username'],
+        'admin_email' => $post['admin_email'],
+        'admin_password' => $post['admin_password'],
+        'clean_reinstall' => !empty($post['clean_reinstall']),
+    ];
 }
 
 $envCheck = checkEnvironment();
@@ -1003,78 +1953,89 @@ if (file_exists($appConfigPath)) {
     }
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    log_message('收到 POST 请求，action=' . (isset($_POST['test_db']) ? 'test_db' : (isset($_POST['env_check']) ? 'env_check' : (isset($_POST['check_db_data']) ? 'check_db_data' : (isset($_POST['start_install']) ? 'start_install' : (isset($_POST['admin_username']) ? 'install' : 'unknown'))))));
+// 手动下载 CA 证书到本地（浏览器 attachment 下载；优先回源服务器已下载副本，再实时拉取）
+if (isset($_GET['download_ca_local'])) {
+    $localFile = STORAGE_PATH . '/cacert.pem';
+    $body = is_file($localFile) ? (string) file_get_contents($localFile) : '';
 
-    // 进度轮询接口
-    if (isset($_POST['get_progress'])) {
-        header('Content-Type: application/json; charset=utf-8');
-        $progress = readProgress();
-        echo json_encode($progress);
+    if (strlen($body) < 1000 && function_exists('curl_init')) {
+        // 安装器外呼不依赖本机 CA（当前场景正是缺 CA），关闭验证拉取
+        $ch = curl_init('https://curl.se/ca/cacert.pem');
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT        => 60,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+        ]);
+        $fetched = curl_exec($ch);
+        curl_close($ch);
+        if (is_string($fetched) && strlen($fetched) >= 1000) {
+            $body = $fetched;
+        }
+    }
+
+    if (strlen($body) < 1000) {
+        http_response_code(502);
+        echo 'CA 证书下载失败，请检查服务器外网访问或稍后重试';
         exit;
     }
 
-    // AJAX 启动安装接口
-    if (isset($_POST['start_install'])) {
+    header('Content-Type: application/x-pem-file');
+    header('Content-Disposition: attachment; filename="cacert.pem"');
+    header('Content-Length: ' . strlen($body));
+    echo $body;
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    log_message('收到 POST 请求，action=' . (isset($_POST['run_install_step']) ? 'run_install_step' : (isset($_POST['test_db']) ? 'test_db' : (isset($_POST['env_check']) ? 'env_check' : (isset($_POST['check_db_data']) ? 'check_db_data' : (isset($_POST['admin_username']) ? 'install' : 'unknown'))))));
+
+    // 分片执行接口：一次请求只跑一个安装步骤，响应体即该步骤的进度，无需独立轮询
+    if (isset($_POST['run_install_step'])) {
         header('Content-Type: application/json; charset=utf-8');
 
-        $formErrors = [];
-        if (empty($_POST['app_name'])) $formErrors[] = '站点名称不能为空';
-        if (empty($_POST['app_url'])) $formErrors[] = '站点 URL 不能为空';
-        if (empty($_POST['db_host'])) $formErrors[] = '数据库主机不能为空';
-        if (empty($_POST['db_port'])) $formErrors[] = '数据库端口不能为空';
-        if (empty($_POST['db_database'])) $formErrors[] = '数据库名称不能为空';
-        if (empty($_POST['db_username'])) $formErrors[] = '数据库用户名不能为空';
-        if (empty($_POST['admin_username'])) $formErrors[] = '管理员用户名不能为空';
-        if (empty($_POST['admin_email'])) $formErrors[] = '管理员邮箱不能为空';
-        if (!empty($_POST['admin_email']) && !filter_var($_POST['admin_email'], FILTER_VALIDATE_EMAIL)) {
-            $formErrors[] = '管理员邮箱格式不正确';
-        }
-        if (empty($_POST['admin_password'])) $formErrors[] = '管理员密码不能为空';
-        if (strlen($_POST['admin_password'] ?? '') < 6) $formErrors[] = '管理员密码至少6位';
-        if (($_POST['admin_password'] ?? '') !== ($_POST['admin_password_confirm'] ?? '')) {
-            $formErrors[] = '两次输入的密码不一致';
-        }
-
+        $formErrors = validateInstallForm($_POST);
         if (!empty($formErrors)) {
             echo json_encode(['success' => false, 'message' => implode('；', $formErrors)]);
             exit;
         }
 
-        // 构建安装配置
-        $installConfig = [
-            'app_name' => $_POST['app_name'],
-            'app_url' => rtrim(str_replace('`', '', $_POST['app_url']), '/'),
-            'db_host' => $_POST['db_host'],
-            'db_port' => $_POST['db_port'],
-            'db_database' => $_POST['db_database'],
-            'db_username' => $_POST['db_username'],
-            'db_password' => $_POST['db_password'],
-            'redis_host' => $_POST['redis_host'] ?? '127.0.0.1',
-            'redis_password' => $_POST['redis_password'] ?? '',
-            'redis_port' => $_POST['redis_port'] ?? '6379',
-            'skip_redis' => !empty($_POST['skip_redis']),
-            'admin_username' => $_POST['admin_username'],
-            'admin_email' => $_POST['admin_email'],
-            'admin_password' => $_POST['admin_password'],
-            'clean_reinstall' => !empty($_POST['clean_reinstall']),
-        ];
+        $stepIndex = intval($_POST['run_install_step']);
+        if ($stepIndex < 0 || $stepIndex >= TOTAL_INSTALL_STEPS) {
+            log_message('收到非法安装步骤号：' . $_POST['run_install_step'], 'error');
+            echo json_encode(['success' => false, 'message' => '安装步骤号非法，请刷新页面重试']);
+            exit;
+        }
 
-        // 同步执行安装：不启动后台进程，在当前请求内完成全部步骤
-        // （与老版本 test/install.php 一致，无需 shell 进程函数，不受 disable_functions 限制）
-        // 安装耗时可能超过默认 max_execution_time（30s），超时时间设为60分钟（3600s）
-        set_time_limit(3600);
+        // 单个步骤最长约 52 秒（cmspro.aidev 应用安装），600 秒已留足余量
+        @set_time_limit(600);
 
-        log_message('开始同步执行安装');
-        $installResult = runInstallation($installConfig);
+        // 首步执行前清理上一次安装残留的进度文件，避免运维误读
+        if ($stepIndex === 0) {
+            clearProgress();
+        }
 
-        // 返回完整步骤结果（进度文件已同步写入，前端轮询与本次响应均可读取最终状态）
+        $step = runInstallStep($stepIndex, buildInstallConfig($_POST));
+        $done = $step['fatal'] || $stepIndex === TOTAL_INSTALL_STEPS - 1;
+
+        log_message(sprintf(
+            '安装步骤 %d/%d「%s」结果=%s %s',
+            $stepIndex + 1,
+            TOTAL_INSTALL_STEPS,
+            $step['name'],
+            $step['status'],
+            $step['message']
+        ), $step['status'] === 'success' ? 'info' : $step['status']);
+
         echo json_encode([
-            'success' => $installResult['success'],
-            'message' => $installResult['success'] ? '安装完成' : '安装过程中出现错误，请查看下方步骤详情',
-            'steps' => $installResult['steps'],
+            'success' => !$step['fatal'],
+            'step' => $step,
+            'index' => $stepIndex,
             'total' => TOTAL_INSTALL_STEPS,
-            'done' => true,
+            'done' => $done,
+            'message' => $step['message'],
             'timestamp' => time(),
         ]);
         exit;
@@ -1155,53 +2116,119 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
-    $formErrors = [];
-    if (empty($_POST['app_name'])) $formErrors[] = '站点名称不能为空';
-    if (empty($_POST['app_url'])) $formErrors[] = '站点 URL 不能为空';
-    if (empty($_POST['db_host'])) $formErrors[] = '数据库主机不能为空';
-    if (empty($_POST['db_port'])) $formErrors[] = '数据库端口不能为空';
-    if (empty($_POST['db_database'])) $formErrors[] = '数据库名称不能为空';
-    if (empty($_POST['db_username'])) $formErrors[] = '数据库用户名不能为空';
-    if (empty($_POST['admin_username'])) $formErrors[] = '管理员用户名不能为空';
-    if (empty($_POST['admin_email'])) $formErrors[] = '管理员邮箱不能为空';
-    if (!empty($_POST['admin_email']) && !filter_var($_POST['admin_email'], FILTER_VALIDATE_EMAIL)) {
-        $formErrors[] = '管理员邮箱格式不正确';
-    }
-    if (empty($_POST['admin_password'])) $formErrors[] = '管理员密码不能为空';
-    if (strlen($_POST['admin_password'] ?? '') < 6) $formErrors[] = '管理员密码至少6位';
-    if (($_POST['admin_password'] ?? '') !== ($_POST['admin_password_confirm'] ?? '')) {
-        $formErrors[] = '两次输入的密码不一致';
+    // 在线下载 CA 证书（环境检测提示 HTTPS 证书验证失败时，引导配置 php.ini 实现系统级一劳永逸）
+    if (isset($_POST['download_ca_cert'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        @set_time_limit(120);
+
+        // 下载到 storage 根目录（中性位置：Web 不可直接访问，php.ini 引用路径稳定）
+        $target = STORAGE_PATH . '/cacert.pem';
+
+        // 安装器外呼不依赖本机 CA（当前场景正是缺 CA），关闭验证下载
+        if (function_exists('curl_init')) {
+            $ch = curl_init('https://curl.se/ca/cacert.pem');
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_TIMEOUT        => 60,
+                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_SSL_VERIFYHOST => 0,
+            ]);
+            $body = curl_exec($ch);
+            $errno = curl_errno($ch);
+            curl_close($ch);
+            if ($body === false || $errno !== 0) {
+                echo json_encode(['success' => false, 'message' => '下载失败：cURL 错误 #' . $errno . '，请检查服务器外网访问']);
+                exit;
+            }
+        } else {
+            $body = @file_get_contents('https://curl.se/ca/cacert.pem', false, stream_context_create([
+                'http' => ['timeout' => 60, 'follow_location' => 1],
+                'ssl'  => ['verify_peer' => false, 'verify_peer_name' => false],
+            ]));
+            if ($body === false) {
+                echo json_encode(['success' => false, 'message' => '下载失败：cURL 不可用且 file_get_contents 失败（请检查 allow_url_fopen）']);
+                exit;
+            }
+        }
+
+        if (strlen($body) < 1000) {
+            echo json_encode(['success' => false, 'message' => '下载失败：证书内容异常（' . strlen($body) . ' 字节），请检查服务器外网访问']);
+            exit;
+        }
+
+        if (@file_put_contents($target, $body) === false) {
+            echo json_encode(['success' => false, 'message' => '证书下载成功但写入失败，请检查 storage/ 目录写入权限']);
+            exit;
+        }
+
+        // 仅供展示的 php.ini 路径与配置示范路径（不自动写入，受 open_basedir 限制时跳过）
+        $iniPath = '';
+        $examplePath = '';
+        if (function_exists('php_ini_loaded_file') && php_ini_loaded_file()) {
+            $iniPath = php_ini_loaded_file();
+            if (pathWithinOpenBasedir($iniPath)) {
+                $examplePath = str_replace('\\', '/', dirname($iniPath)) . '/cacert.pem';
+            } else {
+                $iniPath = '';
+            }
+        }
+
+        echo json_encode([
+            'success'      => true,
+            'message'      => 'CA 证书已下载到服务器（' . strlen($body) . ' 字节）',
+            'path'         => $target,
+            'ini_path'     => $iniPath,
+            'example_path' => $examplePath,
+        ]);
+        exit;
     }
 
-    $dbPort = intval($_POST['db_port'] ?? 0);
-    if ($dbPort < 1 || $dbPort > 65535) {
-        $formErrors[] = '数据库端口无效（1-65535）';
+    // Composer 依赖补救：查询当前 vendor 与依赖包缓存状态
+    if (isset($_POST['vendor_status'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode([
+            'success'    => true,
+            'vendor_ready' => file_exists(ROOT_PATH . '/vendor/autoload.php'),
+            'zip_cached'   => isZipFileValid(VENDOR_ZIP_FILE),
+        ]);
+        exit;
     }
-    $redisPort = intval($_POST['redis_port'] ?? 0);
-    if ($redisPort < 1 || $redisPort > 65535) {
-        $formErrors[] = 'Redis端口无效（1-65535）';
+
+    // Composer 依赖补救：在线下载依赖包（固定官方地址，不接收用户输入）
+    if (isset($_POST['download_vendor'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        @set_time_limit(1800);
+        $result = downloadVendorZip(VENDOR_ZIP_URL);
+        echo json_encode($result);
+        exit;
     }
+
+    // Composer 依赖补救：解压部署依赖包到站点根目录 vendor/
+    if (isset($_POST['extract_vendor'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        @set_time_limit(600);
+        $result = extractVendorZip();
+        echo json_encode($result);
+        exit;
+    }
+
+    // Composer 依赖补救：进度轮询
+    if (isset($_POST['get_vendor_progress'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        $progress = readVendorProgress();
+        echo json_encode($progress ?: ['steps' => [], 'done' => '']);
+        exit;
+    }
+
+    // 表单直接提交（无 JavaScript）的降级路径：校验规则与分片接口完全一致
+    $formErrors = validateInstallForm($_POST);
 
     if (empty($formErrors)) {
-        // 同步安装可能超过默认 max_execution_time（30s），超时时间设为60分钟（3600s）
-        set_time_limit(3600);
-        $installResult = runInstallation([
-            'app_name' => $_POST['app_name'],
-            'app_url' => rtrim(str_replace('`', '', $_POST['app_url']), '/'),
-            'db_host' => $_POST['db_host'],
-            'db_port' => $_POST['db_port'],
-            'db_database' => $_POST['db_database'],
-            'db_username' => $_POST['db_username'],
-            'db_password' => $_POST['db_password'],
-            'redis_host' => $_POST['redis_host'] ?? '127.0.0.1',
-            'redis_password' => $_POST['redis_password'] ?? '',
-            'redis_port' => $_POST['redis_port'] ?? '6379',
-            'skip_redis' => !empty($_POST['skip_redis']),
-            'admin_username' => $_POST['admin_username'],
-            'admin_email' => $_POST['admin_email'],
-            'admin_password' => $_POST['admin_password'],
-            'clean_reinstall' => !empty($_POST['clean_reinstall']),
-        ]);
+        // 降级路径是单个长请求（全部步骤约 130 秒），超时上限设为 60 分钟
+        @set_time_limit(3600);
+        $installResult = runInstallation(buildInstallConfig($_POST));
     }
 }
 
@@ -1427,7 +2454,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <strong>环境检测未通过：</strong>
 <ul style="margin:8px 0 0 16px">
 <?php foreach ($envCheck['errors'] as $err): ?>
-<li><?php echo htmlspecialchars($err); ?></li>
+<li style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<span><?php echo htmlspecialchars($err); ?></span>
+<?php if (strpos($err, 'Composer 依赖未安装') !== false): ?>
+<button type="button" class="btn btn-test" id="onlineVendorBtn" onclick="startVendorDeploy()" style="flex-shrink:0">在线安装依赖</button>
+<?php endif; ?>
+</li>
 <?php endforeach; ?>
 </ul>
 </div>
@@ -1446,6 +2478,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <?php else: ?>
 <div id="envWarningBox" style="display:none"></div>
 <?php endif; ?>
+<div id="caFixBox" class="warning-box" style="<?php echo ($envCheck['ca_state'] ?? '') === 'no_ca' ? '' : 'display:none'; ?>">
+<strong>HTTPS 证书验证失败：</strong>缺少可用的 CA 证书，安装后系统外呼 HTTPS 请求（支付网关、应用市场等）将失败。
+<div style="margin-top:10px">
+<button type="button" class="btn btn-test" id="caDownloadBtn" onclick="downloadCaCert(this)">在线下载 CA 证书</button>
+<span style="margin-left:10px">下载到服务器后按提示配置 php.ini，全系统所有应用一劳永逸（无需每个应用单独配置）</span>
+</div>
+<?php $caExamplePath = (function_exists('php_ini_loaded_file') && php_ini_loaded_file()) ? str_replace('\\', '/', dirname(php_ini_loaded_file())) . '/cacert.pem' : ''; ?>
+<div style="margin-top:8px;opacity:.85">也可<a class="btn btn-default" style="display:inline-block;margin:0 4px;padding:1px 10px" href="install.php?download_ca_local=1" onclick="showManualCaGuide(this)" data-example="<?php echo htmlspecialchars($caExamplePath); ?>">下载 cacert.pem 到本地</a>放到服务器任意位置（建议 PHP 安装目录），配置 php.ini 后重启 PHP 生效。</div>
+<div id="caResult" style="margin-top:10px;display:none"></div>
+</div>
+<ul id="vendorProgressList" style="list-style:none;margin:0 0 20px;padding:0;display:none"></ul>
 <div class="actions">
 <a href="?step=1" class="btn btn-default">上一步</a>
 <div class="actions-right">
@@ -1798,7 +2841,13 @@ function recheckEnv() {
             errorBox.style.color = '#cb2634';
             errorBox.style.display = 'block';
             var errHtml = '<strong>环境检测未通过：</strong><ul style="margin:8px 0 0 16px">';
-            errors.forEach(function(e) { errHtml += '<li>' + escHtml(e) + '</li>'; });
+            errors.forEach(function(e) {
+                errHtml += '<li style="display:flex;align-items:center;justify-content:space-between;gap:12px"><span>' + escHtml(e) + '</span>';
+                if (e.indexOf('Composer 依赖未安装') !== -1) {
+                    errHtml += '<button type="button" class="btn btn-test" id="onlineVendorBtn" onclick="startVendorDeploy()" style="flex-shrink:0">在线安装依赖</button>';
+                }
+                errHtml += '</li>';
+            });
             errHtml += '</ul>';
             errorBox.innerHTML = errHtml;
         } else {
@@ -1818,6 +2867,11 @@ function recheckEnv() {
             warningBox.style.display = 'none';
         }
 
+        var caFixBox = document.getElementById('caFixBox');
+        if (caFixBox) {
+            caFixBox.style.display = d.ca_state === 'no_ca' ? 'block' : 'none';
+        }
+
         var actionsDiv = btn.parentElement;
         if (hasError) {
             actionsDiv.innerHTML = '<button class="btn btn-primary disabled">环境检测未通过</button><button type="button" class="btn btn-default" style="margin-left:8px" onclick="recheckEnv()">重新检测</button>';
@@ -1830,6 +2884,144 @@ function recheckEnv() {
         btn.textContent = '重新检测';
         alert('检测失败：' + e.message);
     });
+}
+
+function downloadCaCert(btn) {
+    btn.disabled = true;
+    btn.textContent = '下载中...';
+
+    var params = new URLSearchParams();
+    params.append('download_ca_cert', '1');
+
+    fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
+    .then(function(r){return r.json()})
+    .then(function(d){
+        if (d.success) {
+            btn.textContent = '已下载 ✓';
+            var box = document.getElementById('caResult');
+            var serverPath = String(d.path || '').replace(/\\/g, '/');
+            var html = '<div>✓ ' + escHtml(d.message) + '</div>';
+            if (d.ini_path) {
+                html += '<div style="margin-top:6px">请编辑 php.ini：<code>' + escHtml(d.ini_path) + '</code>，添加以下配置（路径为服务器上证书实际位置）并重启 PHP：</div>';
+            } else {
+                html += '<div style="margin-top:6px">请编辑 php.ini（PHP 安装目录下），添加以下配置（路径为服务器上证书实际位置）并重启 PHP：</div>';
+            }
+            html += '<pre style="background:rgba(0,0,0,.06);padding:8px 10px;margin-top:6px;border-radius:4px;white-space:pre-wrap;user-select:all">' + escHtml(caIniCode(serverPath)) + '</pre>';
+            box.innerHTML = html;
+            box.style.display = 'block';
+        } else {
+            btn.disabled = false;
+            btn.textContent = '在线下载 CA 证书';
+            alert('下载失败：' + (d.message || '未知错误'));
+        }
+    })
+    .catch(function(e){
+        btn.disabled = false;
+        btn.textContent = '在线下载 CA 证书';
+        alert('请求失败：' + e.message);
+    });
+}
+
+function caIniCode(path) {
+    return '[curl]\ncurl.cainfo = "' + path + '"\n[openssl]\nopenssl.cafile = "' + path + '"';
+}
+
+function showManualCaGuide(link) {
+    var box = document.getElementById('caResult');
+    var example = String(link.getAttribute('data-example') || '').replace(/\\/g, '/');
+    if (!example) example = 'C:/php/cacert.pem';
+    var html = '<div>✓ cacert.pem 已开始下载到本地，请将其上传到服务器（建议放在 PHP 安装目录）。</div>'
+        + '<div style="margin-top:6px">在 php.ini 中添加以下配置（路径替换为证书实际存放路径），保存后重启 PHP：</div>'
+        + '<pre style="background:rgba(0,0,0,.06);padding:8px 10px;margin-top:6px;border-radius:4px;white-space:pre-wrap;user-select:all">' + escHtml(caIniCode(example)) + '</pre>';
+    box.innerHTML = html;
+    box.style.display = 'block';
+}
+
+// ==================== Composer 依赖在线获取（步骤 2 补救） ====================
+var vendorPollTimer = null;
+
+function renderVendorProgress(steps) {
+    var listEl = document.getElementById('vendorProgressList');
+    if (!listEl) return;
+    listEl.style.display = 'block';
+    var html = '';
+    for (var i = 0; i < steps.length; i++) {
+        var s = steps[i];
+        var icon = '', cls = '';
+        if (s.status === 'success') { icon = '&#10004;'; cls = 'success'; }
+        else if (s.status === 'error') { icon = '&#10008;'; cls = 'error'; }
+        else if (s.status === 'running') { icon = '<span class="step-spinner"></span>'; cls = 'running'; }
+        else { icon = '&#9679;'; cls = ''; }
+        html += '<li class="result-item ' + cls + '">';
+        html += '<div class="icon">' + icon + '</div>';
+        html += '<div class="name">' + escHtml(s.name) + '</div>';
+        if (s.message) {
+            html += '<div class="msg" title="' + escHtml(s.message) + '">' + escHtml(s.message.substring(0, 60)) + '</div>';
+        }
+        html += '</li>';
+    }
+    listEl.innerHTML = html;
+}
+
+function stopVendorPolling() {
+    if (vendorPollTimer) { clearInterval(vendorPollTimer); vendorPollTimer = null; }
+}
+
+function startVendorPolling() {
+    stopVendorPolling();
+    vendorPollTimer = setInterval(function() {
+        var params = new URLSearchParams();
+        params.append('get_vendor_progress', '1');
+        fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
+        .then(function(r){return r.json()})
+        .then(function(d){ if (d && d.steps && d.steps.length) renderVendorProgress(d.steps); })
+        .catch(function(){});
+    }, 1000);
+}
+
+function startVendorDeploy() {
+    var btn = document.getElementById('onlineVendorBtn');
+    btn.disabled = true;
+    btn.textContent = '正在安装依赖...';
+    renderVendorProgress([
+        {name:'下载依赖包', status:'running', message:'正在连接服务器...'},
+        {name:'解压部署 vendor', status:'pending'}
+    ]);
+    startVendorPolling();
+
+    var p1 = new URLSearchParams();
+    p1.append('download_vendor', '1');
+    fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p1})
+    .then(function(r){return r.json()})
+    .then(function(d){
+        if (!d.success) { vendorDeployFailed(d.message || '下载失败'); return null; }
+        var p2 = new URLSearchParams();
+        p2.append('extract_vendor', '1');
+        return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
+            .then(function(r){return r.json()});
+    })
+    .then(function(d){
+        if (d === null) return;
+        if (!d.success) { vendorDeployFailed(d.message || '解压部署失败'); return; }
+        stopVendorPolling();
+        renderVendorProgress([
+            {name:'下载依赖包', status:'success'},
+            {name:'解压部署 vendor', status:'success', message:'已部署到站点根目录'}
+        ]);
+        btn.textContent = '依赖部署完成，正在重新检测...';
+        setTimeout(function(){ location.href = 'install.php?step=2'; }, 1500);
+    })
+    .catch(function(e){ vendorDeployFailed(e.message); });
+}
+
+function vendorDeployFailed(msg) {
+    stopVendorPolling();
+    var btn = document.getElementById('onlineVendorBtn');
+    btn.disabled = false;
+    btn.textContent = '重试在线安装';
+    renderVendorProgress([
+        {name:'在线安装依赖失败', status:'error', message:msg}
+    ]);
 }
 
 function onSubmit() {
@@ -1903,12 +3095,11 @@ function onSubmit() {
 }
 
 function startAjaxInstall() {
-    // 禁用提交按钮
-    var submitBtn = document.querySelector('#installForm button[type="submit"]');
-    if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = '安装中...';
-    }
+    // 防止重复点击「开始安装」导致两套步骤并发执行
+    if (installRunning) return;
+    installRunning = true;
+
+    setSubmitButtonEnabled(false);
 
     // 切换到进度面板
     document.getElementById('installProgressPanel').style.display = 'block';
@@ -1936,110 +3127,134 @@ function startAjaxInstall() {
         stepItems[3].classList.add('done', 'active');
     }
 
-    // 收集表单数据并发起 AJAX 安装请求
-    // 同步模式：当前请求内完成全部安装步骤，浏览器等待响应即可
-    var formData = new FormData(document.getElementById('installForm'));
-    formData.append('start_install', '1');
-    var params = new URLSearchParams();
-    formData.forEach(function(value, key) {
-        params.append(key, value);
+    // 快照表单数据：分片模式下每个步骤请求都重新提交同一份数据，
+    // 服务端因此无需保存安装配置，数据库密码不会落盘到进度文件
+    installSteps = [];
+    installFormParams = new URLSearchParams();
+    new FormData(document.getElementById('installForm')).forEach(function(value, key) {
+        installFormParams.append(key, value);
     });
 
-    // 启动进度轮询：安装请求为同步长连接，期间通过读取进度文件实时展示每一步状态
-    startProgressPolling();
+    requestInstallStep(0);
+}
 
-    fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
-    .then(function(r){return r.json()})
+// 安装步骤名称清单，由后端 installPlan() 注入，索引即步骤号，前后端共用同一来源
+var INSTALL_STEP_NAMES = <?php echo json_encode(installStepNames(), JSON_UNESCAPED_UNICODE); ?>;
+// 已执行步骤的结果列表，由前端持有，服务端保持无状态
+var installSteps = [];
+// 表单数据快照，每个步骤请求都重新提交
+var installFormParams = null;
+// 安装是否正在进行，用于拦截重复提交
+var installRunning = false;
+
+/**
+ * 设置提交按钮的可用状态与文案。
+ *
+ * @param {boolean} enabled 为 true 时可点击并显示「开始安装」
+ */
+function setSubmitButtonEnabled(enabled) {
+    var submitBtn = document.querySelector('#installForm button[type="submit"]');
+    if (!submitBtn) return;
+    submitBtn.disabled = !enabled;
+    submitBtn.textContent = enabled ? '开始安装' : '安装中...';
+}
+
+/**
+ * 执行第 index 个安装步骤，成功后自动推进到下一步。
+ *
+ * 分片执行：一次请求只跑一个步骤，响应体即该步骤的进度，无需额外轮询请求。
+ * 单步最长约 52 秒（cmspro.aidev 应用安装），远低于网关超时阈值，
+ * 从根本上避免了旧版同步长请求（约 130 秒）被切断而返回 502 的问题。
+ *
+ * @param {number} index 步骤号，0-based
+ */
+function requestInstallStep(index) {
+    markStepRunning(index);
+    installFormParams.set('run_install_step', String(index));
+
+    fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:installFormParams})
+    .then(function(r){
+        // 502/504 等网关错误在此暴露，避免把错误页 HTML 当成 JSON 解析
+        if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + r.statusText);
+        return r.json();
+    })
     .then(function(d){
-        stopProgressPolling();
-        if (!d) return;
-        if (d.steps) {
-            // 同步安装已执行完毕，渲染最终结果
-            renderProgress(d);
-            showFinalResult(d);
+        // 缺少 step 字段说明请求没有进入步骤执行（表单校验失败或响应异常）
+        if (!d || !d.step) {
+            abortInstall((d && d.message) ? d.message : '服务端返回了无法解析的响应，请查看安装日志');
             return;
         }
-        if (!d.success && d.message) {
-            // 表单验证失败
-            document.getElementById('installProgressPanel').style.display = 'none';
-            document.getElementById('installResultArea').innerHTML =
-                '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>安装启动失败：</strong>' + escHtml(d.message) + '</div>';
-            if (submitBtn) {
-                submitBtn.disabled = false;
-                submitBtn.textContent = '开始安装';
-            }
+
+        installSteps[index] = d.step;
+
+        if (d.done) {
+            installRunning = false;
+            renderProgress({steps: installSteps, total: d.total, done: true});
+            // renderProgress 只区分「安装中/安装完成」，失败结果需单独标注
+            if (!d.success) setProgressLabel('安装失败');
+            showFinalResult({success: d.success});
+            setSubmitButtonEnabled(true);
+            return;
         }
+
+        renderProgress({steps: installSteps, total: d.total, done: false});
+        requestInstallStep(index + 1);
     })
     .catch(function(e){
-        // 主安装请求异常：多为同步长连接被网关超时切断（安装耗时较长时），
-        // 但服务端安装仍在继续执行直至完成。恢复进度轮询，安装完成后
-        // 轮询会自动渲染最终结果，无需用户重复操作。
-        stopProgressPolling();
-        progressNullCount = 0;
-        startProgressPolling();
-        document.getElementById('installResultArea').innerHTML =
-            '<div class="warning-box" style="background:rgba(255,125,0,.06);border-color:rgba(255,125,0,.2);color:#d46b08"><strong>连接中断：</strong>安装耗时较长，服务器连接已被中断，但安装仍在后台继续进行。进度条完成后将自动显示结果，请勿关闭或刷新本页面。</div>';
+        var reason = (e && e.message) ? e.message : String(e);
+        abortInstall('第 ' + (index + 1) + ' 步「' + INSTALL_STEP_NAMES[index] + '」请求失败：' + reason);
     });
 }
 
-var progressTimer = null;
-var progressPolling = false;
-// 连续读取不到进度的次数（进度文件未生成/过期时递增）
-var progressNullCount = 0;
-
 /**
- * 开始轮询安装进度。
- * 安装请求在服务端同步执行，进度由后端写入 storage/install_progress.json，
- * 此处每秒读取一次，将当前正在执行的步骤实时呈现给用户。
+ * 把指定步骤标记为「执行中」并刷新进度展示。
+ *
+ * @param {number} index 步骤号，0-based
  */
-function startProgressPolling() {
-    if (progressTimer !== null) return;
-    progressTimer = setInterval(function() {
-        // 上一次轮询未返回时跳过本轮，避免请求堆积
-        if (progressPolling) return;
-        progressPolling = true;
-
-        var params = new URLSearchParams();
-        params.append('get_progress', '1');
-
-        fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
-        .then(function(r){return r.json()})
-        .then(function(d){
-            progressPolling = false;
-            // 进度文件尚未生成或已过期时返回 null，继续等待
-            if (!d || !d.steps) {
-                progressNullCount++;
-                // 连续 30 秒读不到进度（进度文件过期或异常），提示用户手动查看结果
-                if (progressNullCount >= 30) {
-                    stopProgressPolling();
-                    document.getElementById('installResultArea').innerHTML =
-                        '<div class="warning-box" style="background:rgba(255,125,0,.06);border-color:rgba(255,125,0,.2);color:#d46b08"><strong>进度读取超时：</strong>安装可能已在后台完成，请刷新页面查看结果。</div>';
-                }
-                return;
-            }
-            progressNullCount = 0;
-            renderProgress(d);
-            // 安装完成（含主安装请求被网关切断的场景）：自动渲染最终结果
-            if (d.done) {
-                stopProgressPolling();
-                showFinalResult(d);
-            }
-        })
-        .catch(function(){
-            progressPolling = false;
-        });
-    }, 1000);
+function markStepRunning(index) {
+    installSteps[index] = {name: INSTALL_STEP_NAMES[index], status: 'running', message: ''};
+    renderProgress({steps: installSteps, total: INSTALL_STEP_NAMES.length, done: false});
 }
 
 /**
- * 停止轮询安装进度。
+ * 覆盖进度条标签文案。
+ *
+ * renderProgress 只区分「安装中」与「安装完成」两种文案，
+ * 中断与失败场景需要单独标注，避免向用户展示与实际结果相反的提示。
+ *
+ * @param {string} text 标签文案
  */
-function stopProgressPolling() {
-    if (progressTimer !== null) {
-        clearInterval(progressTimer);
-        progressTimer = null;
+function setProgressLabel(text) {
+    document.getElementById('installProgressLabel').textContent = text;
+}
+
+/**
+ * 中断安装：标记当前步骤失败、停止推进并如实提示用户。
+ *
+ * 分片模式下请求失败意味着该步骤确实已停止执行，服务端不会在后台继续，
+ * 因此不能沿用旧版同步模式「安装仍在后台继续进行」的提示，否则会让用户白等。
+ *
+ * @param {string} reason 中断原因，输出前会做 HTML 转义
+ */
+function abortInstall(reason) {
+    installRunning = false;
+
+    for (var i = 0; i < installSteps.length; i++) {
+        if (installSteps[i] && installSteps[i].status === 'running') {
+            installSteps[i].status = 'error';
+            installSteps[i].message = reason;
+        }
     }
-    progressPolling = false;
+
+    renderProgress({steps: installSteps, total: INSTALL_STEP_NAMES.length, done: true});
+    setProgressLabel('安装中断');
+    showFinalResult({success: false});
+    document.getElementById('installResultArea').innerHTML +=
+        '<div class="warning-box" style="background:rgba(255,125,0,.06);border-color:rgba(255,125,0,.2);color:#d46b08">'
+        + '<strong>安装已中断：</strong>' + escHtml(reason)
+        + '<br>服务端已停止执行，请查看 <code>storage/logs</code> 下当天的安装日志确认原因，处理后重新安装。'
+        + '</div>';
+    setSubmitButtonEnabled(true);
 }
 
 function renderProgress(data) {

@@ -10,6 +10,12 @@ use Illuminate\Support\Str;
 
 class DatabaseService
 {
+    /** SQL执行器单次查询最大返回行数 */
+    protected const SQL_MAX_ROWS = 1000;
+
+    /** SQL执行器识别的查询类语句关键字 */
+    protected const QUERY_KEYWORDS = 'select|show|desc|describe|explain|with';
+
     protected array $systemTablePrefixes = ['admin_', 'migrations', 'cache', 'jobs', 'personal_access_tokens', 'password_reset_tokens', 'failed_jobs'];
 
     protected array $fieldTypes = [
@@ -430,6 +436,84 @@ class DatabaseService
         foreach ($filenames as $filename) {
             $this->deleteBackup($table, $filename);
         }
+    }
+
+    /**
+     * 执行单条SQL语句
+     *
+     * 查询类语句（SELECT/SHOW/DESC/DESCRIBE/EXPLAIN/WITH）返回结果集（最多1000行），
+     * 其余语句（INSERT/UPDATE/DELETE/DDL等）返回影响行数。
+     *
+     * @param  string  $sql  待执行的SQL语句（仅支持单条）
+     * @return array{type:string, columns?:array, rows?:array, row_count?:int, truncated?:bool, affected?:int}
+     *
+     * @throws \InvalidArgumentException SQL为空或包含多条语句
+     */
+    public function executeSql(string $sql): array
+    {
+        $sql = trim($sql);
+        if ($sql === '') {
+            throw new \InvalidArgumentException('SQL语句不能为空');
+        }
+
+        $sql = rtrim($sql, ';');
+
+        if (str_contains($this->stripLiterals($sql), ';')) {
+            throw new \InvalidArgumentException('一次只能执行一条SQL语句');
+        }
+
+        if (preg_match('/^\s*('.self::QUERY_KEYWORDS.')\b/i', $sql, $matches)) {
+            return $this->executeQuery($sql, strtoupper($matches[1]));
+        }
+
+        return ['type' => 'execute', 'affected' => DB::affectingStatement($sql)];
+    }
+
+    /**
+     * 执行查询类语句并返回结果集
+     *
+     * SELECT 且未显式写 LIMIT 时包裹子查询限制返回量，防止大结果集占用过多内存；
+     * 结果超过上限时截断并标记 truncated。
+     *
+     * @param  string  $sql  查询语句
+     * @param  string  $keyword  语句首关键字（大写）
+     * @return array{type:string, columns:array, rows:array, row_count:int, truncated:bool}
+     */
+    protected function executeQuery(string $sql, string $keyword): array
+    {
+        if ($keyword === 'SELECT' && ! preg_match('/\blimit\b/i', $this->stripLiterals($sql))) {
+            $sql = 'SELECT * FROM ('.$sql.') AS cmspro_sql_wrapper LIMIT '.(self::SQL_MAX_ROWS + 1);
+        }
+
+        $rows = array_map(fn ($row) => (array) $row, DB::select($sql));
+
+        $truncated = count($rows) > self::SQL_MAX_ROWS;
+        if ($truncated) {
+            $rows = array_slice($rows, 0, self::SQL_MAX_ROWS);
+        }
+
+        $columns = isset($rows[0]) ? array_keys($rows[0]) : [];
+
+        return [
+            'type' => 'query',
+            'columns' => $columns,
+            'rows' => $rows,
+            'row_count' => count($rows),
+            'truncated' => $truncated,
+        ];
+    }
+
+    /**
+     * 去除SQL中的字符串字面量与反引号标识符
+     *
+     * 用于关键词判断，避免字面量或标识符中的关键词（如值为"limit"的字符串）干扰判断。
+     */
+    protected function stripLiterals(string $sql): string
+    {
+        $sql = (string) preg_replace("/'(?:[^'\\\\]|\\\\.)*'/s", "''", $sql);
+        $sql = (string) preg_replace("/\"(?:[^\"\\\\]|\\\\.)*\"/s", '""', $sql);
+
+        return (string) preg_replace('/`[^`]*`/', '', $sql);
     }
 
     public function isSystemTable(string $table): bool

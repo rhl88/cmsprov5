@@ -15,7 +15,8 @@ class BuildUpgrade extends Command
                             {--from-commit= : 从指定 git commit 开始收集变更}
                             {--dry-run : 仅输出变更清单，不生成文件}
                             {--force : 跳过交互确认，已存在时自动覆盖}
-                            {--no-baseline : 不更新 baseline.json（测试构建时使用）}';
+                            {--no-baseline : 不更新 baseline.json（测试构建时使用）}
+                            {--program : 构建完整程序包（不含 vendor，vendor 由部署方通过 vendor.zip 单独部署），供单文件在线安装器使用}';
 
     protected $description = '生成代码升级包（cmspro格式），与VersionManager应用对齐';
 
@@ -40,6 +41,35 @@ class BuildUpgrade extends Command
         'app/Apps/',
     ];
 
+    /**
+     * 完整程序包（--program）排除清单：与升级包清单的差异是保留 app/Apps/（内置应用），
+     * 排除 vendor/（由部署方通过 vendor.zip 单独部署），其余运行时/敏感内容仍排除
+     */
+    private array $programExcludePatterns = [
+        '.env', '.env.*',
+        'node_modules/',
+        'storage/',
+        // Laravel 运行时缓存：由 package:discover / config:cache 依据部署环境自动生成，
+        // 打包分发会把开发环境 ServiceProvider 清单覆盖到目标服务器导致全站 500
+        'bootstrap/cache/',
+        // vendor 不随程序包分发：由部署方通过 vendor.zip 单独下载部署（与程序包解耦，
+        // 大幅缩小程序包体积；vendor 为纯 PHP 跨平台通用，见项目记忆）
+        'vendor/',
+        'public/Uploads/',
+        'public/apps/',
+        'public/uploads/',
+        // 安装引导文件不随包分发（setup.php 由用户单独上传；install.php/install.md 属运行系统，
+        // 程序包解压部署后需携带，供用户访问 install.php 完成传统安装）
+        'public/setup.php',
+        'tests/',
+        // Python 运行时产物（如 CmsproVideoanalysis 的 PythonAsr/venv，体积巨大且可本地重建）
+        'venv/',
+        '__pycache__/',
+        '*.log', '.git/',
+        '.phpunit.result.cache',
+        'composer.lock',
+    ];
+
     private array $protectedFiles = [
         '.env', '.env.production', '.env.backup',
         'config/auth.php',
@@ -53,17 +83,24 @@ class BuildUpgrade extends Command
         $this->upgradeRoot = storage_path('upgrades');
 
         $toVersion = $this->argument('to_version');
+
+        if (!$this->validateVersion($toVersion)) {
+            $this->error("目标版本号格式无效：{$toVersion}，应为语义化版本号如 5.1.0");
+            return self::FAILURE;
+        }
+
+        // 完整程序包模式：产物为项目根目录原始相对路径的整树 zip，
+        // 与变更升级包（files/add|modify/delete 结构）完全不同，入口即分叉
+        if ($this->option('program')) {
+            return $this->buildProgramPackage($toVersion, (bool) $this->option('force'));
+        }
+
         $fromVersion = $this->option('from') ?? $this->detectFromVersion();
         $type = $this->option('type');
         $description = $this->option('desc') ?? '';
         $fromCommit = $this->option('from-commit');
         $dryRun = $this->option('dry-run');
         $force = $this->option('force');
-
-        if (!$this->validateVersion($toVersion)) {
-            $this->error("目标版本号格式无效：{$toVersion}，应为语义化版本号如 5.1.0");
-            return self::FAILURE;
-        }
 
         if (!$this->validateVersion($fromVersion)) {
             $this->error("源版本号格式无效：{$fromVersion}");
@@ -162,6 +199,65 @@ class BuildUpgrade extends Command
 
         $latest = $packages->first();
         return $latest ? $latest['to'] : config('app.version', '0.0.0');
+    }
+
+    /**
+     * 构建完整程序包（--program）
+     *
+     * 供 Versionsvr 发布及单文件在线安装器（public/install.php）下载使用。
+     * 包内为项目根目录原始相对路径（无 files/add|modify 结构、无 upgrade.json），
+     * 含 vendor/ 与 app/Apps/（内置应用），解压覆盖到站点根目录后即可运行，免 Composer。
+     */
+    private function buildProgramPackage(string $toVersion, bool $force): int
+    {
+        $packageName = "cmspro-{$toVersion}-program";
+        $zipPath = $this->upgradeRoot . "/{$packageName}.zip";
+
+        if (File::exists($zipPath)) {
+            if (!$force && !$this->confirm("程序包 {$zipPath} 已存在，是否覆盖？")) {
+                $this->info('已取消。');
+                return self::SUCCESS;
+            }
+            File::delete($zipPath);
+        }
+
+        $this->info("正在构建完整程序包 {$packageName}.zip（不含 vendor，vendor 由部署方单独下载部署）...");
+        File::ensureDirectoryExists($this->upgradeRoot);
+
+        $zip = new \ZipArchive();
+        $result = $zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        if ($result !== true) {
+            $this->error("无法创建ZIP文件：{$zipPath}（错误码：{$result}）");
+            return self::FAILURE;
+        }
+
+        $fileCount = 0;
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($this->codeRoot, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::LEAVES_ONLY
+        );
+
+        foreach ($iterator as $file) {
+            if (!$file->isFile()) continue;
+
+            $relativePath = str_replace('\\', '/', substr($file->getPathname(), strlen($this->codeRoot) + 1));
+            if ($this->shouldExclude($relativePath, $this->programExcludePatterns)) continue;
+
+            $zip->addFile($file->getPathname(), $relativePath);
+            $fileCount++;
+        }
+
+        $zip->close();
+
+        $checksum = 'sha256:' . hash_file('sha256', $zipPath);
+
+        $this->info("完整程序包构建完成：{$zipPath}");
+        $this->info("文件数：{$fileCount}");
+        $this->info('大小：' . $this->formatBytes((int) filesize($zipPath)));
+        $this->info("SHA256 校验值：{$checksum}");
+        $this->line('请通过 Versionsvr「上传程序包」录入对应版本记录（program_package_path / program_package_size）。');
+
+        return self::SUCCESS;
     }
 
     private function validateVersion(string $version): bool
@@ -594,14 +690,16 @@ class BuildUpgrade extends Command
         return implode("\n", $lines);
     }
 
-    private function shouldExclude(string $file): bool
+    private function shouldExclude(string $file, ?array $patterns = null): bool
     {
+        $patterns = $patterns ?? $this->excludePatterns;
+
         // 排除根目录下的 PHP 文件（测试遗留文件）
         if (!str_contains($file, '/') && str_ends_with($file, '.php')) {
             return true;
         }
 
-        foreach ($this->excludePatterns as $pattern) {
+        foreach ($patterns as $pattern) {
             if (str_starts_with($pattern, '*.')) {
                 if (str_ends_with($file, substr($pattern, 1))) return true;
             } elseif (str_ends_with($pattern, '/')) {

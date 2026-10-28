@@ -229,21 +229,27 @@ class ConfigController extends Controller
                 $iconClass = 'layui-icon layui-icon-'.strtolower($icon);
             }
 
+            // 菜单类型(type=2)且配置了路径的节点保持"菜单"可点击行为：
+            // 即使存在子菜单也不降级为目录(type=0)，点击时和子菜单一样在多选项卡中打开其路径
+            $isClickableMenu = $type === 2 && ! empty($item['path']);
+
             $menuNode = [
                 'id' => (string) $item['id'],
                 'title' => $item['name'],
                 'icon' => $iconClass,
-                'type' => $children ? 0 : 1,
+                'type' => ($children && ! $isClickableMenu) ? 0 : 1,
             ];
 
             if ($children) {
                 $menuNode['children'] = $children;
             }
 
-            if (! $children && $type === 2 && ! empty($item['path'])) {
+            if ($isClickableMenu) {
                 $href = $item['path'];
                 $resolvedHref = isset($pathMap[$href]) ? $pathMap[$href] : $href;
-                $menuNode['openType'] = '_iframe';
+                // 打开方式：_iframe-嵌套网页（默认） _component-路由模式 _blank-新建窗口 _layer-弹窗网页
+                $openType = $item['open_type'] ?? '_iframe';
+                $menuNode['openType'] = in_array($openType, ['_component', '_blank', '_layer'], true) ? $openType : '_iframe';
                 $menuNode['href'] = $resolvedHref;
                 if ($resolvedHref === '/admin/dashboard') {
                     $menuNode['id'] = '10';

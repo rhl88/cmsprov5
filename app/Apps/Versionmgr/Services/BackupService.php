@@ -257,6 +257,17 @@ class BackupService
             $zip->extractTo($tempDir);
             $zip->close();
 
+            // 缺陷二修复：手动回滚等场景外部可能传入空 upgradeJson（restoreFromBackup($backupPath, [])），
+            // 导致 restoreCodeFiles 因 files 列表为空而两个 foreach 均不执行、代码根本不被恢复（假回滚）。
+            // 备份包内的 backup_manifest.json 在 createBackup 时已固化完整 files 结构，
+            // 故当外部未提供 files 时，从包内 manifest 读取补全，确保代码可被真正恢复。
+            if (empty($upgradeJson['files'])) {
+                $manifest = $this->readManifest($tempDir);
+                if ($manifest !== null) {
+                    $upgradeJson = $manifest;
+                }
+            }
+
             $this->restoreCodeFiles($tempDir . '/code', $upgradeJson);
 
             return true;
@@ -301,6 +312,27 @@ class BackupService
                 File::delete($targetFile);
             }
         }
+    }
+
+    /**
+     * 读取备份包内的 backup_manifest.json（含完整 files 结构与备份元信息）
+     *
+     * createBackup 打包时已将 files（modify/delete/add）等写入 manifest，
+     * 恢复时若外部未传 files，可从此文件回读，作为代码恢复清单的可信来源。
+     *
+     * @param string $extractDir 备份包解压后的临时目录
+     * @return array|null 解析成功返回 manifest 数组；文件不存在或解析失败返回 null
+     */
+    protected function readManifest(string $extractDir): ?array
+    {
+        $manifestFile = $extractDir . '/backup_manifest.json';
+        if (!File::exists($manifestFile)) {
+            return null;
+        }
+
+        $manifest = json_decode(File::get($manifestFile), true);
+
+        return is_array($manifest) ? $manifest : null;
     }
 
     public function restoreDatabase(string $backupZipPath): bool

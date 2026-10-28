@@ -26,6 +26,7 @@ class AdminMenu extends BaseModel
         'path',
         'code',
         'component',
+        'open_type',
         'permission_code',
         'type',
         'visible',

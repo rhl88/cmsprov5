@@ -46,10 +46,31 @@
             color: #999;
             line-height: 1.6;
         }
+        .error-btn {
+            margin-top: 24px;
+        }
+        .error-footer {
+            margin-top: 20px;
+            padding-top: 16px;
+            border-top: 1px solid #f0f0f0;
+            font-size: 12px;
+            color: #999;
+            line-height: 1.8;
+        }
+        .error-footer a {
+            color: #999;
+        }
+        .error-footer a:hover {
+            color: #5fb878;
+        }
     </style>
 </head>
 <body>
-@php $siteAnalytics = \App\Models\ConfigItem::where('code', 'site_analytics')->value('value'); @endphp
+@php
+    $siteAnalytics = \App\Models\ConfigItem::where('code', 'site_analytics')->value('value');
+    $siteCopyright = \App\Models\ConfigItem::where('code', 'site_copyright')->value('value');
+    $siteIcp = \App\Models\ConfigItem::where('code', 'site_icp')->value('value');
+@endphp
 @if($siteAnalytics)
 {!! $siteAnalytics !!}
 @endif
@@ -63,6 +84,17 @@
                     </div>
                     <div class="error-title">页面不存在</div>
                     <div class="error-desc">您访问的页面不存在或已被移除</div>
+                    <div class="error-btn">
+                        <a href="/" class="layui-btn"><i class="fa fa-home"></i> 返回首页</a>
+                    </div>
+                    <div class="error-footer">
+                        @if($siteCopyright)
+                            <div>{!! $siteCopyright !!}</div>
+                        @endif
+                        @if($siteIcp)
+                            <div><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">{{ $siteIcp }}</a></div>
+                        @endif
+                    </div>
                 </div>
             </div>
         </div>

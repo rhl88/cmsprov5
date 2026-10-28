@@ -47,6 +47,9 @@ class AdminUser extends Authenticatable
 
     protected $casts = [
         'status' => Status::class,
+        // 登录成功时以 now()（Carbon 实例）写入，读回时须还原为 Carbon，
+        // 否则 AuthService::getUser() 调用 last_login_at?->toDateTimeString() 会报错。
+        'last_login_at' => 'datetime',
         'password_changed_at' => 'datetime',
         'theme_settings' => 'array',
     ];

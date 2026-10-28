@@ -1,5 +1,5 @@
 # Versionmgr 应用导出排除规则
-# 参考：docs/CmsPro-v5-应用开发文档.md § 排除规则（.exportignore）
+# 参考：docs/规则技能包/rules/CmsPro-v5-应用开发文档.md § 排除规则（.exportignore）
 
 # 版本控制
 .git/

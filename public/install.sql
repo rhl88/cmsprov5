@@ -170,6 +170,7 @@ INSERT INTO `admin_permissions` (`id`, `name`, `code`, `module`, `app_id`, `stat
 (68, '编辑字段', 'admin.database.edit-field', 'database', NULL, 1, NOW(), NOW()),
 (69, '删除字段', 'admin.database.delete-field', 'database', NULL, 1, NOW(), NOW()),
 (70, '添加字段索引', 'admin.database.field-index', 'database', NULL, 1, NOW(), NOW()),
+(84, '执行SQL语句', 'admin.database.execute-sql', 'database', NULL, 1, NOW(), NOW()),
 (71, '查看前台用户列表', 'admin.front-user.index', 'front-user', NULL, 1, NOW(), NOW()),
 (72, '新增前台用户', 'admin.front-user.store', 'front-user', NULL, 1, NOW(), NOW()),
 (73, '查看前台用户详情', 'admin.front-user.show', 'front-user', NULL, 1, NOW(), NOW()),
@@ -193,6 +194,7 @@ CREATE TABLE IF NOT EXISTS `admin_menus` (
     `path` VARCHAR(255) DEFAULT NULL,
     `code` VARCHAR(100) DEFAULT NULL COMMENT '菜单编码（幂等标识）',
     `component` VARCHAR(255) DEFAULT NULL,
+    `open_type` VARCHAR(20) NOT NULL DEFAULT '_iframe' COMMENT '打开方式：_iframe-嵌套网页 _component-路由模式 _blank-新建窗口 _layer-弹窗网页',
     `permission_code` VARCHAR(100) DEFAULT NULL,
     `type` TINYINT UNSIGNED NOT NULL DEFAULT 2 COMMENT '1-目录 2-菜单 3-按钮',
     `visible` TINYINT UNSIGNED NOT NULL DEFAULT 1,
@@ -327,7 +329,8 @@ INSERT INTO `admin_role_permissions` (`role_id`, `permission_id`, `create_time`,
 (1, 80, NOW(), NOW()),
 (1, 81, NOW(), NOW()),
 (1, 82, NOW(), NOW()),
-(1, 83, NOW(), NOW());
+(1, 83, NOW(), NOW()),
+(1, 84, NOW(), NOW());
 
 -- 角色-菜单关联表
 CREATE TABLE IF NOT EXISTS `admin_role_menus` (

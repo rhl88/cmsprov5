@@ -169,6 +169,7 @@ return new class extends Migration
                 $table->string('icon', 100)->nullable();
                 $table->string('path', 255)->nullable();
                 $table->string('component', 255)->nullable();
+                $table->string('open_type', 20)->default('_iframe')->comment('打开方式：_iframe-嵌套网页 _component-路由模式 _blank-新建窗口 _layer-弹窗网页');
                 $table->string('permission_code', 100)->nullable();
                 $table->unsignedTinyInteger('type')->default(2)->comment('1-目录 2-菜单 3-按钮');
                 $table->unsignedTinyInteger('visible')->default(1);

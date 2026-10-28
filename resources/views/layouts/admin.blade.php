@@ -155,6 +155,7 @@
             </ul>
             <div id="control" class="layui-layout-control"></div>
             <ul class="layui-nav layui-layout-right">
+                <li class="layui-nav-item layui-hide-xs"><a href="javascript:;" class="menuSearch layui-icon layui-icon-search" title="搜索菜单"></a></li>
                 <li class="layui-nav-item layui-hide-xs"><a href="{{ url('/') }}" class="layui-icon layui-icon-website" target="_blank"></a></li>
                 <li class="layui-nav-item notify-item layui-hide-xs">
                     <a href="javascript:;" id="notifyBell" title="通知">
@@ -427,7 +428,7 @@
     })();
     </script>
     <script>
-    layui.use(['element', 'toast', 'admin', 'form', 'jquery', 'button', 'popup'], function() {
+    layui.use(['element', 'toast', 'admin', 'form', 'jquery', 'button', 'popup', 'menuSearch'], function() {
         var toast = layui.toast;
         var $ = layui.jquery;
         var form = layui.form;
@@ -480,8 +481,70 @@
         });
 
         // 加时间戳防止浏览器缓存旧配置（配合后端 no-store 头双保险）
+        // 注意：内核 apply() 不再自动注册 menuSearch（历史上与下方定制版叠加出两个面板），
+        // 菜单搜索统一由下方 layui.menuSearch.render 注册，全局唯一入口
         admin.setConfigurationPath("{{ url('/api/admin/config.json') }}?time=" + Date.now());
         admin.render();
+
+        // 菜单搜索：预取当前用户可见的后台菜单树（与侧边栏菜单同源、同权限过滤），供 menuSearch 组件过滤
+        var menuSearchData = [];
+        $.ajax({
+            url: '{{ url('/api/admin/menus.json') }}',
+            type: 'GET',
+            dataType: 'json',
+            success: function(res) {
+                if (Array.isArray(res)) {
+                    menuSearchData = res;
+                }
+            }
+        });
+
+        // 搜索结果为目录时定位侧边栏：切换到目录所属系统菜单（多系统模式），逐层展开父级并高亮该目录
+        // 手法与 highlightCurrentMenu 一致（PearAdmin 未暴露 sideMenu，selectItem 在手风琴模式下不完全可控）
+        function locateSideMenu(menuId) {
+            var $a = $('#sideMenu a[menu-id="' + menuId + '"]');
+            if (!$a.length) {
+                return;
+            }
+            var $parentUl = $a.closest('ul[pear-id]');
+            if ($parentUl.length) {
+                $('#sideMenu .pear-nav-tree').css({display: 'none'});
+                $parentUl.css({display: 'block'});
+                var pearId = $parentUl.attr('pear-id');
+                $('#control .pear-nav-control').find('.layui-this').removeClass('layui-this');
+                $('#control .pear-nav-control').find('[pear-id="' + pearId + '"]').addClass('layui-this');
+            }
+            $('#sideMenu .pear-nav-tree').find('.layui-this').removeClass('layui-this');
+            $a.parents('.layui-nav-child').each(function() {
+                $(this).css({display: 'block', height: 'auto', overflow: ''});
+                $(this).parent('li, dd').addClass('layui-nav-itemed');
+            });
+            $a.parent().addClass('layui-this');
+        }
+
+        // 顶栏搜索图标点击弹出菜单搜索面板（菜单数据未加载完成时显示"暂无信息"，重开面板即恢复）
+        layui.menuSearch.render({
+            elem: '.menuSearch',
+            dataProvider: function() {
+                return menuSearchData;
+            },
+            select: function(item) {
+                // 目录节点（type=0，无路径）：定位侧边栏目录并展开；其余按菜单打开方式打开页面
+                if (String(item.type) === '0' || !item.url || item.url === 'undefined') {
+                    locateSideMenu(item.id);
+                    return;
+                }
+                // 打开方式口径与侧边栏菜单一致：_iframe 嵌套网页（默认）/ _component 路由模式走多选项卡，
+                // _blank 新建窗口，_layer 弹窗网页（80%×80% 可最大化），见 CmsPro-v5-应用开发文档「菜单打开方式」
+                if (item.openType === '_blank') {
+                    window.open(item.url, '_blank');
+                } else if (item.openType === '_layer') {
+                    layer.open({ type: 2, title: item.title, content: item.url, area: ['80%', '80%'], maxmin: true });
+                } else {
+                    PearAdmin.changePage({ id: item.id, title: item.title, url: item.url, type: item.openType || '_iframe', close: true });
+                }
+            }
+        });
 
         function highlightCurrentMenu() {
             var currentPath = window.location.pathname;
@@ -715,12 +778,15 @@
                     });
                 }
             } else {
-                if (!data.notifications.length) {
+                // 面板为未读口径：panel 返回最新 10 条通知（含已读），过滤后只显示未读；
+                // 点击通知或「全部已读」后由 loadPanel 重新拉取，已读条目随之收敛消失。
+                var unreadNotices = data.notifications.filter(function(n) { return !n.is_read; });
+                if (!unreadNotices.length) {
                     html = '<div class="notify-empty">暂无通知</div>';
                 } else {
-                    data.notifications.forEach(function(n) {
+                    unreadNotices.forEach(function(n) {
                         if (!window.hasPermission(n.permission_code)) return;
-                        html += '<div class="notify-entry' + (n.is_read ? '' : ' unread') + '" data-id="' + esc(n.id) + '" data-link="' + esc(n.link || '') + '">' +
+                        html += '<div class="notify-entry unread" data-id="' + esc(n.id) + '" data-link="' + esc(n.link || '') + '">' +
                             '<span class="n-dot" style="background:' + (LEVEL_COLORS[n.level] || LEVEL_COLORS.info) + '"></span>' +
                             '<span class="n-title">' + esc(n.title) + '</span></div>';
                     });
@@ -797,14 +863,21 @@
                 var $entry = $(this);
                 var id = $entry.data('id'), key = $entry.data('key'), link = $entry.data('link');
                 if (id) {
-                    $.post('/api/admin/notifications/' + id + '/read', function(res) { if (!res || res.code !== 0) return; refreshBadge(); });
-                    $entry.removeClass('unread');
+                    $.post('/api/admin/notifications/' + id + '/read', function(res) {
+                        if (!res || res.code !== 0) return;
+                        refreshBadge();
+                        if (panelLoaded) loadPanel();
+                    });
                 }
                 if (key) {
                     $.post('/api/admin/notifications/todo-read', {
                         key: key,
                         count: parseInt($entry.find('.n-count').text(), 10) || 0
-                    }, function(res) { if (!res || res.code !== 0) return; refreshBadge(); });
+                    }, function(res) {
+                        if (!res || res.code !== 0) return;
+                        refreshBadge();
+                        if (panelLoaded) loadPanel();
+                    });
                 }
                 if (link) {
                     openLinkLayer($entry.find('.n-title').text(), link);

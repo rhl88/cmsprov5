@@ -6,6 +6,8 @@ use App\Apps\Versionmgr\Models\SystemVersion;
 use App\Apps\Versionmgr\Models\UpgradePackage;
 use App\Apps\Versionmgr\Support\AppPathHelper;
 use App\Http\Responses\ApiResponse;
+use App\Models\AppModel;
+use App\Services\AppMarketService;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -31,6 +33,36 @@ class UpgradeService
         $this->versionCheckService = $versionCheckService;
     }
 
+    /**
+     * 校验版本管理应用自身是否为最新版本。
+     *
+     * 系统升级（代码部署、数据库迁移）由本应用执行，若应用自身存在新版本，
+     * 旧版应用的升级逻辑缺陷可能影响系统升级流程，因此升级前强制拦截，
+     * 引导管理员先在「应用管理」中升级本应用。
+     *
+     * @return array|null 有新版本时返回拦截错误（ApiResponse::error 结构）；
+     *                     无更新、市场未启用或市场不可达时返回 null 放行，
+     *                     不因外部依赖故障阻塞系统升级
+     */
+    protected function ensureAppSelfUpToDate(): ?array
+    {
+        $app = AppModel::where('app_id', 'versionmgr')->first();
+        if (!$app) {
+            // 应用安装记录缺失属异常环境，不在本环节处理
+            return null;
+        }
+
+        $updateInfo = app(AppMarketService::class)->checkAppUpdate('versionmgr', $app->version);
+        if (!$updateInfo) {
+            return null;
+        }
+
+        return ApiResponse::error(
+            60020,
+            "检测到版本管理应用有新版本 v{$updateInfo['version']}，请先在「应用管理」中升级该应用后再执行系统升级"
+        );
+    }
+
     public function startUpgrade(string $targetVersion = ''): array
     {
         // 升级过程涉及备份、解压、文件复制等大内存操作，提高限制
@@ -48,6 +80,12 @@ class UpgradeService
         $activeStatuses = ['pending', 'running', 'rolling_back'];
         if ($task && in_array($task['status'], $activeStatuses)) {
             return ApiResponse::error(60013, '当前有升级任务正在执行');
+        }
+
+        // 应用自身版本前置校验：存在新版本时拦截系统升级，引导先升级本应用
+        $selfCheckError = $this->ensureAppSelfUpToDate();
+        if ($selfCheckError !== null) {
+            return $selfCheckError;
         }
 
         // 无活跃任务，清除残留锁和残留任务文件
@@ -180,6 +218,12 @@ class UpgradeService
         }
         if ($package->status !== 1) {
             return ApiResponse::error(60001, '该升级包已禁用');
+        }
+
+        // 应用自身版本前置校验：存在新版本时拦截系统升级，引导先升级本应用
+        $selfCheckError = $this->ensureAppSelfUpToDate();
+        if ($selfCheckError !== null) {
+            return $selfCheckError;
         }
 
         $current = SystemVersion::getCurrentVersion();
@@ -546,8 +590,6 @@ class UpgradeService
             return;
         }
 
-        $relativePath = str_replace(base_path() . '/', '', $migrationPath);
-
         $migrationFiles = File::glob($migrationPath . '/*.php');
         sort($migrationFiles);
 
@@ -563,14 +605,25 @@ class UpgradeService
             return;
         }
 
+        // 直接传绝对路径并启用 --realpath：Windows 下存储路径为反斜杠形式，
+        // 若按相对路径剥离前缀（str_replace(base_path() . '/', ...)）会因分隔符
+        // 不匹配而失效，导致 migrate --path 收到无效路径、迁移静默跳过
+        // （与框架 DeployUpgrade::executeMigrate 的修复方式保持一致）
         Artisan::call('migrate', [
-            '--path' => $relativePath,
+            '--path' => $migrationPath,
+            '--realpath' => true,
             '--force' => true,
         ]);
 
         $output = Artisan::output();
         if (str_contains($output, 'ErrorException') || str_contains($output, 'SQLSTATE')) {
             throw new \RuntimeException('数据库迁移执行失败：' . $output);
+        }
+
+        // 防御：上方已确认存在待执行迁移，若提示无可执行迁移，说明迁移路径
+        // 解析异常被静默跳过，必须显式失败触发回滚，而非假成功
+        if (str_contains($output, 'Nothing to migrate')) {
+            throw new \RuntimeException('数据库迁移被静默跳过（Nothing to migrate），迁移路径异常：' . $migrationPath);
         }
     }
 

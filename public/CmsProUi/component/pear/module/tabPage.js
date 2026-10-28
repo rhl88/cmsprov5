@@ -256,8 +256,26 @@ layui.define(['jquery', 'element', 'dropdown'], function (exports) {
 	}
 
 	/**
-	 * @since Pear Admin 4.0
+	 * _component 片段脚本执行：layui element.tabAdd/createTab 使用原生 DOM 拼接注入，
+	 * 内联 <script> 不会执行；这里把容器内脚本节点按文档顺序重建执行
+	 * （替换原节点，外链 async=false 保证按序），对齐 iframe 加载页面的脚本语义。
 	 */
+	function execPageScripts(container) {
+		if (!container || !container.querySelectorAll) {
+			return;
+		}
+		var nodes = Array.prototype.slice.call(container.querySelectorAll("script"));
+		nodes.forEach(function (original) {
+			var script = document.createElement("script");
+			Array.prototype.forEach.call(original.attributes, function (attribute) {
+				script.setAttribute(attribute.name, attribute.value);
+			});
+			script.async = false;
+			script.textContent = original.textContent;
+			original.parentNode.replaceChild(script, original);
+		});
+	}
+
 	tabPage.prototype.changePage = function (opt, time) {
 
 		var title = `<span class="pear-tab-page-active"></span>
@@ -290,6 +308,7 @@ layui.define(['jquery', 'element', 'dropdown'], function (exports) {
 							title: title,
 							content: `<div id="${opt.id}" type="${opt.type}" data-frameid="${opt.id}" src="${opt.url}">${data}</div>`,
 						});
+						execPageScripts(document.getElementById(opt.id));
 					},
 					error: function (xhr, textstatus, thrown) {
 						return layer.msg('Status:' + xhr.status + '，' + xhr.statusText + '，请稍后再试！');
@@ -344,6 +363,7 @@ layui.define(['jquery', 'element', 'dropdown'], function (exports) {
 								title: title,
 								content: `<div id="${opt.id}" type="${opt.type}" data-frameid="${opt.id}" src="${opt.url}">${data}</div>`,
 							});
+							execPageScripts(document.getElementById(opt.id));
 						},
 						error: function (xhr, textstatus, thrown) {
 							return layer.msg('Status:' + xhr.status + '，' + xhr.statusText + '，请稍后再试！');

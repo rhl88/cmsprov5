@@ -52,6 +52,21 @@
         cursor: pointer;
         transition: all 0.2s;
         background: #fff;
+        position: relative;
+    }
+    .app-cards .app-card .featured-badge {
+        position: absolute;
+        top: -6px;
+        right: -6px;
+        background: linear-gradient(135deg, #f97316, #ef4444);
+        color: #fff;
+        font-size: 10px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 8px 8px 8px 2px;
+        line-height: 1.5;
+        white-space: nowrap;
+        box-shadow: 0 2px 4px rgba(239, 68, 68, 0.3);
     }
     .app-cards .app-card:hover {
         border-color: #5fb878;
@@ -91,6 +106,7 @@
 </head>
 <body>
 <div class="pear-container">
+    @if(auth()->user()->isSuperAdmin())
     <div class="layui-card" style="padding: 10px;">
         <div class="layui-row layui-col-space15" style="padding: 10px;">
             <div class="layui-col-md8">
@@ -120,6 +136,7 @@
             </div>
         </div>
     </div>
+    @endif
 
     <div class="layui-row layui-col-space15" style="padding: 10px;">
         <div class="layui-col-md3">
@@ -172,7 +189,7 @@
                 </tr>
                 <tr>
                     <td class="label">用户角色</td>
-                    <td class="value" id="info-role">{{ auth()->user()->roles->first()->name ?? '未分配' }}</td>
+                    <td class="value" id="info-role">{{ auth()->user()->roles->pluck('name')->join('、') ?: '未分配' }}</td>
                     <td class="label">最后登录</td>
                     <td class="value" id="info-last-login">{{ auth()->user()->last_login_at ?? '-' }}</td>
                 </tr>
@@ -219,6 +236,7 @@
             }
         });
 
+        @if(auth()->user()->isSuperAdmin())
         // HTML 转义，防止远程内容注入
         function escapeHtml(str) {
             if (str === null || str === undefined) {
@@ -396,11 +414,45 @@
                         $appCards.html(html);
                         limitCardsToTwoRows();
                     } else {
-                        $appCards.html('<p style="color: #bbb; font-size: 13px; width: 100%;">所有可用应用均已安装</p>');
+                        // 本地无未安装应用时，回退展示应用市场推荐应用（is_featured），点击前往应用市场
+                        loadMarketFeaturedApps();
                     }
                 },
                 error: function() {
                     $appCards.html('<p style="color: #f5576c; font-size: 13px; width: 100%;">应用加载失败</p>');
+                }
+            });
+        }
+
+        // 市场推荐应用（is_featured，口径与应用市场列表页"推荐"徽标一致）：
+        // 本地无未安装应用时展示，卡片带"推荐"徽标，点击前往应用市场（不弹安装确认——市场应用需走购买/远程安装流程）
+        function loadMarketFeaturedApps() {
+            $.ajax({
+                url: '/api/admin/market/apps',
+                type: 'GET',
+                data: {page: 1, per_page: 50},
+                dataType: 'json',
+                timeout: 8000,
+                success: function(res) {
+                    if (res.code === 0 && res.data && res.data.items && res.data.items.length) {
+                        var featured = $.grep(res.data.items, function(app) { return app.is_featured; });
+                        var list = featured.length ? featured : res.data.items.slice(0, 8);
+                        var html = '';
+                        $.each(list, function(i, app) {
+                            html += '<div class="app-card" data-type="market" title="前往应用市场查看：' + escapeHtml(app.description || app.name) + '">';
+                            html += '<div class="app-icon">' + renderAppIcon(app.icon, '') + '</div>';
+                            html += (app.is_featured ? '<div class="featured-badge">推荐</div>' : '');
+                            html += '<div class="app-name">' + escapeHtml(app.name) + '</div>';
+                            html += '</div>';
+                        });
+                        $appCards.html(html);
+                        limitCardsToTwoRows();
+                    } else {
+                        $appCards.html('<p style="color: #bbb; font-size: 13px; width: 100%;">所有可用应用均已安装</p>');
+                    }
+                },
+                error: function() {
+                    $appCards.html('<p style="color: #bbb; font-size: 13px; width: 100%;">所有可用应用均已安装</p>');
                 }
             });
         }
@@ -444,6 +496,11 @@
         // ============ 未安装应用点击安装：流程与应用列表页一致（确认 → 检测菜单终端 → 选安装位置 → 执行安装 → 询问启用） ============
         $appCards.on('click', '.app-card[data-type="uninstalled"]', function() {
             installFromDashboard($(this).data('app-id'), $(this).data('name'));
+        });
+
+        // 市场推荐应用点击：前往应用市场（复用应用市场入口同一逻辑）
+        $appCards.on('click', '.app-card[data-type="market"]', function() {
+            openAppMarket();
         });
 
         // 错误信息弹窗（与应用列表页口径一致）：长错误信息不会一闪而过，依赖应用未安装时追加市场引导
@@ -629,7 +686,9 @@
             });
         }
 
-        // 递归渲染菜单树：目录(type=1)渲染为分组标题，菜单(type=2)渲染为可点击项，深度决定缩进
+        // 递归渲染菜单树：菜单(type=2)配置了路径时渲染为可点击项（与侧边栏子菜单一致，点击在多选项卡中打开），
+        // 即便挂有子菜单也保持菜单行为不当作目录，子菜单继续缩进展示；
+        // 目录(type=1)或未配置路径的菜单(type=2)渲染为分组标题，深度决定缩进
         // 根节点判定：parent_id 为 0，或父节点不在当前集合内（应用顶层目录可能挂在系统菜单之下）
         function renderAppMenus(menus) {
             var ids = {};
@@ -655,13 +714,16 @@
                 var icon = menu.icon ? escapeHtml(menu.icon) : '';
                 var indent = depth > 0 ? 'padding-left: ' + (15 + depth * 12) + 'px;' : '';
                 var children = childrenMap[menu.id] || [];
-                if (menu.type === 1 && children.length) {
-                    html += '<div class="app-menu-group" style="' + indent + '">' + (icon ? '<i class="' + icon + '"></i> ' : '') + escapeHtml(menu.name) + '</div>';
-                    html += renderMenuLevel(children, childrenMap, depth + 1);
-                } else if (menu.type === 2 && menu.path) {
+                if (menu.type === 2 && menu.path) {
                     html += '<div class="app-menu-item" data-menu-id="' + menu.id + '" data-title="' + escapeHtml(menu.name) + '" data-url="' + escapeHtml(menu.path) + '" style="' + indent + '">';
                     html += '<i class="' + (icon || 'fa fa-caret-right') + '"></i>' + escapeHtml(menu.name);
                     html += '</div>';
+                    if (children.length) {
+                        html += renderMenuLevel(children, childrenMap, depth + 1);
+                    }
+                } else if (children.length) {
+                    html += '<div class="app-menu-group" style="' + indent + '">' + (icon ? '<i class="' + icon + '"></i> ' : '') + escapeHtml(menu.name) + '</div>';
+                    html += renderMenuLevel(children, childrenMap, depth + 1);
                 }
             });
             return html;
@@ -716,6 +778,7 @@
             }
         });
     });
+    @endif
 </script>
 </body>
 </html>

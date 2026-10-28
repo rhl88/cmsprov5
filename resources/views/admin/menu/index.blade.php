@@ -362,7 +362,7 @@
                 type: 2,
                 title: '新增菜单',
                 shade: 0.1,
-                area: ['750px', '642px'],
+                area: ['750px', '590px'],
                 content: '/admin/menu/form?parent_id=' + parentId + '&terminal=' + currentTerminal
             });
         };
@@ -372,7 +372,7 @@
                 type: 2,
                 title: '编辑菜单：' + obj.data.name,
                 shade: 0.1,
-                area: ['750px', '642px'],
+                area: ['750px', '590px'],
                 content: '/admin/menu/form?id=' + obj.data.id + '&terminal=' + currentTerminal
             });
         };

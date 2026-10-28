@@ -28,7 +28,10 @@ return new class extends Migration
                 $table->unique(['version', 'build']);
                 $table->index('status');
             });
-            DB::statement("ALTER TABLE `app_versionmgr_system_version` COMMENT '版本管理-系统版本记录表'");
+            // 表注释为 MySQL 专有语法，SQLite（测试内存库）不支持，需按驱动判断
+            if (DB::connection()->getDriverName() === 'mysql') {
+                DB::statement("ALTER TABLE `app_versionmgr_system_version` COMMENT '版本管理-系统版本记录表'");
+            }
         }
 
         if (!Schema::hasTable('app_versionmgr_upgrade_package')) {
@@ -50,7 +53,9 @@ return new class extends Migration
                 $table->index(['from_version', 'to_version']);
                 $table->index('status');
             });
-            DB::statement("ALTER TABLE `app_versionmgr_upgrade_package` COMMENT '版本管理-升级包表'");
+            if (DB::connection()->getDriverName() === 'mysql') {
+                DB::statement("ALTER TABLE `app_versionmgr_upgrade_package` COMMENT '版本管理-升级包表'");
+            }
         }
 
         if (!Schema::hasTable('app_versionmgr_skip_record')) {
@@ -63,7 +68,9 @@ return new class extends Migration
 
                 $table->unique(['version', 'build']);
             });
-            DB::statement("ALTER TABLE `app_versionmgr_skip_record` COMMENT '版本管理-跳过升级记录表'");
+            if (DB::connection()->getDriverName() === 'mysql') {
+                DB::statement("ALTER TABLE `app_versionmgr_skip_record` COMMENT '版本管理-跳过升级记录表'");
+            }
         }
     }
 

@@ -89,6 +89,39 @@ class AppMarketService
                 return ApiResponse::error(50012, '应用市场服务不可用1');
             }
 
+            // 对 items 按请求排序参数重排，忽略 is_featured 优先级（推荐不再混排在前面）
+            if (!empty($data['items']) && is_array($data['items'])) {
+                $items = $data['items'];
+                $sort = $params['sort'] ?? 'updated';
+                $asc = ($params['order'] ?? 'desc') === 'asc';
+
+                $sortFieldMap = [
+                    'updated'   => 'updated_at',
+                    'created'   => 'created_at',
+                    'downloads' => 'downloads',
+                    'views'     => 'view_count',
+                    'rating'    => 'rating',
+                ];
+                $field = $sortFieldMap[$sort] ?? 'updated_at';
+
+                usort($items, function ($a, $b) use ($field, $asc) {
+                    if (in_array($field, ['downloads', 'view_count'])) {
+                        $va = (int)($a[$field] ?? 0);
+                        $vb = (int)($b[$field] ?? 0);
+                        return $asc ? $va - $vb : $vb - $va;
+                    } elseif ($field === 'rating') {
+                        $va = (float)($a[$field] ?? 0);
+                        $vb = (float)($b[$field] ?? 0);
+                        return $asc ? $va <=> $vb : $vb <=> $va;
+                    } else {
+                        return $asc
+                            ? ($a[$field] ?? '') <=> ($b[$field] ?? '')
+                            : ($b[$field] ?? '') <=> ($a[$field] ?? '');
+                    }
+                });
+                $data['items'] = $items;
+            }
+
             return ApiResponse::success($data);
         } catch (\Throwable $e) {
             Log::error('应用市场请求失败', ['error' => $e->getMessage()]);

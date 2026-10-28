@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Http\Responses\ApiResponse;
 use App\Models\AdminUser;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
 
 class AuthService
@@ -90,6 +91,46 @@ class AuthService
         $this->hookManager()->doAction('admin.after_password_changed', $user);
 
         return ApiResponse::success(null, '密码修改成功');
+    }
+
+    /**
+     * 更新本人资料（个人中心专属，仅作用于登录者本人）
+     */
+    public function updateProfile(AdminUser $user, array $data): array
+    {
+        $user->update([
+            'name' => $data['name'],
+            'email' => $data['email'] ?? null,
+            'phone' => $data['phone'] ?? null,
+        ]);
+
+        // 资料更新后钩子：用于同步外部系统、变更审计
+        $this->hookManager()->doAction('admin.after_profile_updated', $user);
+
+        return ApiResponse::success(null, '保存成功');
+    }
+
+    /**
+     * 更新本人头像
+     *
+     * 统一走 AttachmentService 头像上传（固定文件名覆盖写入、保留完整上传回溯信息），
+     * 上传成功后再更新本人 avatar 字段，遵循系统上传规范。
+     */
+    public function updateAvatar(AdminUser $user, UploadedFile $file, array $trace = []): array
+    {
+        $result = app(AttachmentService::class)->uploadAvatar($file, 'admin', $trace);
+
+        if ($result['code'] !== 0) {
+            return $result;
+        }
+
+        $attachment = $result['data'];
+        $user->update(['avatar' => $attachment->url]);
+
+        // 头像更新后钩子：用于清理旧头像、刷新 CDN 缓存
+        $this->hookManager()->doAction('admin.after_avatar_updated', $user);
+
+        return ApiResponse::success(['url' => $attachment->url], '头像已更新');
     }
 
     public function refresh(AdminUser $user): array

@@ -16,7 +16,8 @@ use Illuminate\Support\Facades\DB;
  * - 根域名（如 xx.com）：跳转到 www.xx.com
  * - 未绑定的子域名（如 b.xx.com）：跳转到 www.xx.com
  *
- * 主域名来源：.env 的 APP_URL（与 main_url() 辅助函数保持一致）。
+ * 主域名来源：优先取后台"主域名"配置（config_items.code = main_domain），
+ * 未配置时回退 .env 的 APP_URL（与 main_url() 辅助函数保持一致）。
  * 主域名已以 www. 开头时直接作为目标；否则加 www. 前缀。
  *
  * 跳转状态码：
@@ -66,13 +67,13 @@ class ForceWwwRedirect
             return $this->pass($request, $next);
         }
 
-        // 从 APP_URL 提取主域名
-        $mainHost = parse_url(config('app.url'), PHP_URL_HOST);
+        // 解析主域名：优先取后台"主域名"配置，未配置时回退 .env 的 APP_URL
+        $mainHost = $this->resolveMainHost();
         if (! $mainHost) {
             return $this->pass($request, $next);
         }
 
-        // 目标 host：APP_URL 已 www. 开头则直接用，否则加 www. 前缀
+        // 目标 host：主域名已 www. 开头则直接用，否则加 www. 前缀
         $targetHost = str_starts_with($mainHost, 'www.') ? $mainHost : 'www.'.$mainHost;
 
         // 防御性：当前 host 已等于目标 host，放行
@@ -121,6 +122,61 @@ class ForceWwwRedirect
         } catch (\Throwable) {
             return false;
         }
+    }
+
+    /**
+     * 解析主域名
+     *
+     * 优先读取后台"主域名"配置（config_items.code = main_domain），
+     * 未配置或无法解析时回退 .env 的 APP_URL，保持与历史行为一致。
+     *
+     * @return string|null 规范化后的纯 host（不含协议与路径），无法解析时返回 null
+     */
+    protected function resolveMainHost(): ?string
+    {
+        $configured = $this->normalizeHost($this->configuredMainDomain());
+        if ($configured) {
+            return $configured;
+        }
+
+        $host = parse_url((string) config('app.url'), PHP_URL_HOST);
+
+        return is_string($host) && $host !== '' ? $host : null;
+    }
+
+    /**
+     * 读取后台"主域名"配置值（直接查表，避免依赖模型缓存）
+     */
+    protected function configuredMainDomain(): ?string
+    {
+        try {
+            $value = DB::table('config_items')
+                ->where('code', 'main_domain')
+                ->where('status', 1)
+                ->value('value');
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return is_string($value) ? $value : null;
+    }
+
+    /**
+     * 将主域名配置规范化为纯 host
+     *
+     * 兼容管理员误填协议或路径（如 https://cmspro.com/、cmspro.com/admin）的情况。
+     */
+    protected function normalizeHost(?string $value): ?string
+    {
+        $value = trim((string) $value);
+        if ($value === '') {
+            return null;
+        }
+
+        // 无协议时补 http:// 前缀，交给 parse_url 统一提取 host
+        $host = parse_url(str_contains($value, '://') ? $value : 'http://'.$value, PHP_URL_HOST);
+
+        return is_string($host) && $host !== '' ? $host : null;
     }
 
     /**

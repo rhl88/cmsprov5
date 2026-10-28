@@ -92,7 +92,8 @@ Versionmgr/
 │   └── AppPathHelper.php    # 应用内置路径解析助手（自足，兼容旧版本框架）
 ├── Jobs/UpgradeJob.php      # 升级队列任务（当前升级改为同步执行，任务类保留）
 ├── Models/                  # SystemVersion / UpgradePackage / SkipRecord
-├── Migrations/              # 建表迁移
+├── Migrations/              # 建表迁移（表注释 DDL 仅 MySQL 驱动执行）
+├── Tests/                   # 应用级测试（PHPUnit，sqlite 内存库兼容）
 └── Views/                   # dashboard / package / repair / history 视图
 ```
 
@@ -105,6 +106,7 @@ Versionmgr/
 - `skipVersion()` 写入跳过记录（`app_versionmgr_skip_record`），`is_skipped` 用于前端提示
 
 #### UpgradeService（升级）
+- `ensureAppSelfUpToDate()`：升级前校验应用自身版本——`versionmgr` 在应用市场存在新版本时，`startUpgrade()` 与 `upgradeByPackage()` 均返回 `60020` 拦截系统升级，引导先在「应用管理」升级本应用（市场未启用/不可达时放行，不因外部依赖故障阻塞升级）；仪表盘收到 `60020` 后弹窗提供「前往应用管理」快捷跳转
 - `startUpgrade()`：自动升级，未指定目标版本时取最新版本，同步分步执行整个升级路径
 - `upgradeByPackage()`：按升级包 ID 手动升级，服务端强制校验禁止降级与同版本重复升级
 - 单步升级流程（`executeUpgradeStep()`）：
@@ -113,7 +115,7 @@ Versionmgr/
   3. 执行升级前脚本（`scripts/before_upgrade.php`，可调用闭包）
   4. `BackupService::createBackup()` 备份代码文件与数据库（mysqldump，降级用 Laravel 流式备份）
   5. 应用代码文件（`files/add`、`files/modify`），含目录/文件可写性诊断
-  6. 执行数据库迁移（`migrations/` 目录，跳过已执行迁移，检测 SQLSTATE 错误）
+  6. 执行数据库迁移（`migrations/` 目录，跳过已执行迁移，检测 SQLSTATE 错误；以绝对路径 + `--realpath` 调用 `migrate`——Windows 下路径为反斜杠形式，按相对路径剥离前缀会因分隔符不匹配失效，导致迁移被静默跳过；并检测 `Nothing to migrate` 输出，存在待执行迁移却被跳过时显式抛异常触发回滚）
   7. 删除文件（`files/delete`）
   8. 执行升级后脚本（`scripts/after_upgrade.php`）
   9. 更新系统版本记录（`updateOrCreate`，version+build 唯一），清理缓存
@@ -229,6 +231,7 @@ Versionmgr/
 | 60011 | 远程版本服务不可用/未启用 |
 | 60012 | 升级包下载失败 |
 | 60013 | 当前有升级/修复任务正在执行 |
+| 60020 | 版本管理应用自身有新版本，需先升级该应用再执行系统升级 |
 
 ### 4.6 调用示例
 
@@ -364,3 +367,4 @@ GET /admin/versionmgr/api/upgrade/status
 | 版本 | 日期 | 更新人 | 变更内容 |
 |------|------|--------|----------|
 | v1.0.0 | 2026-08-12 | 开发团队 | 初始版本 |
+| v1.1.1 | 2026-09-23 | 开发团队 | 修复 `runMigrations` Windows 路径失效导致升级迁移被静默跳过（改绝对路径 + `--realpath`，并检测 `Nothing to migrate` 显式失败）；新增升级前应用自身版本校验（`60020` 拦截 + 仪表盘引导前往应用管理升级）；迁移表注释 DDL 按 MySQL 驱动执行以兼容 SQLite 测试库；新增应用级测试 `UpgradeServiceSelfCheckTest` |

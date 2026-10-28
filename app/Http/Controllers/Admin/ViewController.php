@@ -6,64 +6,101 @@ use App\Http\Controllers\Controller;
 use App\Models\AppModel;
 use App\Enums\AppStatus;
 use App\Enums\Status;
+use App\Models\AdminUser;
 use App\Services\DatabaseService;
+use App\Services\LoginSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 class ViewController extends Controller
 {
-    public function login()
+    public function login(Request $request, LoginSecurityService $loginSecurity)
     {
         if (Auth::guard('admin')->check()) {
             return redirect('/admin');
         }
 
-        return view('auth.login');
+        return view('auth.login', $loginSecurity->issueCaptcha($request, 'admin'));
     }
 
-    public function loginSubmit(Request $request)
+    public function loginSubmit(Request $request, LoginSecurityService $loginSecurity)
     {
-        $credentials = $request->validate([
+        $validated = $request->validate([
             'username' => 'required|string',
             'password' => 'required|string',
+            'captcha' => 'nullable|string|max:10',
         ]);
+        $credentials = [
+            'username' => $validated['username'],
+            'password' => $validated['password'],
+        ];
+
+        if (! $loginSecurity->validateCaptcha($request, 'admin')) {
+            return back()->withErrors(['captcha' => '验证码错误或已过期'])->onlyInput('username');
+        }
+
+        $identity = $this->adminLockIdentity($credentials['username']);
+        if ($loginSecurity->isLocked('admin', $identity)) {
+            return $this->adminLockedResponse($loginSecurity, $identity);
+        }
 
         $remember = (bool) $request->input('remember');
 
         if (Auth::guard('admin')->attempt($credentials, $remember)) {
-            $user = Auth::guard('admin')->user();
-
-            // 禁用账号禁止登录（与 AuthService::login 的 API 登录校验保持一致）
-            if ($user && $user->status === Status::DISABLED) {
-                Auth::guard('admin')->logout();
-
-                return back()->withErrors([
-                    'username' => '账号已被禁用',
-                ])->onlyInput('username');
-            }
-
-            $request->session()->regenerate();
-
-            // 记录登录信息（与 AuthService::login 的 API 登录保持一致）
-            if ($user) {
-                $user->update([
-                    'last_login_at' => now(),
-                    'last_login_ip' => $request->ip(),
-                    'login_count' => $user->login_count + 1,
-                ]);
-                $this->hookManager()->doAction('admin.after_login', $user);
-            }
-
-            $redirect = $request->input('redirect');
-            if ($redirect && str_starts_with($redirect, '/')) {
-                return redirect($redirect);
-            }
-
-            return redirect()->intended('/admin');
+            return $this->completeAdminLogin($request, $loginSecurity, $identity);
         }
 
+        if ($loginSecurity->recordFailure('admin', $identity)) {
+            return $this->adminLockedResponse($loginSecurity, $identity);
+        }
+
+        return back()->withErrors(['username' => '用户名或密码错误'])->onlyInput('username');
+    }
+
+    private function completeAdminLogin(
+        Request $request,
+        LoginSecurityService $loginSecurity,
+        string $identity
+    ) {
+        $loginSecurity->clearFailures('admin', $identity);
+        $user = Auth::guard('admin')->user();
+
+        if ($user && $user->status === Status::DISABLED) {
+            Auth::guard('admin')->logout();
+
+            return back()->withErrors(['username' => '账号已被禁用'])->onlyInput('username');
+        }
+
+        $request->session()->regenerate();
+        if ($user) {
+            $user->update([
+                'last_login_at' => now(),
+                'last_login_ip' => $request->ip(),
+                'login_count' => $user->login_count + 1,
+            ]);
+            $this->hookManager()->doAction('admin.after_login', $user);
+        }
+
+        $redirect = $request->input('redirect');
+
+        return $redirect && str_starts_with($redirect, '/')
+            ? redirect($redirect)
+            : redirect()->intended('/admin');
+    }
+
+    private function adminLockIdentity(string $username): string
+    {
+        $userId = AdminUser::where('username', $username)->value('id');
+
+        return $userId ? 'id:'.$userId : $username;
+    }
+
+    private function adminLockedResponse(LoginSecurityService $loginSecurity, string $identity)
+    {
+        $seconds = max(1, $loginSecurity->availableIn('admin', $identity));
+
         return back()->withErrors([
-            'username' => '用户名或密码错误',
+            'username' => "登录失败次数过多，请 {$seconds} 秒后再试",
         ])->onlyInput('username');
     }
 

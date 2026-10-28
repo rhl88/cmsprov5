@@ -1,4 +1,4 @@
-layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', 'page', 'fullscreen', 'messageCenter', 'menuSearch'],
+layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', 'page', 'fullscreen', 'messageCenter'],
 	function (exports) {
 		"use strict";
 
@@ -8,7 +8,6 @@ layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', '
 			page = layui.page,
 			menu = layui.menu,
 			messageCenter = layui.messageCenter,
-			menuSearch = layui.menuSearch,
 			fullscreen = layui.fullscreen,
 			tools = layui.tools,
 			tabPage = layui.tabPage;
@@ -109,7 +108,6 @@ layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', '
 				configurationCache = configuration;
 				pearAdmin.logoRender(configuration);
 				pearAdmin.menuRender(configuration);
-				pearAdmin.menuSearchRender(configuration);
 				pearAdmin.bodyRender(configuration);
 				pearAdmin.messageCenterRender(configuration);
 				pearAdmin.themeRender(configuration);
@@ -137,49 +135,7 @@ layui.define(['jquery', 'tools', 'element', 'yaml', 'form', 'tabPage', 'menu', '
 
 			/**
 			 * @since Pear Admin 4.0
-			 * 
-			 * 菜单搜索
-			 */
-			this.menuSearchRender = function (options) {
-				menuSearch.render({
-					elem: ".menuSearch",
-					dataProvider: () => sideMenu.cache(),
-					select: (node) => {
-						if (node.type == "1") {
-							sideMenu.selectItem(node.id);
-							if (node.openType === "_layer") {
-								layer.open({
-									type: 2,
-									title: data.title,
-									content: data.url,
-									area: ['80%', '80%'],
-									maxmin: true
-								})
-							} else {
-								if (isMuiltTab(options) === "true" ||
-									isMuiltTab(options) === true) {
-									bodyTabPage.changePage({
-										id: node.id,
-										title: node.title,
-										type: node.openType,
-										url: node.url,
-										close: true
-									});
-								} else {
-									bodyPage.changePage({
-										href: node.url,
-										type: node.openType
-									});
-								}
-							}
-						}
-					}
-				})
-			}
-
-			/**
-			 * @since Pear Admin 4.0
-			 * 
+			 *
 			 * 消息中心
 			 */
 			this.messageCenterRender = function (options) {

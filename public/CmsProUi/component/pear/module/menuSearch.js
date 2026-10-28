@@ -210,6 +210,7 @@ layui.define(['jquery', 'tools'], function (exports) {
 	 */
 	var filterHandle = function (filterData, val) {
 		if (!val) return [];
+		val = val.toLowerCase(); // 关键词统一转小写，匹配不区分大小写（如 "xp" 可命中 "XP 在线版"）
 		var filteredMenus = [];
 		filterData = $.extend(true, {}, filterData);
 		$.each(filterData, function (index, item) {
@@ -218,11 +219,11 @@ layui.define(['jquery', 'tools'], function (exports) {
 				var obj = $.extend({}, item, { children: children });
 				if (children && children.length) {
 					filteredMenus.push(obj);
-				} else if (item.title.indexOf(val) >= 0) {
+				} else if (item.title.toLowerCase().indexOf(val) >= 0) {
 					item.children = []; // 父级匹配但子级不匹配,就去除子级
 					filteredMenus.push($.extend({}, item));
 				}
-			} else if (item.title.indexOf(val) >= 0) {
+			} else if (item.title.toLowerCase().indexOf(val) >= 0) {
 				filteredMenus.push(item);
 			}
 		})

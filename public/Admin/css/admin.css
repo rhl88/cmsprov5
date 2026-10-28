@@ -661,3 +661,70 @@ body,
 		transform: scale(1.2, 1);
 	}
 }
+
+/* ═══ layer.load 加载层优化（全局） ═══
+   修复问题：layui 默认内容区固定 76x38、弹层为透明圆形，加载图标与文字挤在
+   一起被压成竖排；
+   优化效果：白色圆角卡片，加载图标在上，文字在下，弹层宽度自适应，
+   文字区约占弹层一半宽度，超出自动换行；
+   实现说明：
+   1. layui.css 由 layui.js 动态注入（晚于本文件加载），故统一加 body 前缀
+      提升优先级，避免被默认样式反覆盖；
+   2. 弹层图标为字体图标 .layui-layer-loading-icon（icon 0/1）或动画圆环
+      .layui-layer-loading-2（icon 2），块级化后居中置于上方；
+   3. 文字支持：以 layer.load(icon, {content: '文案'}) 形式传入文字时，图标在上、
+      文字在下；未传 content 时仅显示加载图标（保持 layui 原生行为）。 */
+body .layui-layer-loading {
+	border: none;
+	border-radius: 6px;
+	background: #fff;
+	box-shadow: 0 2px 14px rgba(0, 0, 0, .2);
+}
+
+body .layui-layer-loading .layui-layer-content {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	row-gap: 10px;
+	width: auto;
+	height: auto;
+	line-height: normal;
+	min-width: 110px;
+	max-width: 220px;
+	padding: 22px 40px 16px;
+	box-sizing: border-box;
+	overflow: visible;
+	text-align: center;
+	word-break: break-all;
+	font-size: 13px;
+	color: #666;
+}
+
+body .layui-layer-loading .layui-layer-content .layui-layer-loading-icon {
+	display: block;
+	flex: none;
+	margin: 0 auto;
+	line-height: 1;
+}
+
+body .layui-layer-loading .layui-layer-content .layui-layer-loading-2 {
+	display: block;
+	flex: none;
+	width: 38px;
+	height: 38px;
+	margin: 0 auto;
+}
+
+/* ═══ layer.tips 提示层优化（全局） ═══
+   修复问题：reset.css 中 .layui-layer-content 的 overflow: auto !important 与
+   border-radius: 0 0 8px 8px !important 同样命中 tips 的内容区，导致
+   1. 绝对定位的箭头（.layui-layer-TipsG）溢出被计入滚动区域 → 出现滚动条；
+   2. 箭头被裁剪 → 看不到小三角，视觉上像提示层位置不对；
+   3. 圆角只有下方 → 顶部两个角为直角；
+   优化效果：无滚动条、四角统一圆角、箭头完整显示并正确指向目标元素；
+   实现说明：layui.css 由 layui.js 动态注入（晚于本文件加载），且 reset.css
+   使用了 !important，故加 body 前缀 + !important 提升优先级。 */
+body .layui-layer-tips .layui-layer-content {
+	overflow: visible !important;
+	border-radius: 6px !important;
+}

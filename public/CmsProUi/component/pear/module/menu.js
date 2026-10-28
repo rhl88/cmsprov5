@@ -92,7 +92,13 @@ layui.define(['table', 'jquery', 'element'], function (exports) {
 
 	menu.prototype.click = function (clickEvent) {
 		var _this = this;
-		$("body").on("click", "#" + _this.option.elem + " .site-demo-active", function () {
+		// 顶级"菜单"项渲染在顶栏分组区（control），点击同样需触发多选项卡打开，
+		// 故委托范围在侧边栏之外追加 control 容器
+		var clickSelector = "#" + _this.option.elem + " .site-demo-active";
+		if (_this.option.control) {
+			clickSelector += ", #" + _this.option.control + " .site-demo-active";
+		}
+		$("body").on("click", clickSelector, function () {
 			var dom = $(this);
 			var data = {
 				menuId: dom.attr("menu-id"),
@@ -343,29 +349,51 @@ layui.define(['table', 'jquery', 'element'], function (exports) {
 		$.each(option.data, function (i, item) {
 			var menuItem = '';
 			var controlItem = '';
+			// 顶级"菜单"项（type=1 且配置了跳转地址）：自身是可点击菜单而非分组，
+			// 顶栏入口点击需直接在多选项卡中打开，侧边栏组内也渲染自身项供选择/高亮
+			var isSelfMenu = item.type == 1 && item.href;
+			// _blank 顶级项与侧边栏自身项口径一致：浏览器原生新标签打开，不进多选项卡分发
+			var isSelfBlank = isSelfMenu && item.openType == "_blank";
+			var selfMenuTarget = isSelfBlank ? ' target="_blank"' : '';
+			var selfMenuHref = isSelfBlank ? item.href : '';
+			var selfMenuAttr = isSelfMenu ?
+				' class="' + (isSelfBlank ? '' : 'site-demo-active') + '" menu-open-type="' + (item.openType || '_iframe') + '" menu-type="' + item.type +
+				'" menu-url="' + item.href + '" menu-id="' + item.id + '" menu-title="' + item.title + '"' : '';
 			if (i === option.defaultMenu) {
 				controlItem = '<li pear-href="' + item.href + '" pear-title="' + item.title + '" pear-id="' + item.id +
-					'" class="layui-this layui-nav-item"><a href="#"> <i class="' + item.icon + '"></i> ' + item.title + '</a></li>';
+					'" class="layui-this layui-nav-item"><a' + selfMenuAttr + selfMenuTarget + ' href="' + (selfMenuHref || '#') + '"> <i class="' + item.icon + '"></i> ' + item.title + '</a></li>';
 				menuItem = '<ul  pear-id="' + item.id + '" lay-filter="' + option.elem +
 					'" class="layui-nav arrow layui-nav-tree pear-nav-tree">';
 
 				controlPe += '<li class="layui-nav-item"><a class="pe-title" href="javascript:;" > <i class="' + item.icon + '"></i> ' + item.title + '</a>';
 
 				controlItemPe += '<dd  pear-href="' + item.href + '" pear-title="' + item.title + '" pear-id="' + item.id +
-					'"><a href="javascript:void(0);"> <i class="' + item.icon + '"></i> ' + item.title + '</a></dd>';
+					'"><a' + selfMenuAttr + selfMenuTarget + ' href="' + (selfMenuHref || 'javascript:void(0);') + '"> <i class="' + item.icon + '"></i> ' + item.title + '</a></dd>';
 			} else {
 
 				controlItem = '<li  pear-href="' + item.href + '" pear-title="' + item.title + '" pear-id="' + item.id +
-					'" class="layui-nav-item"><a href="#"> <i class="' + item.icon + '"></i> ' + item.title + '</a></li>';
+					'" class="layui-nav-item"><a' + selfMenuAttr + selfMenuTarget + ' href="' + (selfMenuHref || '#') + '"> <i class="' + item.icon + '"></i> ' + item.title + '</a></li>';
 
 				menuItem = '<ul style="display:none" pear-id="' + item.id + '" lay-filter="' + option.elem +
 					'" class="layui-nav arrow layui-nav-tree pear-nav-tree">';
 
 				controlItemPe += '<dd pear-href="' + item.href + '" pear-title="' + item.title + '" pear-id="' + item.id +
-					'"><a href="javascript:void(0);"> <i class="' + item.icon + '"></i> ' + item.title + '</a></dd>';
+					'"><a' + selfMenuAttr + selfMenuTarget + ' href="' + (selfMenuHref || 'javascript:void(0);') + '"> <i class="' + item.icon + '"></i> ' + item.title + '</a></dd>';
 
 			}
 			index++;
+			// 顶级"菜单"项：侧边栏组内渲染自身为可点击菜单项（结构与子项一致）
+			if (isSelfMenu) {
+				var selfContent = '<li class="layui-nav-item" >';
+				var selfTarget = item.openType == "_blank" ? "target='_blank'" : "";
+				var selfHref = item.openType == "_blank" ? item.href : "javascript:;";
+				var selfClass = item.openType == "_blank" ? "" : "site-demo-active";
+				selfContent += '<a ' + selfTarget + ' class="' + selfClass + '" menu-open-type="' + (item.openType || '_iframe') + '" menu-type="' + item.type + '" menu-url="' + item.href +
+					'" menu-id="' + item.id + '" menu-title="' + item.title + '" href="' + selfHref + '"><i class="' + item.icon +
+					'"></i><span>' + item.title + '</span></a>';
+				selfContent += '</li>';
+				menuItem += selfContent;
+			}
 			$.each(item.children, function (i, note) {
 				// 创 建 每 一 个 菜 单 项
 				var content = '<li class="layui-nav-item" >';
@@ -417,8 +445,9 @@ layui.define(['table', 'jquery', 'element'], function (exports) {
 
 	/** 加载子菜单 (递归)*/
 	function loadchild(obj) {
-		// 判 单 是 否 是 菜 单， 如 果 是 菜 单 直 接 返 回
-		if (obj.type == 1) {
+		// 无子菜单的菜单项直接返回；挂有子菜单的菜单项继续渲染子级，
+		// 使其既保留自身点击跳转（多选项卡打开），又能展开子菜单
+		if (obj.type == 1 && (!obj.children || obj.children.length === 0)) {
 			return "";
 		}
 		// 创 建 子 菜 单 结 构

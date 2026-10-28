@@ -42,3 +42,59 @@
 .layui-timeline-axis {
     color: var(--global-primary-color);
 }
+
+/* ============ 弹出层关闭按钮升级为圆形样式（提高识别度） ============ */
+/* 将默认 closeBtn:1 的关闭按钮改造为圆形，与 closeBtn:2 风格统一 */
+.layui-layer {
+    border-radius: 8px !important;
+}
+
+/* 标题栏顶部圆角，内容区/按钮区底部圆角，保持整体圆角一致 */
+.layui-layer-title {
+    border-radius: 8px 8px 0 0 !important;
+}
+
+.layui-layer-content {
+    border-radius: 0 0 8px 8px !important;
+    overflow: auto !important;
+}
+
+.layui-layer-btn {
+    border-radius: 0 0 8px 8px !important;
+    overflow: hidden !important;
+}
+
+.layui-layer-footer {
+    border-radius: 0 0 8px 8px !important;
+    overflow: hidden !important;
+}
+
+.layui-layer-setwin .layui-layer-close1 {
+    position: absolute !important;
+    right: -24px !important;
+    top: -24px !important;
+    width: 28px !important;
+    height: 28px !important;
+    padding: 3px !important;
+    margin-left: 0 !important;
+    color: #fff !important;
+    background-color: #787878 !important;
+    border: 3px solid #fff !important;
+    border-radius: 50% !important;
+    font-size: 16px !important;
+    font-weight: bolder !important;
+    line-height: 1 !important;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2) !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    transition: background-color 0.3s ease, transform 0.2s ease !important;
+    z-index: 2 !important;
+}
+
+.layui-layer-setwin .layui-layer-close1:hover {
+    opacity: 1 !important;
+    background-color: #e81123 !important;
+    color: #fff !important;
+    transform: scale(1.1) !important;
+}

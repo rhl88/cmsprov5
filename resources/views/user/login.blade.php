@@ -58,6 +58,19 @@
                                         <input type="password" name="password" value="" lay-verify="required" placeholder="密码" autocomplete="off" class="layui-input" lay-affix="eye" lay-reqText="密码不能为空">
                                     </div>
                                 </div>
+                                @if($captcha_enabled)
+                                <div class="layui-form-item">
+                                    <div style="display:flex;gap:10px;align-items:center;">
+                                        <div class="layui-input-wrap" style="flex:1;">
+                                            <div class="layui-input-prefix">
+                                                <i class="layui-icon layui-icon-vercode"></i>
+                                            </div>
+                                            <input name="captcha" lay-verify="required" placeholder="验证码" autocomplete="off" class="layui-input" lay-reqText="验证码不能为空">
+                                        </div>
+                                        <img id="loginCaptchaImage" src="{{ $captcha_image }}" alt="登录验证码" title="点击刷新" style="width:150px;height:44px;cursor:pointer;border-radius:4px;">
+                                    </div>
+                                </div>
+                                @endif
                                 <div class="remember-passsword">
                                     <div class="remember-cehcked">
                                         <input type="checkbox" name="remember" value="1" lay-skin="primary" title="记住登录状态" checked>
@@ -91,6 +104,15 @@ layui.use(['toast', 'form', 'jquery', 'button', 'popup'], function() {
     var button = layui.button;
 
     form.render();
+
+    $('#loginCaptchaImage').on('click', function() {
+        var image = this;
+        $.get('{{ url('/api/login-security/user') }}', function(res) {
+            if (res.code === 0 && res.data && res.data.captcha_image) {
+                image.src = res.data.captcha_image;
+            }
+        });
+    });
 
     $(document).keypress(function(e) {
         if (e.which == 13) {

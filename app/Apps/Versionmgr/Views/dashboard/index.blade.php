@@ -237,10 +237,14 @@ layui.use(['jquery', 'layer', 'element'], function(){
                 var terminalStates = ['success', 'failed', 'rolled_back', 'rollback_failed'];
                 if (data.status === 'success') {
                     stopPolling();
-                    layer.msg('升级成功！', {icon: 1, time: 1500}, function() {
-                        location.reload();
+                    layer.confirm('升级成功！建议刷新页面以确保所有请求使用最新版本。', {
+                        icon: 1,
+                        title: '升级成功',
+                        btn: ['立即刷新', '稍后']
+                    }, function(idx) {
+                        layer.close(idx);
+                        parent.location.reload();
                     });
-                    setTimeout(function() { location.reload(); }, 2000);
                 } else if (terminalStates.indexOf(data.status) !== -1) {
                     stopPolling();
                     layer.msg('升级失败：' + (data.error_message || '未知错误'), {icon: 2});
@@ -267,13 +271,31 @@ layui.use(['jquery', 'layer', 'element'], function(){
 
             // 升级接口同步执行所有步骤，会阻塞较长时间，最终返回终态
             $.post('/admin/versionmgr/api/upgrade', {target_version: latestVersion}, function(res) {
+                // 版本管理应用自身有新版本：先引导前往应用管理升级应用
+                if (res.code === 60020) {
+                    stopPolling();
+                    $('#upgradeProgressCard').hide();
+                    layer.confirm(res.message, {
+                        icon: 0,
+                        title: '需要先升级版本管理应用',
+                        btn: ['前往应用管理', '取消']
+                    }, function(idx) {
+                        layer.close(idx);
+                        window.location.href = '/admin/app';
+                    });
+                    return;
+                }
                 // 同步接口返回时升级已结束，轮询通常已捕获终态；这里兜底处理
                 if (res.code === 0 && res.data.status === 'success') {
                     stopPolling();
-                    layer.msg('升级成功！', {icon: 1, time: 1500}, function() {
-                        location.reload();
+                    layer.confirm('升级成功！建议刷新页面以确保所有请求使用最新版本。', {
+                        icon: 1,
+                        title: '升级成功',
+                        btn: ['立即刷新', '稍后']
+                    }, function(idx) {
+                        layer.close(idx);
+                        parent.location.reload();
                     });
-                    setTimeout(function() { location.reload(); }, 2000);
                 } else if (res.code === 0 && res.data.status === 'failed') {
                     stopPolling();
                     layer.alert('升级失败：' + (res.data.error_message || '请查看日志'), {icon: 2, title: '升级失败'});

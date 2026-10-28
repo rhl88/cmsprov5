@@ -84,7 +84,7 @@ class AppController extends Controller
 
         $targetAppId = $request->input('app_id');
 
-        $result = $this->installerService->uploadAndInstall($file, $targetAppId);
+        $result = $this->installerService->uploadAndInstall($file, $targetAppId, $this->parseParentMenuIds($request));
 
         return $this->cleanJsonResponse($result);
     }

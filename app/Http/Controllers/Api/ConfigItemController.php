@@ -100,6 +100,16 @@ class ConfigItemController extends Controller
             }
             $request->validate($rules);
 
+            if ($request->exists('value')) {
+                $validationError = $this->securityConfigValueValidationError(
+                    $item->code,
+                    (string) $request->input('value', '')
+                );
+                if ($validationError !== null) {
+                    return response()->json(ApiResponse::error(40201, $validationError));
+                }
+            }
+
             $updateData = array_filter([
                 'name' => $request->input('name'),
                 'value' => $request->input('value'),
@@ -163,6 +173,11 @@ class ConfigItemController extends Controller
                 return response()->json(ApiResponse::error(40201, '没有需要更新的配置'));
             }
 
+            $validationError = $this->securityConfigValidationError($items);
+            if ($validationError !== null) {
+                return response()->json(ApiResponse::error(40201, $validationError));
+            }
+
             DB::beginTransaction();
             foreach ($items as $data) {
                 if (! isset($data['id'])) {
@@ -185,5 +200,48 @@ class ConfigItemController extends Controller
             DB::rollBack();
             return response()->json(ApiResponse::error(50001, '批量更新失败：'.$e->getMessage()));
         }
+    }
+
+    private function securityConfigValidationError(array $items): ?string
+    {
+        $securityCodes = ['login_captcha', 'login_lock_attempts', 'login_lock_duration'];
+        $itemIds = collect($items)->pluck('id')->filter()->all();
+        $codesById = ConfigItem::whereIn('id', $itemIds)
+            ->whereIn('code', $securityCodes)
+            ->pluck('code', 'id');
+
+        foreach ($items as $item) {
+            $code = $codesById[$item['id'] ?? 0] ?? null;
+            $value = (string) ($item['value'] ?? '');
+            $validationError = $this->securityConfigValueValidationError($code, $value);
+
+            if ($validationError !== null) {
+                return $validationError;
+            }
+        }
+
+        return null;
+    }
+
+    private function securityConfigValueValidationError(?string $code, string $value): ?string
+    {
+        if ($code === 'login_captcha' && ! in_array($value, ['0', '1'], true)) {
+            return '登录验证码开关只能设置为开启或关闭';
+        }
+
+        if ($code === 'login_lock_attempts' && ! $this->integerInRange($value, 1, 100)) {
+            return '登录失败锁定次数必须是1到100之间的整数';
+        }
+
+        if ($code === 'login_lock_duration' && ! $this->integerInRange($value, 1, 1440)) {
+            return '登录锁定时长必须是1到1440之间的整数';
+        }
+
+        return null;
+    }
+
+    private function integerInRange(string $value, int $minimum, int $maximum): bool
+    {
+        return ctype_digit($value) && (int) $value >= $minimum && (int) $value <= $maximum;
     }
 }

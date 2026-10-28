@@ -173,6 +173,27 @@ class DatabaseController extends Controller
         }
     }
 
+    /**
+     * 执行单条SQL语句
+     *
+     * 查询类语句返回结果集（最多1000行），其余语句返回影响行数；
+     * 操作日志由 RecordOperationLog 中间件自动记录。
+     */
+    public function executeSql(Request $request): JsonResponse
+    {
+        try {
+            $request->validate([
+                'sql' => 'required|string|max:65535',
+            ]);
+
+            $result = $this->dbService->executeSql($request->input('sql'));
+
+            return response()->json(ApiResponse::success($result, '执行成功'));
+        } catch (\Exception $e) {
+            return response()->json(ApiResponse::error(50001, '执行失败：'.$e->getMessage()));
+        }
+    }
+
     public function tableAdd(string $table, Request $request): JsonResponse
     {
         try {

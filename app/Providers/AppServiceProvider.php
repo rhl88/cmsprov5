@@ -7,10 +7,14 @@ use App\Enums\Status;
 use App\Filesystem\Filesystem;
 use App\Models\AppModel;
 use App\Models\ConfigItem;
+use App\Services\AppCircuitBreaker;
 use App\Services\HookManager;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
+use ReflectionProperty;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -38,56 +42,188 @@ class AppServiceProvider extends ServiceProvider
 
     protected function registerEnabledApps(): void
     {
-        try {
-            $apps = AppModel::enabled()->get();
-        } catch (\Throwable) {
+        $apps = $this->enabledApps();
+
+        if ($apps === null) {
             return;
         }
 
+        // 开启启动阶段门控：只有此后的启动期异常才计入熔断。
+        // 数据库不可用时不注册任何应用，也就无需门控（没有可归属的应用）。
+        AppCircuitBreaker::beginBootPhase();
+
+        // 延迟到框架完全启动后再注册各应用 ServiceProvider，理由有三：
+        // 1. 确保 view/route 等核心别名已注册完毕，避免应用 boot() 触发 ReflectionException；
+        // 2. 此时 Application::isBooted() 为 true，Laravel 的 register() 会紧接着自动调用
+        //    bootProvider()，应用因此只被启动一次、只存在一个实例（原先 register 阶段
+        //    由 array_walk 启动一次、booted 阶段再用新实例启动一次，属重复劳动）；
+        // 3. register() 被下方 try-catch 包裹，应用 boot() 抛出的异常不再有机会经由
+        //    无保护的 Application::bootProvider() 中断整个框架启动。
+        // 复用首次查询到的 $apps，避免在 booted 回调中再查一次数据库。
+        $this->app->booted(function () use ($apps) {
+            try {
+                $this->registerAppProviders($apps);
+                $this->guardViewComposers();
+            } finally {
+                // 无论应用启动成功与否，走到 booted 阶段即视为启动结束。
+                // 若不关闭门控，后续的运行时业务异常会被误判为「应用启动失败」，
+                // 进而错杀整个应用。
+                AppCircuitBreaker::endBootPhase();
+            }
+        });
+    }
+
+    /**
+     * 读取已启用应用列表，数据库不可用时返回 null
+     */
+    protected function enabledApps(): ?Collection
+    {
+        try {
+            return AppModel::enabled()->get();
+        } catch (\Throwable $e) {
+            $this->warnAppsUnavailable($e);
+
+            return null;
+        }
+    }
+
+    /**
+     * 记录「数据库不可用导致本次请求不注册任何应用」告警
+     *
+     * 应用集体消失时前台页面与后台菜单会随之失效，若无日志，运维只能
+     * 看到「应用全没了」却无从判断原因。日志写文件不依赖数据库，故在
+     * 数据库故障时依然可用；写入自身再兜一层，避免磁盘写满时把本可降级
+     * 的数据库故障升级成整个框架启动失败。
+     */
+    protected function warnAppsUnavailable(\Throwable $e): void
+    {
+        try {
+            Log::warning('读取启用应用列表失败，本次请求不注册任何应用', [
+                'exception' => get_class($e),
+                'message' => $e->getMessage(),
+            ]);
+        } catch (\Throwable) {
+            // 日志不可用时静默放弃，保持原有的降级行为
+        }
+    }
+
+    /**
+     * 注册并启动各应用的 ServiceProvider
+     *
+     * 本方法在 booted 回调中被调用，此时容器已启动完毕，
+     * Application::register() 内部会自动执行 bootProvider()，故注册即启动。
+     */
+    protected function registerAppProviders(Collection $apps): void
+    {
         foreach ($apps as $app) {
             $manifest = $app->manifest ?? [];
             $providers = $manifest['providers'] ?? [];
+            $dirName = app_id_to_class_name($app->app_id);
+
+            // 登记「目录名 → app_id」映射，供熔断器从异常文件路径反查所属应用
+            AppCircuitBreaker::mapAppDir($dirName, $app->app_id);
+
+            // 已熔断的应用整体跳过：不注册、不启动，其 boot() 抛出的异常便再没有
+            // 机会中断 Application::boot()（vendor 的 bootProvider() 无 try-catch），
+            // 从而把故障范围收敛在该应用自身，其余应用与后台保持可用。
+            if (AppCircuitBreaker::isOpen($app->app_id)) {
+                continue;
+            }
 
             foreach ($providers as $providerClass) {
-                $fullClass = "App\\Apps\\" . app_id_to_class_name($app->app_id) . "\\{$providerClass}";
+                $fullClass = "App\\Apps\\{$dirName}\\{$providerClass}";
 
                 if (class_exists($fullClass)) {
                     try {
+                        // register() 会连带触发 boot()，二者异常一并在此兜底
                         $this->app->register($fullClass);
-                    } catch (\Throwable) {
+                    } catch (\Throwable $e) {
+                        AppCircuitBreaker::recordFromThrowable($e);
                     }
                 }
             }
         }
+    }
 
-        // 延迟到框架完全启动后再执行各应用 ServiceProvider 的 boot() 方法，
-        // 确保 view/route 等核心别名已注册完毕，避免 ReflectionException
-        $this->app->booted(function () {
-            try {
-                $apps = AppModel::enabled()->get();
-            } catch (\Throwable) {
-                return;
-            }
+    /**
+     * 为应用注册的 View composer/creator 回调补上异常隔离
+     *
+     * View::composer()/creator() 底层即 Event::listen()，注册条目落在
+     * Dispatcher::$listeners 中、事件名带 composing:/creating: 前缀。框架
+     * 派发视图事件时对监听器异常不做捕获，某个应用的 composer 抛异常
+     * （如路由名缺失、静态资源缺失）会使当前页面整体 500；若该视图是
+     * 后台主布局 layouts.admin，则后台所有页面瘫痪，管理员无法登录去
+     * 禁用故障应用。
+     *
+     * 因此在全部应用注册完毕后，用反射把上述条目替换为「包了 try-catch
+     * 的等价闭包」：回调抛异常时记录日志并跳过该注入，页面照常渲染
+     * （最坏只是少了该应用的注入内容）。业务事件（订单支付等）监听器
+     * 的异常传播语义不受影响，跨应用事务回滚行为与原先一致。
+     */
+    protected function guardViewComposers(): void
+    {
+        try {
+            $dispatcher = $this->app->make('events');
+            $prop = new ReflectionProperty($dispatcher, 'listeners');
+            $all = $prop->getValue($dispatcher);
 
-            foreach ($apps as $app) {
-                $manifest = $app->manifest ?? [];
-                $providers = $manifest['providers'] ?? [];
+            foreach ($all as $event => $listeners) {
+                if (! is_string($event)
+                    || (! str_starts_with($event, 'composing:') && ! str_starts_with($event, 'creating:'))) {
+                    continue;
+                }
 
-                foreach ($providers as $providerClass) {
-                    $fullClass = "App\\Apps\\" . app_id_to_class_name($app->app_id) . "\\{$providerClass}";
-
-                    if (class_exists($fullClass)) {
-                        try {
-                            $provider = $this->app->resolveProvider($fullClass);
-                            if ($provider && method_exists($provider, 'boot')) {
-                                $this->app->call([$provider, 'boot']);
-                            }
-                        } catch (\Throwable) {
-                        }
+                foreach ($listeners as $index => $listener) {
+                    // 应用侧 composer/creator 注册时均已转为闭包；字符串类名条目保持原样
+                    if ($listener instanceof \Closure) {
+                        $all[$event][$index] = $this->wrapComposerListener($event, $listener);
                     }
                 }
             }
-        });
+
+            $prop->setValue($dispatcher, $all);
+        } catch (\Throwable) {
+            // 加固自身失败时放弃本次包裹，保持原有行为，不影响框架启动
+        }
+    }
+
+    /**
+     * 包装单个视图事件监听器：回调抛异常时记日志并跳过，不再向上传播
+     *
+     * @param string   $event    视图事件名，如 composing: layouts.admin
+     * @param \Closure $listener 原始 composer/creator 回调
+     */
+    protected function wrapComposerListener(string $event, \Closure $listener): \Closure
+    {
+        return function (...$args) use ($event, $listener) {
+            try {
+                return $listener(...$args);
+            } catch (\Throwable $e) {
+                $this->reportComposerFailure($event, $e);
+            }
+        };
+    }
+
+    /**
+     * 记录视图 composer/creator 回调执行失败
+     *
+     * app_dir 从异常文件路径提取应用目录名，便于直接定位故障应用。
+     */
+    protected function reportComposerFailure(string $event, \Throwable $e): void
+    {
+        try {
+            preg_match('/[\\\\\/]Apps[\\\\\/]([A-Za-z0-9_]+)/', $e->getFile(), $m);
+
+            Log::error('视图 composer 回调执行失败，已跳过该回调并继续渲染页面', [
+                'event' => $event,
+                'app_dir' => $m[1] ?? null,
+                'exception' => get_class($e),
+                'message' => $e->getMessage(),
+                'location' => $e->getFile() . ':' . $e->getLine(),
+            ]);
+        } catch (\Throwable) {
+            // 日志不可用时静默放弃，优先保证页面渲染不中断
+        }
     }
 
     protected function applySessionLifetime(): void

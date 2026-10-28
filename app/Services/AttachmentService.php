@@ -231,6 +231,109 @@ class AttachmentService
         return ApiResponse::success($attachment->load(['user:id,username,name', 'attachmentGroup:id,name']), '上传成功');
     }
 
+    /**
+     * 上传头像（固定文件名覆盖式）
+     *
+     * 头像属"一人一份"场景：路径固定为 public/uploads/system/avatars/{账号体系}_{用户ID}.{扩展名}，
+     * 同名同扩展名直接覆盖写入，并先清理本人旧头像的文件与记录（含扩展名变更后的残留），
+     * 仅保留最新一条，节约存储空间。仍写入 attachments 表以保留完整上传回溯（谁/IP/渠道/UA/时间）。
+     *
+     * 账号体系由调用方显式传入：三个守卫共用同一会话，若按守卫顺序探测，同浏览器同时登录后台与前台时
+     * 前台用户会被误判为管理员，导致 user_{id} 被写成 admin_{id} 相互覆盖。
+     *
+     * @param  string  $uploaderType  账号体系：admin（后台管理员）、developer（开发者）、user（前台用户）
+     * @param  array  $trace  上传上下文：ip、channel、user_agent
+     */
+    public function uploadAvatar(UploadedFile $file, string $uploaderType, array $trace = []): array
+    {
+        // 各账号体系对应的守卫，仅按传入类型取本人 ID，避免跨账号体系串号
+        $guardMap = [
+            'admin' => 'admin',
+            'developer' => 'developer',
+            'user' => 'web',
+        ];
+
+        $guard = $guardMap[$uploaderType] ?? null;
+        if ($guard === null) {
+            return ApiResponse::error(40203, '不支持的账号体系');
+        }
+
+        // 头像必须归属登录账号，未登录（system）无"本人"概念，不支持上传
+        $userId = auth($guard)->id();
+        if ($userId === null) {
+            return ApiResponse::error(40203, '上传头像需要登录账号');
+        }
+
+        $extension = strtolower($file->getClientOriginalExtension());
+        $category = $this->getCategoryByExtension($extension);
+
+        // 头像仅允许图片
+        if ($category !== 'image') {
+            return ApiResponse::error(40201, '头像必须为图片文件');
+        }
+
+        $validationError = $this->validateFile($file, $extension, $category);
+        if ($validationError) {
+            return $validationError;
+        }
+
+        // 账号体系前缀避免后台管理员与前台用户 ID 相同而互相覆盖
+        $fileName = $uploaderType.'_'.$userId.'.'.$extension;
+        $relativePath = 'system/avatars/'.$fileName;
+
+        $attributes = [
+            'user_id' => $userId,
+            'uploader_type' => $uploaderType,
+            'ip' => $trace['ip'] ?? null,
+            'channel' => (($trace['channel'] ?? '') !== '') ? $trace['channel'] : $uploaderType,
+            'user_agent' => $trace['user_agent'] ?? null,
+            'name' => $file->getClientOriginalName(),
+            'path' => $relativePath,
+            'url' => '/uploads/'.$relativePath,
+            'mime_type' => $file->getMimeType(),
+            'extension' => $extension,
+            'size' => $file->getSize(),
+            'hash' => md5_file($file->getRealPath()),
+            'disk' => 'public_uploads',
+            'category' => 'avatar',
+            'group_id' => null,
+            'app_id' => null,
+            'status' => 1,
+        ];
+
+        $attachment = DB::transaction(function () use ($file, $fileName, $attributes) {
+            // 先清理旧头像，再覆盖写入，避免同名文件与旧记录错位
+            $this->removeUserAvatarAttachments($attributes['uploader_type'], $attributes['user_id']);
+            $file->storeAs('system/avatars', $fileName, 'public_uploads');
+
+            return Attachment::create($attributes);
+        });
+
+        // 附件上传后钩子：用于记录日志、生成缩略图等扩展处理
+        $this->hookManager()->doAction('attachment.after_upload', $attachment);
+
+        return ApiResponse::success($attachment, '头像上传成功');
+    }
+
+    /**
+     * 清理指定账号的旧头像附件（记录 + 磁盘文件），实现覆盖写入前的空间回收
+     */
+    protected function removeUserAvatarAttachments(string $uploaderType, int $userId): void
+    {
+        $oldAttachments = Attachment::where('uploader_type', $uploaderType)
+            ->where('user_id', $userId)
+            ->where('category', 'avatar')
+            ->get();
+
+        foreach ($oldAttachments as $old) {
+            $this->hookManager()->doAction('attachment.before_delete', $old);
+            if ($old->disk && Storage::disk($old->disk)->exists($old->path)) {
+                Storage::disk($old->disk)->delete($old->path);
+            }
+            $old->delete();
+        }
+    }
+
     public function show(int $id): array
     {
         $attachment = Attachment::with(['user:id,username,name', 'attachmentGroup:id,name'])->find($id);

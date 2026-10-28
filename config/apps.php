@@ -11,7 +11,7 @@ return [
 
     'market' => [
         'enabled' => env('APP_MARKET_ENABLED', true),
-        'api_url' => env('APP_MARKET_URL', 'https://market.cmspro.com'),
+        'api_url' => env('APP_MARKET_URL', 'https://v5.cmspro.cn'),
         'api_key' => env('APP_MARKET_KEY', ''),
         'cache_ttl' => env('APP_MARKET_CACHE_TTL', 3600),
         'verify_signature' => env('APP_MARKET_VERIFY_SIGNATURE', true),

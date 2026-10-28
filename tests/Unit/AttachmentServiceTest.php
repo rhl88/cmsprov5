@@ -4,6 +4,7 @@ namespace Tests\Unit;
 
 use App\Models\AdminUser;
 use App\Models\Attachment;
+use App\Models\User;
 use App\Services\AttachmentService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -94,5 +95,41 @@ class AttachmentServiceTest extends TestCase
         $this->assertSame($admin->id, $attachment->user_id);
         // 登录用户未显式传渠道时，按其账号体系兜底为 admin
         $this->assertSame('admin', $attachment->channel);
+    }
+
+    public function test_avatar_upload_prefix_follows_explicit_account_type(): void
+    {
+        // 同浏览器同时登录后台管理员与前台用户：头像文件名前缀必须按显式传入的账号体系生成，互不覆盖
+        $admin = AdminUser::create([
+            'username' => 'avatar_admin',
+            'password' => Hash::make('secret'),
+            'name' => '头像管理员',
+        ]);
+        $frontUser = User::create([
+            'username' => 'avatar_user',
+            'password' => Hash::make('secret'),
+            'nickname' => '头像用户',
+        ]);
+
+        $this->actingAs($admin, 'admin');
+        $this->actingAs($frontUser, 'web');
+
+        $adminResult = $this->service->uploadAvatar($this->fakePngFile(), 'admin');
+        $userResult = $this->service->uploadAvatar($this->fakePngFile(), 'user');
+
+        $this->assertEquals(0, $adminResult['code']);
+        $this->assertEquals(0, $userResult['code']);
+
+        $adminAttachment = Attachment::find($adminResult['data']['id']);
+        $userAttachment = Attachment::find($userResult['data']['id']);
+
+        $this->assertSame('admin', $adminAttachment->uploader_type);
+        $this->assertSame('system/avatars/admin_'.$admin->id.'.png', $adminAttachment->path);
+        $this->assertSame('user', $userAttachment->uploader_type);
+        $this->assertSame('system/avatars/user_'.$frontUser->id.'.png', $userAttachment->path);
+
+        // 两份头像文件各自存在，未因前缀误判而相互覆盖
+        Storage::disk('public_uploads')->assertExists($adminAttachment->path);
+        Storage::disk('public_uploads')->assertExists($userAttachment->path);
     }
 }

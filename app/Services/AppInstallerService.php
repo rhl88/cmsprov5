@@ -222,7 +222,7 @@ class AppInstallerService
         return $manifest['version'] ?? 'unknown';
     }
 
-    public function uploadAndInstall(UploadedFile $file, ?string $targetAppId = null): array
+    public function uploadAndInstall(UploadedFile $file, ?string $targetAppId = null, array $parentMenuIds = []): array
     {
         $packagePath = config('apps.package_path');
         if (! File::isDirectory($packagePath)) {
@@ -251,7 +251,7 @@ class AppInstallerService
             if ($existing) {
                 $result = $this->executeUpgrade($existing, $zipPath, $manifest, $wrapperPrefix);
             } else {
-                $result = $this->installFromZip($zipPath, []);
+                $result = $this->installFromZip($zipPath, $parentMenuIds);
             }
         } finally {
             if (File::exists($zipPath)) {
@@ -614,7 +614,7 @@ class AppInstallerService
     }
 
     /**
-     * 校验应用包内部结构是否符合标准应用规范（参考 docs/CmsPro-v5-应用开发文档.md）。
+     * 校验应用包内部结构是否符合标准应用规范（参考 docs/规则技能包/rules/CmsPro-v5-应用开发文档.md）。
      *
      * - manifest 中声明的 providers / hooks / install 类文件必须存在于包内
      * - Provider 类命名空间必须以 App\Apps\{目录名} 开头，目录名由
@@ -1525,6 +1525,14 @@ class AppInstallerService
     protected function isMigrationAlreadyApplied(string $file): bool
     {
         $content = file_get_contents($file);
+
+        // 修改列定义（->change()）的迁移不能用「列存在」判断是否已应用：
+        // 列存在不代表定义已变更（如 varchar(10) → varchar(20) 扩容），
+        // 误判会把改列迁移登记为已执行并跳过，导致部署后表结构不更新。
+        // 此类迁移交由 Artisan 真正执行（up() 的 hasTable/hasColumn 守卫保证幂等）。
+        if (str_contains($content, '->change(')) {
+            return false;
+        }
 
         if (preg_match_all("/Schema::create\(\s*'(\w+)'/", $content, $matches)) {
             foreach ($matches[1] as $table) {

@@ -4,6 +4,7 @@ use App\Http\Controllers\Admin\ConfigController;
 use App\Http\Controllers\Admin\NotificationPageController;
 use App\Http\Controllers\Admin\ThemeSettingController;
 use App\Http\Controllers\Admin\ViewController;
+use App\Http\Controllers\Api\AccountController;
 use App\Http\Controllers\Api\AppController;
 use App\Http\Controllers\Api\AttachmentController;
 use App\Http\Controllers\Api\AttachmentGroupController;
@@ -87,6 +88,7 @@ Route::prefix('api/user')->middleware(['auth:web', 'front_user_status'])->group(
     Route::post('logout', [UserAuthController::class, 'logout']);
     Route::get('info', [UserAuthController::class, 'info']);
     Route::put('profile', [UserAuthController::class, 'updateProfile']);
+    Route::post('avatar', [UserAuthController::class, 'uploadAvatar']);
     Route::put('password', [UserAuthController::class, 'changePassword']);
 });
 
@@ -215,6 +217,12 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
     Route::put('auth/password', [AuthController::class, 'changePassword']);
     // 会话恢复：WebOS 桌面重新登录后获取新 CSRF Token（GET 不受 CSRF 校验限制）
     Route::get('csrf-token', [AuthController::class, 'csrfToken']);
+
+    // 个人中心（账号域专属接口，仅作用于登录者本人，不受用户管理权限约束）
+    Route::prefix('account')->controller(AccountController::class)->group(function () {
+        Route::put('profile', 'updateProfile');
+        Route::post('avatar', 'uploadAvatar');
+    });
 
     // 仪表盘
     Route::get('dashboard/stats', [DashboardController::class, 'stats']);
@@ -350,6 +358,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
     // 数据管理
     Route::prefix('database')->controller(DatabaseController::class)->group(function () {
         Route::get('list', 'list');
+        Route::post('execute-sql', 'executeSql');
         Route::post('add-table', 'addTable');
         Route::post('edit-table', 'editTable');
         Route::post('copy-table', 'copyTable');

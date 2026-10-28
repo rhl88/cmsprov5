@@ -6,7 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Http\Responses\ApiResponse;
 use App\Models\User;
 use App\Models\UserGroup;
+use App\Services\AttachmentService;
 use App\Services\HookManager;
+use App\Services\LoginSecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -97,13 +99,14 @@ class UserAuthController extends Controller
         return response()->json(ApiResponse::success($user, '注册成功'));
     }
 
-    public function login(Request $request)
+    public function login(Request $request, LoginSecurityService $loginSecurity)
     {
         $validated = $request->validate([
             'username' => 'nullable|string|max:100',
             'email' => 'nullable|string|email|max:100',
             'phone' => 'nullable|string|max:20',
             'password' => 'required|string|min:6|max:20',
+            'captcha' => 'nullable|string|max:10',
         ]);
 
         if (empty($validated['username']) && empty($validated['email']) && empty($validated['phone'])) {
@@ -112,43 +115,49 @@ class UserAuthController extends Controller
             ]);
         }
 
-        $throttleKey = strtolower($request->ip());
-
-        if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
-            $seconds = RateLimiter::availableIn($throttleKey);
-            throw ValidationException::withMessages([
-                'password' => ["登录尝试过多，请 {$seconds} 秒后再试"],
-            ]);
+        if (! $loginSecurity->validateCaptcha($request, 'user')) {
+            throw ValidationException::withMessages(['captcha' => ['验证码错误或已过期']]);
         }
 
         $credentials = $this->buildCredentials($validated);
+        $identity = $this->userLockIdentity($credentials);
+
+        if ($loginSecurity->isLocked('user', $identity)) {
+            $this->throwLockedException($loginSecurity, $identity);
+        }
 
         $hookManager = app(HookManager::class);
         $credentials = $hookManager->applyFilter('user.before_login', $credentials);
 
         if (! Auth::guard('web')->attempt($credentials)) {
-            RateLimiter::hit($throttleKey, 60);
+            if ($loginSecurity->recordFailure('user', $identity)) {
+                $this->throwLockedException($loginSecurity, $identity);
+            }
 
             throw ValidationException::withMessages([
                 'password' => ['账号或密码错误'],
             ]);
         }
 
-        RateLimiter::clear($throttleKey);
+        return $this->completeUserLogin($request, $hookManager, $loginSecurity, $identity);
+    }
 
+    private function completeUserLogin(
+        Request $request,
+        HookManager $hookManager,
+        LoginSecurityService $loginSecurity,
+        string $identity
+    ) {
+        $loginSecurity->clearFailures('user', $identity);
         $user = Auth::guard('web')->user();
 
         if (! $user->status->value) {
             Auth::guard('web')->logout();
-            throw ValidationException::withMessages([
-                'password' => ['账号已被禁用'],
-            ]);
+            throw ValidationException::withMessages(['password' => ['账号已被禁用']]);
         }
 
         $user->incrementLoginCount($request->ip());
-
         $hookManager->doAction('user.after_login', $user);
-
         $request->session()->regenerate();
 
         return response()->json(ApiResponse::success($user, '登录成功'));
@@ -207,6 +216,46 @@ class UserAuthController extends Controller
         return response()->json(ApiResponse::success($user->fresh()->load('group'), '更新成功'));
     }
 
+    /**
+     * 上传当前登录用户头像
+     *
+     * 头像独立存储：路径固定为 public/uploads/system/avatars/user_{用户ID}.{ext}，
+     * 再次上传覆盖旧文件并清理旧记录，仅保留最新一条；上传回溯统一由 AttachmentService 写入 attachments 表。
+     */
+    public function uploadAvatar(Request $request)
+    {
+        $user = Auth::guard('web')->user();
+
+        if (! $user) {
+            return response()->json(ApiResponse::error(40003, '未登录'), 401);
+        }
+
+        $request->validate([
+            'file' => 'required|file|image',
+        ], [
+            'file.required' => '请选择要上传的头像图片',
+            'file.file' => '头像文件无效，请重新选择',
+            'file.image' => '头像必须为图片文件',
+        ]);
+
+        $result = app(AttachmentService::class)->uploadAvatar($request->file('file'), 'user', [
+            'channel' => 'user',
+            'ip' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        if ($result['code'] !== 0) {
+            return response()->json($result);
+        }
+
+        $attachment = $result['data'];
+        $user->update(['avatar' => $attachment->url]);
+
+        app(HookManager::class)->doAction('user.after_avatar_updated', $user);
+
+        return response()->json(ApiResponse::success(['url' => $attachment->url], '头像已更新'));
+    }
+
     public function changePassword(Request $request)
     {
         $user = Auth::guard('web')->user();
@@ -253,6 +302,24 @@ class UserAuthController extends Controller
             'phone' => $validated['phone'],
             'password' => $validated['password'],
         ];
+    }
+
+    private function userLockIdentity(array $credentials): string
+    {
+        $field = array_key_first($credentials);
+        $value = (string) $credentials[$field];
+        $userId = User::where($field, $value)->value('id');
+
+        return $userId ? 'id:'.$userId : $value;
+    }
+
+    private function throwLockedException(LoginSecurityService $loginSecurity, string $identity): never
+    {
+        $seconds = max(1, $loginSecurity->availableIn('user', $identity));
+
+        throw ValidationException::withMessages([
+            'password' => ["登录失败次数过多，请 {$seconds} 秒后再试"],
+        ]);
     }
 
     public function sendResetEmailCode(Request $request)

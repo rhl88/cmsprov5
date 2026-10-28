@@ -22,8 +22,14 @@
         <div class="layui-col-md7">
             <div class="layui-card">
                 <div class="layui-card-body">
-                    <fieldset class="layui-elem-field layui-field-title" style="margin:5px 0;">
-                        <legend>数据库管理</legend>
+
+                <fieldset class="layui-elem-field layui-field-title" style="margin:5px 0;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;">
+                            <legend style="margin-bottom:0;">数据库管理</legend>
+                            <button class="layui-btn layui-btn-sm" id="btnExecuteSql" data-permission="admin.database.execute-sql">
+                                <i class="layui-icon layui-icon-fonts-code"></i> 执行SQL语句
+                            </button>
+                        </div>
                     </fieldset>
                     <table id="tableList" lay-filter="tableList"></table>
                 </div>
@@ -112,6 +118,8 @@
             });
         };
         hidePermButtons();
+
+        $('#btnExecuteSql').on('click', function() { openExecuteSqlDialog(); });
 
         var API = '/api/admin/database';
         var currentTable = '';
@@ -526,6 +534,151 @@
             if (mb >= 1) return mb.toFixed(2) + ' MB';
             if (kb >= 1) return kb.toFixed(2) + ' KB';
             return bytes + ' B';
+        }
+
+        // ==================== SQL 执行器 ====================
+
+        // HTML 转义，防止查询结果内容注入页面
+        function escapeHtml(value) {
+            if (value === null || value === undefined) { return ''; }
+            return String(value)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        // 去除SQL中的字符串字面量与反引号标识符，避免字面量内容干扰语句类型判断
+        function stripSqlLiterals(sql) {
+            return sql.replace(/'(?:[^'\\]|\\.)*'/gs, "''")
+                .replace(/"(?:[^"\\]|\\.)*"/gs, '""')
+                .replace(/`[^`]*`/g, '');
+        }
+
+        // 根据语句类型构建二次确认提示，查询类语句返回空表示无需确认
+        function buildSqlConfirmMessage(sql) {
+            var stripped = stripSqlLiterals(sql);
+            var matched = stripped.match(/^\s*(\w+)/);
+            var keyword = matched ? matched[1].toUpperCase() : '';
+            if (['SELECT', 'SHOW', 'DESC', 'DESCRIBE', 'EXPLAIN', 'WITH'].indexOf(keyword) >= 0) { return ''; }
+            if (['DROP', 'TRUNCATE'].indexOf(keyword) >= 0) { return '该语句将删除数据或数据库对象，<b>执行后不可恢复</b>，确定继续吗？'; }
+            if (keyword === 'DELETE' && !/\bwhere\b/i.test(stripped)) { return '该 DELETE 语句没有 WHERE 条件，<b>将影响全表数据</b>，确定继续吗？'; }
+            if (keyword === 'UPDATE' && !/\bwhere\b/i.test(stripped)) { return '该 UPDATE 语句没有 WHERE 条件，<b>将影响全表数据</b>，确定继续吗？'; }
+            return '该语句将修改数据或数据库结构，确定执行吗？';
+        }
+
+        // 打开SQL执行弹窗
+        function openExecuteSqlDialog() {
+            // 常用SQL语句快捷项，占位「表名」在填充时替换为当前选中的数据表
+            var sqlShortcuts = [
+                { label: '查看所有表', sql: 'SHOW TABLES' },
+                { label: '查看表结构', sql: 'DESC 表名' },
+                { label: '查询表数据', sql: 'SELECT * FROM 表名 LIMIT 100' },
+                { label: '建表语句', sql: 'SHOW CREATE TABLE 表名' },
+                { label: '查看索引', sql: 'SHOW INDEX FROM 表名' },
+                { label: '新增数据', sql: "INSERT INTO 表名 (字段1, 字段2) VALUES ('值1', '值2')" },
+                { label: '更新数据', sql: "UPDATE 表名 SET 字段 = '值' WHERE id = 1" },
+                { label: '删除数据', sql: 'DELETE FROM 表名 WHERE id = 1' }
+            ];
+            var shortcutHtml = sqlShortcuts.map(function(item, index) {
+                return '<span class="layui-badge-rim sql-shortcut" data-index="' + index + '" style="cursor:pointer;font-size:12px;padding:2px 8px;">' + item.label + '</span>';
+            }).join('');
+            layer.open({
+                type: 1,
+                title: '执行SQL语句',
+                area: ['70%', '80%'],
+                maxmin: true,
+                content: '<div style="padding:15px 20px;display:flex;flex-direction:column;height:100%;box-sizing:border-box;">'
+                    + '<textarea id="sqlInput" placeholder="请输入要执行的SQL语句（仅支持单条语句）" class="layui-textarea" style="height:120px;resize:vertical;font-family:Consolas,monospace;"></textarea>'
+                    + '<div style="margin:8px 0 0;display:flex;align-items:center;flex-wrap:wrap;gap:6px;">'
+                    + '<span style="font-size:12px;color:#999;">常用：</span>'
+                    + shortcutHtml
+                    + '</div>'
+                    + '<div style="margin:10px 0;display:flex;align-items:center;">'
+                    + '<button type="button" class="layui-btn layui-btn-sm" id="sqlExecuteBtn" style="margin-right:10px;"><i class="layui-icon layui-icon-play"></i> 执行</button>'
+                    + '<span style="font-size:12px;color:#999;">查询类语句（SELECT/SHOW/DESC等）直接返回结果；写操作语句执行前需二次确认；一次仅支持一条语句。</span>'
+                    + '</div>'
+                    + '<div id="sqlResult" style="flex:1;overflow:auto;border:1px solid #eee;border-radius:4px;padding:10px;font-size:13px;color:#999;">执行结果将显示在这里</div>'
+                    + '</div>',
+                success: function(layero) {
+                    layero.find('#sqlExecuteBtn').on('click', function() { doExecuteSql(layero); });
+                    layero.find('#sqlInput').on('keydown', function(e) {
+                        if (e.ctrlKey && e.key === 'Enter') { doExecuteSql(layero); }
+                    });
+                    // 点击常用语句快捷填充（左侧有选中表时将「表名」占位替换为实际表名）
+                    layero.find('.sql-shortcut').on('click', function() {
+                        var sql = sqlShortcuts[$(this).data('index')].sql;
+                        if (currentTable) { sql = sql.replace(/表名/g, currentTable); }
+                        layero.find('#sqlInput').val(sql).focus();
+                    });
+                }
+            });
+        }
+
+        // 校验SQL并执行（写操作语句二次确认）
+        function doExecuteSql(layero) {
+            var sql = $.trim(layero.find('#sqlInput').val());
+            if (!sql) { layer.msg('SQL语句不能为空', {icon: 2}); return; }
+            var confirmMsg = buildSqlConfirmMessage(sql);
+            if (!confirmMsg) { submitSql(layero, sql); return; }
+            layer.confirm(confirmMsg, { icon: 3, title: '危险操作确认', btn: ['确定执行', '取消'] }, function(index) {
+                layer.close(index);
+                submitSql(layero, sql);
+            });
+        }
+
+        // 提交SQL到后端执行
+        function submitSql(layero, sql) {
+            var resultBox = layero.find('#sqlResult');
+            var loadIdx = layer.load();
+            $.ajax({
+                url: API + '/execute-sql',
+                type: 'POST',
+                data: { sql: sql, _token: '{{ csrf_token() }}' },
+                dataType: 'json',
+                success: function(res) {
+                    layer.close(loadIdx);
+                    if (res.code === 0) {
+                        renderSqlResult(resultBox, res.data);
+                        // 写操作执行成功后刷新数据表列表及当前表结构
+                        if (res.data.type === 'execute') {
+                            table.reload('tableList');
+                            if (currentTable) { renderStructure(currentTable); }
+                        }
+                    } else {
+                        resultBox.html('<div style="color:#FF5722;">' + escapeHtml(res.message) + '</div>');
+                    }
+                },
+                error: function() {
+                    layer.close(loadIdx);
+                    resultBox.html('<div style="color:#FF5722;">执行失败，请稍后重试</div>');
+                }
+            });
+        }
+
+        // 渲染SQL执行结果（查询类渲染表格，写操作显示影响行数）
+        function renderSqlResult(box, data) {
+            if (data.type === 'execute') {
+                box.html('<div style="color:#5FB878;"><i class="layui-icon layui-icon-ok-circle"></i> 执行成功，影响 <b>' + data.affected + '</b> 行</div>');
+                return;
+            }
+            if (!data.rows || data.rows.length === 0) {
+                box.html('<div style="color:#5FB878;"><i class="layui-icon layui-icon-ok-circle"></i> 执行成功，返回 0 行记录</div>');
+                return;
+            }
+            var truncatedTip = data.truncated ? '（结果超过 1000 行，仅显示前 1000 行）' : '';
+            var html = ['<div style="margin-bottom:8px;color:#5FB878;"><i class="layui-icon layui-icon-ok-circle"></i> 执行成功，返回 <b>' + data.row_count + '</b> 行' + truncatedTip + '</div>'];
+            html.push('<table class="layui-table" style="margin:0;"><thead><tr>');
+            data.columns.forEach(function(col) { html.push('<th>' + escapeHtml(col) + '</th>'); });
+            html.push('</tr></thead><tbody>');
+            data.rows.forEach(function(row) {
+                html.push('<tr>');
+                data.columns.forEach(function(col) { html.push('<td>' + escapeHtml(row[col]) + '</td>'); });
+                html.push('</tr>');
+            });
+            html.push('</tbody></table>');
+            box.html(html.join(''));
         }
     });
 </script>

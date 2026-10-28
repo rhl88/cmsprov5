@@ -88,6 +88,30 @@
     .log-empty { text-align: center; color: #666; padding: 40px; }
     .layui-tag-red { background: #cf1322; color: #fff; padding: 2px 8px; border-radius: 3px; font-size: 12px; }
     .layui-tag-orange { background: #fa8c16; color: #fff; padding: 2px 8px; border-radius: 3px; font-size: 12px; }
+    .stat-hint { font-size: 12px; color: #999; font-weight: normal; margin-left: 8px; }
+    .stat-date-link { color: #16b777; cursor: pointer; }
+    .stat-date-link:hover { text-decoration: underline; }
+    .err-file-tip { padding: 12px 15px 0; font-size: 12px; color: #999; }
+    .err-file-list { max-height: 320px; overflow-y: auto; padding-bottom: 10px; }
+    .err-file-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 11px 15px;
+        cursor: pointer;
+        border-bottom: 1px solid #f2f2f2;
+        transition: background 0.2s;
+    }
+    .err-file-item:hover { background: #f6fffa; }
+    .err-file-name { color: #333; font-size: 13px; margin-right: 10px; word-break: break-all; }
+    .err-file-meta { font-size: 12px; color: #999; white-space: nowrap; }
+    .err-file-count { color: #cf1322; font-weight: bold; margin-right: 10px; }
+    .stat-count-link { cursor: pointer; }
+    .stat-count-link:hover { opacity: 0.8; }
+    .err-msg-tip { padding: 12px 15px 8px; font-size: 12px; color: #999; }
+    .err-msg-wrapper { max-height: 460px; margin: 0 15px 15px; }
+    .err-msg-line { cursor: pointer; }
+    .err-msg-line:hover { background: #2a2a2a; }
 </style>
     @include('admin.partials.permission-script')
 </head>
@@ -121,7 +145,7 @@
                 </div>
 
                 <div class="layui-card">
-                    <div class="layui-card-header">每日错误趋势</div>
+                    <div class="layui-card-header">每日错误趋势<span class="stat-hint"><i class="fa fa-hand-o-right"></i> 点击日期查看当日文件，点击错误数 / 警告数查看具体日志</span></div>
                     <div class="layui-card-body">
                         <table class="layui-hide" id="stats-table" lay-filter="stats-table"></table>
                     </div>
@@ -284,10 +308,10 @@
                 '</div>';
         }
 
-        window.openLogViewer = function(filename) {
+        window.openLogViewer = function(filename, initialLevel) {
             currentLogFile = filename;
             logPagination.current = 1;
-            logFilter.level = '';
+            logFilter.level = initialLevel || '';
             logFilter.keyword = '';
 
             layer.open({
@@ -298,6 +322,7 @@
                 shadeClose: false,
                 content: buildViewerHtml(),
                 success: function(layero, index) {
+                    layero.find('#log-level-filter').val(logFilter.level);
                     form.render('select');
 
                     layero.find('#btn-log-search').on('click', function() {
@@ -533,7 +558,14 @@
                                 data: stats.days,
                                 page: false,
                                 cols: [[
-                                    { field: 'date', title: '日期', minWidth: 120 },
+                                    {
+                                        field: 'date',
+                                        title: '日期',
+                                        minWidth: 120,
+                                        templet: function(d) {
+                                            return '<span class="stat-date-link" data-date="' + d.date + '">' + d.date + '</span>';
+                                        }
+                                    },
                                     {
                                         field: 'errors',
                                         title: '错误数',
@@ -541,7 +573,7 @@
                                         align: 'center',
                                         templet: function(d) {
                                             if (d.errors > 0) {
-                                                return '<span class="layui-tag-red">' + d.errors + '</span>';
+                                                return '<span class="layui-tag-red stat-count-link" data-type="error" data-date="' + d.date + '">' + d.errors + '</span>';
                                             }
                                             return d.errors;
                                         }
@@ -553,13 +585,16 @@
                                         align: 'center',
                                         templet: function(d) {
                                             if (d.warnings > 0) {
-                                                return '<span class="layui-tag-orange">' + d.warnings + '</span>';
+                                                return '<span class="layui-tag-orange stat-count-link" data-type="warning" data-date="' + d.date + '">' + d.warnings + '</span>';
                                             }
                                             return d.warnings;
                                         }
                                     },
                                     { field: 'files', title: '文件数', width: 120, align: 'center' }
-                                ]]
+                                ]],
+                                done: function() {
+                                    bindDateClick();
+                                }
                             });
                         }
                     }
@@ -569,6 +604,247 @@
                 }
             });
         };
+
+        // 点击每日错误趋势的日期 -> 查看当日日志文件
+        function bindDateClick() {
+            $('#tab-stats').off('click', '.stat-date-link').on('click', '.stat-date-link', function() {
+                openDayFiles($(this).data('date'));
+            });
+            $('#tab-stats').off('click', '.stat-count-link').on('click', '.stat-count-link', function() {
+                openDayLevelLogs($(this).data('date'), $(this).data('type'));
+            });
+        }
+
+        window.openDayFiles = function(date) {
+            var loadingIdx = layer.load(2);
+            $.ajax({
+                url: '/api/admin/logs',
+                type: 'GET',
+                dataType: 'json',
+                success: function(res) {
+                    layer.close(loadingIdx);
+                    if (res.code !== 0) {
+                        layer.msg(res.message || '获取日志文件失败', { icon: 2, time: 2000 });
+                        return;
+                    }
+                    var files = (res.data || []).filter(function(f) {
+                        return f.name && f.name.indexOf(date) !== -1;
+                    });
+                    renderDayFiles(date, files);
+                },
+                error: function() {
+                    layer.close(loadingIdx);
+                    layer.msg('请求失败', { icon: 2, time: 2000 });
+                }
+            });
+        };
+
+        function renderDayFiles(date, files) {
+            var html = '<div class="err-file-tip">共匹配到 <b>' + files.length + '</b> 个日志文件，点击文件可快速查看该文件的错误日志</div>';
+            html += '<div class="err-file-list">';
+
+            if (files.length === 0) {
+                html += '<div class="log-empty">该日期暂无日志文件</div>';
+            } else {
+                for (var i = 0; i < files.length; i++) {
+                    var f = files[i];
+                    html += '<div class="err-file-item" data-name="' + escapeHtml(f.name) + '">';
+                    html += '<span class="err-file-name"><i class="layui-icon layui-icon-file"></i> ' + escapeHtml(f.name) + '</span>';
+                    html += '<span class="err-file-meta">';
+                    html += '<span class="err-file-count" data-name="' + escapeHtml(f.name) + '"></span>';
+                    html += escapeHtml(f.size || '') + ' · ' + escapeHtml(f.modified || '');
+                    html += '</span>';
+                    html += '</div>';
+                }
+            }
+            html += '</div>';
+
+            layer.open({
+                type: 1,
+                title: '当日错误文件 - ' + date,
+                area: ['640px', 'auto'],
+                shadeClose: true,
+                content: html,
+                success: function(layero) {
+                    layero.find('.err-file-item').on('click', function() {
+                        var filename = $(this).data('name');
+                        layer.closeAll('page');
+                        openLogViewer(filename, 'error');
+                    });
+                    loadFileErrorCounts(layero, files);
+                }
+            });
+        }
+
+        // 逐个统计各文件的错误条数（复用只读的 /read 接口 meta.total）
+        function loadFileErrorCounts(layero, files) {
+            for (var i = 0; i < files.length; i++) {
+                (function(filename) {
+                    $.ajax({
+                        url: '/api/admin/logs/read',
+                        type: 'GET',
+                        data: { filename: filename, page: 1, page_size: 1, level: 'error' },
+                        dataType: 'json',
+                        success: function(res) {
+                            if (res.code === 0 && res.meta) {
+                                layero.find('.err-file-count[data-name="' + filename + '"]').text(res.meta.total + ' 错误');
+                            }
+                        }
+                    });
+                })(files[i].name);
+            }
+        }
+
+        // 点击错误数 / 警告数 -> 弹出当日该级别的日志列表
+        var LEVEL_TEXT = {
+            error: '错误',
+            warning: '警告'
+        };
+
+        window.openDayLevelLogs = function(date, type) {
+            var loadingIdx = layer.load(2);
+            $.ajax({
+                url: '/api/admin/logs',
+                type: 'GET',
+                dataType: 'json',
+                success: function(res) {
+                    if (res.code !== 0) {
+                        layer.close(loadingIdx);
+                        layer.msg(res.message || '获取日志文件失败', { icon: 2, time: 2000 });
+                        return;
+                    }
+                    var files = (res.data || []).filter(function(f) {
+                        return f.name && f.name.indexOf(date) !== -1;
+                    });
+
+                    if (files.length === 0) {
+                        layer.close(loadingIdx);
+                        layer.msg('该日期暂无日志文件', { icon: 0, time: 2000 });
+                        return;
+                    }
+
+                    collectLevelLines(files, type, function(lines) {
+                        layer.close(loadingIdx);
+                        renderDayLevelLogs(date, type, lines);
+                    });
+                },
+                error: function() {
+                    layer.close(loadingIdx);
+                    layer.msg('请求失败', { icon: 2, time: 2000 });
+                }
+            });
+        };
+
+        // 汇总当日各文件指定级别的日志行
+        function collectLevelLines(files, type, callback) {
+            var results = [];
+            var pending = files.length;
+
+            if (pending === 0) {
+                callback(results);
+                return;
+            }
+
+            for (var i = 0; i < files.length; i++) {
+                (function(file) {
+                    $.ajax({
+                        url: '/api/admin/logs/read',
+                        type: 'GET',
+                        data: {
+                            filename: file.name,
+                            page: 1,
+                            page_size: 500,
+                            level: type
+                        },
+                        dataType: 'json',
+                        success: function(res) {
+                            if (res.code === 0) {
+                                var meta = res.meta || {};
+                                var needMore = meta.total > 500;
+                                var lines = res.data || [];
+                                for (var j = 0; j < lines.length; j++) {
+                                    lines[j].filename = file.name;
+                                    results.push(lines[j]);
+                                }
+                                if (needMore) {
+                                    results.push({
+                                        truncated: true,
+                                        filename: file.name,
+                                        total: meta.total,
+                                        loaded: lines.length
+                                    });
+                                }
+                            }
+                        },
+                        complete: function() {
+                            pending--;
+                            if (pending === 0) {
+                                callback(results);
+                            }
+                        }
+                    });
+                })(files[i]);
+            }
+        }
+
+        function renderDayLevelLogs(date, type, lines) {
+            var typeText = LEVEL_TEXT[type] || type;
+            var normalLines = [];
+            var truncated = [];
+
+            for (var i = 0; i < lines.length; i++) {
+                if (lines[i].truncated) {
+                    truncated.push(lines[i]);
+                } else {
+                    normalLines.push(lines[i]);
+                }
+            }
+
+            normalLines.sort(function(a, b) {
+                var ta = a.datetime || '';
+                var tb = b.datetime || '';
+                if (ta === tb) return 0;
+                return ta > tb ? -1 : 1;
+            });
+
+            var html = '<div class="err-msg-tip">';
+            html += '共 <b>' + normalLines.length + '</b> 条' + typeText + '日志';
+            if (truncated.length > 0) {
+                html += '（部分文件日志量较大已截取前 500 条）';
+            }
+            html += '，点击任意一行可查看该文件全文</div>';
+            html += '<div class="log-content-wrapper err-msg-wrapper">';
+
+            if (normalLines.length === 0) {
+                html += '<div class="log-empty">该日期暂无' + typeText + '日志</div>';
+            } else {
+                for (var k = 0; k < normalLines.length; k++) {
+                    var line = normalLines[k];
+                    html += '<div class="log-line err-msg-line" data-name="' + escapeHtml(line.filename || '') + '">';
+                    html += '<span class="log-datetime">' + escapeHtml(line.datetime || '') + '</span>';
+                    html += '<span class="log-level-badge level-' + (line.level || 'info') + '">' + (line.level || '').toUpperCase() + '</span>';
+                    html += '<span class="log-text">' + escapeHtml(line.content || '') + '</span>';
+                    html += '</div>';
+                }
+            }
+            html += '</div>';
+
+            layer.open({
+                type: 1,
+                title: date + ' ' + typeText + '日志',
+                area: ['90%', '620px'],
+                maxmin: true,
+                shadeClose: true,
+                content: html,
+                success: function(layero) {
+                    layero.find('.err-msg-line').on('click', function() {
+                        var filename = $(this).data('name');
+                        layer.closeAll('page');
+                        openLogViewer(filename, type);
+                    });
+                }
+            });
+        }
 
         window.escapeHtml = function(text) {
             var div = document.createElement('div');

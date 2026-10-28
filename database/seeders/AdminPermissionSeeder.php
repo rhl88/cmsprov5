@@ -91,6 +91,7 @@ class AdminPermissionSeeder extends Seeder
             ['module' => 'database', 'code' => 'admin.database.edit-field', 'name' => '编辑字段', 'app_id' => null],
             ['module' => 'database', 'code' => 'admin.database.delete-field', 'name' => '删除字段', 'app_id' => null],
             ['module' => 'database', 'code' => 'admin.database.field-index', 'name' => '添加字段索引', 'app_id' => null],
+            ['module' => 'database', 'code' => 'admin.database.execute-sql', 'name' => '执行SQL语句', 'app_id' => null],
 
             ['module' => 'front-user', 'code' => 'admin.front-user.index', 'name' => '查看前台用户列表', 'app_id' => null],
             ['module' => 'front-user', 'code' => 'admin.front-user.store', 'name' => '新增前台用户', 'app_id' => null],
