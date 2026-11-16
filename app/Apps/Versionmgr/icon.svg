@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f4f8ff"/>
+      <stop offset="1" stop-color="#e2ecff"/>
+    </linearGradient>
+    <linearGradient id="backGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9dbdf8"/>
+      <stop offset="1" stop-color="#7d95f2"/>
+    </linearGradient>
+    <linearGradient id="frontGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b8bf4"/>
+      <stop offset="1" stop-color="#7b58f0"/>
+    </linearGradient>
+    <linearGradient id="badgeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f80f2"/>
+      <stop offset="1" stop-color="#3a5fd8"/>
+    </linearGradient>
+    <filter id="softShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#3b5bd9" flood-opacity="0.28"/>
+    </filter>
+    <filter id="tinyShadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#2b4bbf" flood-opacity="0.35"/>
+    </filter>
+    <clipPath id="bgClip">
+      <rect x="4" y="4" width="120" height="120" rx="28"/>
+    </clipPath>
+  </defs>
+
+  <!-- 背景圆角方形与柔光装饰 -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bgGrad)"/>
+  <g clip-path="url(#bgClip)">
+    <circle cx="106" cy="16" r="30" fill="#d8e6ff" opacity="0.8"/>
+    <circle cx="14" cy="116" r="22" fill="#d8e6ff" opacity="0.7"/>
+  </g>
+
+  <!-- 后层方块（微倾，形成叠层） -->
+  <rect x="18" y="14" width="76" height="76" rx="18" fill="url(#backGrad)" opacity="0.95" filter="url(#softShadow)" transform="rotate(-8 56 52)"/>
+  <!-- 前层方块 -->
+  <rect x="24" y="24" width="68" height="68" rx="18" fill="url(#frontGrad)" filter="url(#softShadow)"/>
+
+  <!-- 版本号 v5 -->
+  <text x="54" y="67" text-anchor="middle" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Arial, sans-serif" font-size="27" font-weight="700" fill="#ffffff">v5</text>
+  <!-- 升级箭头 -->
+  <path d="M76 51 V40 M71.5 44.5 L76 40 L80.5 44.5" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 右下角齿轮徽章 -->
+  <rect x="78" y="78" width="34" height="34" rx="10" fill="url(#badgeGrad)" stroke="#ffffff" stroke-width="2.5" filter="url(#tinyShadow)"/>
+  <g transform="translate(95,95)" fill="#ffffff">
+    <rect x="-1.75" y="-10.5" width="3.5" height="4.5" rx="1.2"/>
+    <rect x="-1.75" y="-10.5" width="3.5" height="4.5" rx="1.2" transform="rotate(45)"/>
+    <rect x="-1.75" y="-10.5" width="3.5" height="4.5" rx="1.2" transform="rotate(90)"/>
+    <rect x="-1.75" y="-10.5" width="3.5" height="4.5" rx="1.2" transform="rotate(135)"/>
+    <rect x="-1.75" y="-10.5" width="3.5" height="4.5" rx="1.2" transform="rotate(180)"/>
+    <rect x="-1.75" y="-10.5" width="3.5" height="4.5" rx="1.2" transform="rotate(225)"/>
+    <rect x="-1.75" y="-10.5" width="3.5" height="4.5" rx="1.2" transform="rotate(270)"/>
+    <rect x="-1.75" y="-10.5" width="3.5" height="4.5" rx="1.2" transform="rotate(315)"/>
+    <circle r="6.5"/>
+    <circle r="2.8" fill="url(#badgeGrad)"/>
+  </g>
+</svg>
