@@ -351,9 +351,16 @@ class DatabaseController extends Controller
     public function backup(Request $request): JsonResponse
     {
         try {
+            $tables = $request->input('tables', []);
             $table = $request->input('table');
             $volumeSize = (int) $request->input('volume_size', 2);
             $volumeSize = max(1, min(100, $volumeSize));
+
+            if (! empty($tables)) {
+                $backedUp = $this->dbService->backupTables((array) $tables, $volumeSize);
+
+                return response()->json(ApiResponse::success(null, '备份成功，共备份 '.count($backedUp).' 张表'));
+            }
 
             if ($table) {
                 $this->dbService->backupTable($table, $volumeSize);
@@ -386,9 +393,13 @@ class DatabaseController extends Controller
                 'filename' => 'required|string',
             ]);
 
-            $this->dbService->recoverBackup($request->input('table'), $request->input('filename'));
+            $result = $this->dbService->recoverBackup($request->input('table'), $request->input('filename'));
 
-            return response()->json(ApiResponse::success(null, '恢复成功'));
+            if ($result['code'] === 0) {
+                return response()->json(ApiResponse::success(null, $result['message']));
+            }
+
+            return response()->json(ApiResponse::error(50010, $result['message']));
         } catch (\Throwable $e) {
             return response()->json(ApiResponse::error(50001, '恢复失败：'.$e->getMessage()));
         }
@@ -407,6 +418,57 @@ class DatabaseController extends Controller
             return response()->json(ApiResponse::success(null, '删除备份成功'));
         } catch (\Exception $e) {
             return response()->json(ApiResponse::error(50001, '删除备份失败：'.$e->getMessage()));
+        }
+    }
+
+    /**
+     * 上传备份文件并恢复数据库（支持 .sql / .zip）
+     */
+    public function uploadRecover(Request $request): JsonResponse
+    {
+        try {
+            $request->validate([
+                'file' => 'required|file|max:102400',
+            ]);
+
+            $file = $request->file('file');
+            $extension = strtolower($file->getClientOriginalExtension());
+
+            if (! in_array($extension, ['sql', 'zip'])) {
+                return response()->json(ApiResponse::error(40201, '仅支持 .sql 或 .zip 格式的备份文件'));
+            }
+
+            $result = $this->dbService->recoverFromUpload($file->getRealPath(), $extension);
+
+            if ($result['code'] === 0) {
+                return response()->json(ApiResponse::success(null, $result['message']));
+            }
+
+            return response()->json(ApiResponse::error(50010, $result['message']));
+        } catch (\Exception $e) {
+            return response()->json(ApiResponse::error(50001, '上传恢复失败：'.$e->getMessage()));
+        }
+    }
+
+    /**
+     * 打包下载指定备份（ZIP）
+     */
+    public function downloadBackup(Request $request)
+    {
+        try {
+            $request->validate([
+                'table' => 'required|string',
+                'filename' => 'required|string',
+            ]);
+
+            $table = $request->input('table');
+            $filename = $request->input('filename');
+
+            $zipPath = $this->dbService->createBackupArchive($table, $filename);
+
+            return response()->download($zipPath, $filename.'.zip')->deleteFileAfterSend(true);
+        } catch (\Exception $e) {
+            return response()->json(ApiResponse::error(50001, '下载备份失败：'.$e->getMessage()));
         }
     }
 }

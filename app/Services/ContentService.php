@@ -23,7 +23,13 @@ class ContentService
         }
 
         if (! empty($params['category_id'])) {
-            $query->where('category_id', $params['category_id']);
+            $categoryId = (int) $params['category_id'];
+            // include_children 用于左侧分类树：点击父级分类时按整棵子树筛选内容
+            if (! empty($params['include_children'])) {
+                $query->whereIn('category_id', $this->resolveCategoryIds($categoryId));
+            } else {
+                $query->where('category_id', $categoryId);
+            }
         }
 
         if (! empty($params['model_id'])) {
@@ -206,6 +212,41 @@ class ContentService
         return ApiResponse::success($content, '操作成功');
     }
 
+    /**
+     * 移动内容到指定分类
+     * 仅允许移动到与内容模型一致且已绑定模型的分类
+     */
+    public function move(int $id, int $categoryId): array
+    {
+        $content = Content::find($id);
+
+        if (! $content) {
+            return ApiResponse::error(40302, '内容不存在');
+        }
+
+        $category = ContentCategory::find($categoryId);
+
+        if (! $category) {
+            return ApiResponse::error(40100, '目标分类不存在');
+        }
+
+        if (! $category->model_id) {
+            return ApiResponse::error(40401, '目标分类未绑定内容模型，无法移动');
+        }
+
+        if ((int) $category->model_id !== (int) $content->model_id) {
+            return ApiResponse::error(40105, '目标分类的内容模型与当前内容不一致，禁止移动');
+        }
+
+        if ((int) $content->category_id === (int) $categoryId) {
+            return ApiResponse::error(40106, '内容已在该分类下，无需移动');
+        }
+
+        $content->update(['category_id' => $categoryId]);
+
+        return ApiResponse::success($content, '移动成功');
+    }
+
     public function getFormConfig(int $categoryId): array
     {
         $category = ContentCategory::find($categoryId);
@@ -305,6 +346,32 @@ class ContentService
         }
 
         DB::table($model->table_name)->where('id', $content->id)->delete();
+    }
+
+    /**
+     * 获取指定分类及其全部下级分类 ID（含自身），用于按分类树筛选内容
+     */
+    protected function resolveCategoryIds(int $categoryId): array
+    {
+        $childrenMap = [];
+        foreach (ContentCategory::query()->get(['id', 'parent_id']) as $category) {
+            $childrenMap[(int) $category->parent_id][] = (int) $category->id;
+        }
+
+        $ids = [];
+        $queue = [$categoryId];
+        while ($queue) {
+            $id = array_shift($queue);
+            if (in_array($id, $ids, true)) {
+                continue;
+            }
+            $ids[] = $id;
+            foreach ($childrenMap[$id] ?? [] as $childId) {
+                $queue[] = $childId;
+            }
+        }
+
+        return $ids;
     }
 
     /**

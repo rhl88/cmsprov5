@@ -328,6 +328,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('{id}', 'show');
         Route::delete('destroy', 'destroy');
         Route::put('move-group', 'moveGroup');
+        Route::put('{id}/replace', 'replace');
     });
 
     // 附件分组
@@ -368,6 +369,8 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::post('backup', 'backup');
         Route::post('recover-backup', 'recoverBackup');
         Route::post('delete-backup', 'deleteBackup');
+        Route::post('upload-recover', 'uploadRecover');
+        Route::get('download-backup', 'downloadBackup');
         Route::get('{table}/structure', 'structure');
         Route::get('{table}/check', 'check');
         Route::post('{table}/table-add', 'tableAdd');
@@ -387,6 +390,8 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('tree', 'tree');
         Route::post('/', 'store');
         Route::put('sort', 'saveSort');
+        Route::delete('batch', 'batchDelete');
+        Route::put('batch/move', 'batchMove');
         Route::get('{id}', 'show');
         Route::put('{id}', 'update');
         Route::delete('{id}', 'destroy');
@@ -397,7 +402,10 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
     Route::prefix('content-models')->controller(ContentModelController::class)->group(function () {
         Route::get('/', 'index');
         Route::post('/', 'store');
+        Route::post('import', 'import');
         Route::put('sort', 'saveSort');
+        Route::get('{id}/export', 'export');
+        Route::post('{id}/import', 'importInto');
         Route::get('{id}', 'show');
         Route::put('{id}', 'update');
         Route::delete('{id}', 'destroy');
@@ -427,6 +435,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::put('{id}', 'update');
         Route::delete('{id}', 'destroy');
         Route::put('{id}/status', 'updateStatus');
+        Route::put('{id}/move', 'move');
     });
 
     // 消息通知

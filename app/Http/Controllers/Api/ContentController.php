@@ -80,6 +80,19 @@ class ContentController extends Controller
         return response()->json($result);
     }
 
+    public function move(Request $request, $id)
+    {
+        $request->validate([
+            'category_id' => 'required|integer|exists:content_categories,id',
+        ], [], [
+            'category_id' => '目标分类',
+        ]);
+
+        $result = $this->contentService->move((int) $id, (int) $request->category_id);
+
+        return response()->json($result);
+    }
+
     public function formConfig(Request $request)
     {
         $request->validate([

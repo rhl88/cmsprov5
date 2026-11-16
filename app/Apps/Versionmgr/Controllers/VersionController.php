@@ -46,8 +46,10 @@ class VersionController extends Controller
     public function upgrade(Request $request)
     {
         $targetVersion = $request->input('target_version', '');
+        // force=1 时强制清除残留的升级锁与卡死的任务记录后重新发起升级
+        $force = $request->boolean('force');
 
-        return response()->json($this->upgradeService->startUpgrade($targetVersion));
+        return response()->json($this->upgradeService->startUpgrade($targetVersion, $force));
     }
 
     public function upgradeStatus()

@@ -428,6 +428,20 @@
             }
             var item = isEdit ? findItem(id) : null;
 
+            // 系统配置组不允许修改分组、标识、类型
+            var SYSTEM_GROUP_CODES = ['basic', 'upload', 'security', 'email'];
+            var isSystemGroup = false;
+            if (isEdit && item) {
+                var itemGroup = findGroup(item.group_id);
+                if (itemGroup && SYSTEM_GROUP_CODES.indexOf(itemGroup.code) !== -1) {
+                    isSystemGroup = true;
+                }
+            }
+            var groupDisabled = isSystemGroup ? ' disabled' : '';
+            var codeReadonly = isSystemGroup ? ' readonly' : '';
+            var typeDisabled = isSystemGroup ? ' disabled' : '';
+            var systemTip = isSystemGroup ? '<div style="padding:9px 15px;background:#fff7e6;color:#d48806;border-radius:4px;margin-bottom:15px;font-size:13px;"><i class="layui-icon layui-icon-about" style="margin-right:5px;"></i>系统配置项不支持修改分组、标识和类型</div>' : '';
+
             var typeOptions = ['text', 'number', 'switch', 'select', 'textarea', 'image', 'password'];
             var typeSelectHtml = '';
             for (var t = 0; t < typeOptions.length; t++) {
@@ -444,10 +458,10 @@
             var optionsVal = (item && item.options) ? (typeof item.options === 'string' ? item.options : JSON.stringify(item.options)) : '';
 
             var fields = [
-                buildFormItem('分组', '<select name="group_id">' + groupSelectHtml + '</select>'),
+                buildFormItem('分组', '<select name="group_id"' + groupDisabled + '>' + groupSelectHtml + '</select>'),
                 buildFormItem('名称', '<input type="text" name="name" value="' + (item ? item.name : '') + '" class="layui-input" placeholder="配置项名称">'),
-                buildFormItem('标识', '<input type="text" name="code" value="' + (item ? item.code : '') + '" class="layui-input" placeholder="配置项编码（英文）">'),
-                buildFormItem('类型', '<select name="type">' + typeSelectHtml + '</select>'),
+                buildFormItem('标识', '<input type="text" name="code" value="' + (item ? item.code : '') + '" class="layui-input" placeholder="配置项编码（英文）"' + codeReadonly + '>'),
+                buildFormItem('类型', '<select name="type"' + typeDisabled + '>' + typeSelectHtml + '</select>'),
                 buildFormItem('值', '<input type="text" name="value" value="' + (item ? (item.value || '') : '') + '" class="layui-input" placeholder="配置值">'),
                 buildFormItem('选项', '<textarea name="options" class="layui-input" style="min-height:80px;resize:vertical;" placeholder="select类型的选项JSON，如：[{&quot;label&quot;:&quot;选项1&quot;,&quot;value&quot;:&quot;1&quot;}]">' + optionsVal + '</textarea>'),
                 buildFormItem('提示', '<input type="text" name="tips" value="' + (item ? (item.tips || '') : '') + '" class="layui-input" placeholder="配置项提示说明">'),
@@ -456,7 +470,7 @@
             layer.open({
                 type: 1, title: isEdit ? '编辑配置项' : '新增配置项', area: ['500px', '480px'],
                 content: '<form class="layui-form" style="padding:20px;" lay-filter="itemForm">'
-                    + fields.join('') + buildFormFooter('iCancelBtn', 'iSubmitBtn') + '</form>',
+                    + systemTip + fields.join('') + buildFormFooter('iCancelBtn', 'iSubmitBtn') + '</form>',
                 success: function(layero) {
                     form.render(null, 'itemForm');
                     bindFormButtons(layero, 'iCancelBtn', 'iSubmitBtn', function() {

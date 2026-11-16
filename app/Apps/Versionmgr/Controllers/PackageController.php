@@ -25,7 +25,6 @@ class PackageController extends Controller
 
         return view('versionmgr::package.index', [
             'currentVersion' => $current ? $current->version : '',
-            'currentBuild' => $current ? $current->build : '',
         ]);
     }
 

@@ -1,6 +1,6 @@
 # CmsPro-版本管理应用文档
 
-> 版本：v1.0.0 | 创建日期：2026-08-12
+> 版本：v1.1.3 | 创建日期：2026-08-12
 > 适用系统：CmsPro v5.0.0+
 > 应用 ID：`versionmgr`
 
@@ -56,9 +56,9 @@
 
 ### 2.3 页面说明
 
-- **版本总览**（`DashboardController@index`）：展示当前系统版本、构建号、安装时间与更新日志（更新日志动态拉取自版本服务，本地无记录时显示占位符）
-- **升级管理**（`PackageController@index/upload`）：展示升级包列表（含远程下载与本地导入），支持上传 zip 升级包、手动删除、按包执行升级
-- **版本修复**（`RepairController@index`）：展示当前版本信息，提供「检查远程最新版本 → 下载完整程序包 → 对比差异文件 → 勾选修复 → 执行修复」的完整流程
+- **版本总览**（`DashboardController@index`）：展示当前系统版本、构建号、安装时间与更新日志（更新日志动态拉取自版本服务，本地无记录时显示占位符）；更新日志以 Markdown 渲染，「当前版本」最多显示 2 行、「新版本可用」最多显示 1 行，超出时显示「查看详情」按钮并在弹层中查看完整内容
+- **升级管理**（`PackageController@index/upload`）：展示升级包列表（含远程下载与本地导入），列表更新日志仅单行截断显示，操作列提供「详情」按钮在弹层中查看完整更新信息（Markdown 渲染）；支持上传 zip 升级包、手动删除、按包执行升级
+- **版本修复**（`RepairController@index`）：展示当前版本信息，提供「检查远程最新版本 → 下载完整程序包 → 对比差异文件 → 勾选修复 → 执行修复」的完整流程；最新版本更新日志以 Markdown 渲染，仅单行截断显示，超出时显示「查看详情」按钮并在弹层中查看完整内容
 - **升级历史**（`HistoryController@index`）：分页展示历史升级记录，支持按版本号、升级结果筛选
 
 ### 2.4 钩子（Hooks.php）
@@ -108,7 +108,7 @@ Versionmgr/
 #### UpgradeService（升级）
 - `ensureAppSelfUpToDate()`：升级前校验应用自身版本——`versionmgr` 在应用市场存在新版本时，`startUpgrade()` 与 `upgradeByPackage()` 均返回 `60020` 拦截系统升级，引导先在「应用管理」升级本应用（市场未启用/不可达时放行，不因外部依赖故障阻塞升级）；仪表盘收到 `60020` 后弹窗提供「前往应用管理」快捷跳转
 - `startUpgrade()`：自动升级，未指定目标版本时取最新版本，同步分步执行整个升级路径
-- `upgradeByPackage()`：按升级包 ID 手动升级，服务端强制校验禁止降级与同版本重复升级
+- `upgradeByPackage()`：按升级包 ID 手动升级，服务端强制校验禁止降级；同版本（含同构建号）允许「重新执行」，用于修复已升级系统或应用重建后的同版本升级包，前端二次确认后覆盖执行（任务中记录 `reupgrade`/`reupgrade_record_id`，失败回滚时保留原当前版本记录，不回退系统版本号）
 - 单步升级流程（`executeUpgradeStep()`）：
   1. 定位升级包（`findByVersions`）
   2. 解压升级包，校验 `upgrade.json` 版本号与升级路径一致
@@ -120,16 +120,18 @@ Versionmgr/
   8. 执行升级后脚本（`scripts/after_upgrade.php`）
   9. 更新系统版本记录（`updateOrCreate`，version+build 唯一），清理缓存
   10. 同步 `.env` 的 `APP_VERSION` 为目标版本（`syncEnvAppVersion()`，失败抛异常触发回滚），并 `config:clear` 清除配置缓存——安装时版本号固化在 `.env`，`config('app.version')` 优先读取该值，升级包不携带 `.env`，不同步会导致应用安装的版本依赖检测读到旧版本
-- 任一步骤失败自动触发 `executeRollback()`：从备份恢复代码、标记失败记录、恢复上一版本状态，并同步 `.env` 的 `APP_VERSION` 为回滚目标版本
+- 任一步骤失败自动触发 `executeRollback()`：从备份恢复代码、标记失败记录、恢复上一版本状态，并同步 `.env` 的 `APP_VERSION` 为回滚目标版本；备份路径在创建后即写入任务（`backup_path`），回滚优先使用本次备份，同版本重跑失败时保留重跑前的当前版本记录（`restoreReupgradeRecord()`）
 - `rollback()`：手动回滚，基于当前版本 `backup_path` 恢复代码与数据库（数据库恢复用 mysql 命令导入），完成后同步 `.env` 的 `APP_VERSION` 为回滚目标版本
 - 任务状态写入 `storage/app_versionmgr/upgrade_task.json`，`getUpgradeStatus()` 供前端轮询（含进度百分比）
 - 升级锁：`Cache::lock('system_upgrade', 3600)`，异常残留通过 `forceClearUpgradeLock()` 兜底清理（`database` 驱动下同时清理 `cache_locks`/`cache` 表记录；`redis` 驱动下通过 `lock()->forceRelease()` 走 lockConnection 释放，避免普通缓存连接与锁连接库不一致导致清不掉）
 
 #### PackageService（升级包管理）
 - `uploadPackage()`：本地 zip 上传至 `storage/app_versionmgr/packages/`，校验：
+  - 上传文件先落盘为临时文件，`upgrade.json` 校验通过后才改为正式文件名，同名覆盖上传时非法包不会破坏已有有效升级包
   - 包内必须存在 `upgrade.json`（含 `from_version`、`to_version`、`build`，版本号格式 `\d+.\d+.\d+`）
   - 可选 `checksum` 字段（`sha256:` 前缀）与实际文件 SHA256 比对
   - 文件路径禁止包含 `..`，禁止覆盖 `.env`、`config/auth.php`、`config/database.php`
+  - 同版本升级包重复上传时按 `from_version + to_version` 覆盖更新记录；旧文件与本次上传文件为同一路径时不再删除（避免删除后读取文件大小触发 `filesize(): stat failed`），文件大小在覆盖前取值
 - `downloadRemotePackage()`：按下载地址获取远程升级包并同样校验入库（`source: remote`）；`download_url` 为相对路径时自动基于 `apps.market.api_url` 拼接完整地址（与版本服务域名解耦）
 - `getPackageList()`：列表的 changelog 统一从版本服务动态拉取（覆盖本地压缩包内乱码内容）
 - 删除升级包时若存在升级任务（`upgrade.lock`）则拒绝删除
@@ -188,7 +190,7 @@ Versionmgr/
 | GET | `/admin/versionmgr/api/current` | `current` | 无 | 当前版本信息：`version`、`build`、`install_time`、`changelog` |
 | GET | `/admin/versionmgr/api/check` | `check` | 无 | 版本检查结果：`has_update`、`current_version`、`latest_version`、`upgrade_path`（各步骤含 `from/to/build/changelog/download_url/source`）、`is_skipped`、`packages_ready`、`changelog` |
 | POST | `/admin/versionmgr/api/skip` | `skip` | `version`（必填）、`build`（必填） | 跳过指定版本提醒 |
-| POST | `/admin/versionmgr/api/upgrade` | `upgrade` | `target_version`（可选，为空自动升级到最新） | 启动升级：返回 `task_id`、`from_version`、`target_version`、`upgrade_path`、`status`（success/failed） |
+| POST | `/admin/versionmgr/api/upgrade` | `upgrade` | `target_version`（可选，为空自动升级到最新）、`force`（可选，`1` 时强制清除残留升级锁与卡死任务后重新升级） | 启动升级：返回 `task_id`、`from_version`、`target_version`、`upgrade_path`、`status`（success/failed）；存在活跃任务且未强制时返回 60013 |
 | GET | `/admin/versionmgr/api/upgrade/status` | `upgradeStatus` | 无 | 升级任务进度：`task_id`、`status`（idle/running/success/failed/rolled_back/rollback_failed）、`completed_steps`、`remaining_steps`、`progress`（0-100）、`error_message` |
 | POST | `/admin/versionmgr/api/rollback` | `rollback` | 无 | 回滚到上一版本：`current_version`、`rollback_to`、`status` |
 | GET | `/admin/versionmgr/api/upgrade-path` | `upgradePath` | `target`（目标版本） | 升级路径详情：`from_version`、`target_version`、`path`、`all_available`、`missing_packages` |
@@ -226,7 +228,7 @@ Versionmgr/
 | 60002 | 升级包格式/内容校验失败（缺 upgrade.json、字段缺失、路径非法、黑名单文件） |
 | 60003 | 无法获取当前版本信息 |
 | 60004 | 无可用升级版本/无法计算升级路径 |
-| 60005 | 校验失败（checksum 不匹配、禁止降级、版本一致无需升级） |
+| 60005 | 校验失败（checksum 不匹配、禁止降级） |
 | 60010 | 回滚相关错误（无备份文件、无可回滚版本） |
 | 60011 | 远程版本服务不可用/未启用 |
 | 60012 | 升级包下载失败 |
@@ -344,7 +346,8 @@ GET /admin/versionmgr/api/upgrade/status
 
 **Q4：提示「当前有升级任务正在执行」（60013）**
 - 存在残留的升级锁或 `storage/app_versionmgr/upgrade_task.json` 任务文件
-- 升级接口已内置 `forceClearUpgradeLock()` 兜底清理；若仍异常，可手动删除 `upgrade_task.json` 及 `cache_locks` 表中 `system_upgrade` 相关记录
+- 常见于升级异常中断（进程被杀、超时等）导致任务状态卡在 running；前端「立即升级」遇到 60013 会弹出选择框：**继续等待**（关闭对话框）或**强制升级**（携带 `force=1` 重新请求，后端跳过活跃任务检查并执行 `forceClearUpgradeLock()` 清除残留锁与任务文件后重新升级）
+- 若仍异常，可手动删除 `upgrade_task.json` 及 `cache_locks` 表中 `system_upgrade` 相关记录
 
 **Q5：升级包上传报「校验失败（checksum 不匹配）」（60005）**
 - 确认 zip 文件未被修改，`upgrade.json` 中的 checksum 需为 `sha256:{文件sha256}` 或与文件一致
@@ -368,3 +371,7 @@ GET /admin/versionmgr/api/upgrade/status
 |------|------|--------|----------|
 | v1.0.0 | 2026-08-12 | 开发团队 | 初始版本 |
 | v1.1.1 | 2026-09-23 | 开发团队 | 修复 `runMigrations` Windows 路径失效导致升级迁移被静默跳过（改绝对路径 + `--realpath`，并检测 `Nothing to migrate` 显式失败）；新增升级前应用自身版本校验（`60020` 拦截 + 仪表盘引导前往应用管理升级）；迁移表注释 DDL 按 MySQL 驱动执行以兼容 SQLite 测试库；新增应用级测试 `UpgradeServiceSelfCheckTest` |
+| v1.1.3 | 2026-11-14 | 开发团队 | 修复同版本升级包重复上传报 `filesize(): stat failed` 导致无法再次上传（临时文件校验、覆盖前取大小、新旧文件同路径时不删除）；支持同版本（含同构建号）升级包「重新执行」，前端按钮与二次确认、后端放行，同版本重跑失败回滚保留原当前版本记录并优先使用本次备份；新增应用级测试 `PackageServiceUploadTest` |
+| v1.1.3 | 2026-11-16 | 开发团队 | 修复升级异常中断后任务状态卡死导致无法再次升级：新增「强制升级」能力（`POST /api/upgrade` 支持 `force=1`，跳过活跃任务检查并强制清除残留锁与任务文件），前端遇 60013 弹出「继续等待 / 强制升级」选择框；版本总览更新日志改为 Markdown 渲染并按行截断（当前版本 2 行、新版本提示 1 行），超出显示「查看详情」弹层；新增应用级测试 `UpgradeServiceForceTest` |
+| v1.1.3 | 2026-11-16 | 开发团队 | 升级包列表更新日志改为单行截断显示，操作列新增「详情」按钮，弹层中以 Markdown 渲染展示完整更新信息（含源版本/目标版本/构建号） |
+| v1.1.3 | 2026-11-16 | 开发团队 | 版本修复页更新日志改为 Markdown 渲染并单行截断显示，超出时显示「查看详情」弹层；顺带修正更新日志区块初始即显示的重复 style 属性问题 |

@@ -83,4 +83,40 @@ class ContentCategoryController extends Controller
 
         return response()->json($result);
     }
+
+    /**
+     * 批量删除分类（含子分类）
+     */
+    public function batchDelete(Request $request)
+    {
+        $request->validate([
+            'ids' => 'required|array|min:1',
+            'ids.*' => 'integer',
+        ], [], [
+            'ids' => '分类',
+        ]);
+
+        $result = $this->categoryService->batchDelete($request->ids);
+
+        return response()->json($result);
+    }
+
+    /**
+     * 批量移动分类
+     */
+    public function batchMove(Request $request)
+    {
+        $request->validate([
+            'ids' => 'required|array|min:1',
+            'ids.*' => 'integer',
+            'parent_id' => 'required|integer|min:0',
+        ], [], [
+            'ids' => '分类',
+            'parent_id' => '目标分类',
+        ]);
+
+        $result = $this->categoryService->batchMove($request->ids, (int) $request->parent_id);
+
+        return response()->json($result);
+    }
 }

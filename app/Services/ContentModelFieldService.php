@@ -127,9 +127,16 @@ class ContentModelFieldService
         return ApiResponse::success(null, '排序保存成功');
     }
 
-    protected function addColumn(string $tableName, ContentModelField $field): void
+    public function addColumn(string $tableName, ContentModelField $field): void
     {
-        if (! Schema::hasTable($tableName) || Schema::hasColumn($tableName, $field->field)) {
+        if (Schema::hasColumn($tableName, $field->field)) {
+            return;
+        }
+
+        // 扩展表缺失时自动补建（兼容早期模型未建扩展表的场景），否则物理列无处创建
+        $this->createExtensionTable($tableName);
+
+        if (! Schema::hasTable($tableName)) {
             return;
         }
 
@@ -147,9 +154,12 @@ class ContentModelFieldService
         }
     }
 
-    protected function changeColumn(string $tableName, ContentModelField $field): void
+    public function changeColumn(string $tableName, ContentModelField $field): void
     {
-        if (! Schema::hasTable($tableName) || ! Schema::hasColumn($tableName, $field->field)) {
+        // 列不存在（含扩展表缺失场景）时走添加逻辑自动补建，避免编辑字段保存后物理列缺失
+        if (! Schema::hasColumn($tableName, $field->field)) {
+            $this->addColumn($tableName, $field);
+
             return;
         }
 
@@ -188,6 +198,23 @@ class ContentModelFieldService
         } catch (\Throwable $e) {
             report($e);
         }
+    }
+
+    /**
+     * 补建模型扩展表（仅基础字段：id、create_time、update_time）
+     * 结构与 ContentModelService::createExtensionTable 保持一致
+     */
+    protected function createExtensionTable(string $tableName): void
+    {
+        if (Schema::hasTable($tableName)) {
+            return;
+        }
+
+        Schema::create($tableName, function ($table) {
+            $table->bigIncrements('id');
+            $table->timestamp('create_time')->nullable();
+            $table->timestamp('update_time')->nullable();
+        });
     }
 
     protected function buildColumnDefinition($table, ContentModelField $field)

@@ -30,21 +30,38 @@ class PackageService
             File::makeDirectory($this->packagePath, 0755, true);
         }
 
-        $zipPath = $this->packagePath . '/' . $file->getClientOriginalName();
-        $file->move($this->packagePath, $file->getClientOriginalName());
+        // 先落盘为临时文件，校验通过后再改为正式文件名：
+        // 同名覆盖上传时，非法包不会提前破坏已存在的有效升级包
+        $fileName = basename(str_replace('\\', '/', $file->getClientOriginalName()));
+        $zipPath = $this->packagePath . '/' . $fileName;
+        $tempFileName = 'upload_' . uniqid('', true) . '.zip';
+        $tempPath = $this->packagePath . '/' . $tempFileName;
 
         try {
-            $validation = $this->validatePackage($zipPath);
+            $file->move($this->packagePath, $tempFileName);
+
+            $validation = $this->validatePackage($tempPath);
             if ($validation['code'] !== 0) {
-                if (File::exists($zipPath)) {
-                    File::delete($zipPath);
+                if (File::exists($tempPath)) {
+                    File::delete($tempPath);
                 }
                 return $validation;
             }
 
             $upgradeJson = $validation['data']['upgrade_json'];
 
-            $checksum = $this->calculateChecksum($zipPath);
+            $checksum = $this->calculateChecksum($tempPath);
+            // 先取文件大小：下方可能删除旧升级包文件，删除后再取值会触发 filesize stat failed
+            $packageSize = File::size($tempPath);
+
+            if (File::exists($zipPath)) {
+                File::delete($zipPath);
+            }
+            File::move($tempPath, $zipPath);
+
+            if (!File::exists($zipPath)) {
+                return ApiResponse::error(60001, '升级包保存失败，请检查 storage 目录写权限');
+            }
 
             $existing = UpgradePackage::where('from_version', $upgradeJson['from_version'])
                 ->where('to_version', $upgradeJson['to_version'])
@@ -52,14 +69,17 @@ class PackageService
 
             if ($existing) {
                 $existingPackagePath = $existing->resolvePackagePath();
-                if ($existingPackagePath && File::exists($existingPackagePath)) {
+                // 同名覆盖上传时，旧记录指向的就是刚上传的文件，删除后再取大小会失败
+                if ($existingPackagePath
+                    && File::exists($existingPackagePath)
+                    && ! $this->isSameFile($existingPackagePath, $zipPath)) {
                     File::delete($existingPackagePath);
                 }
                 $existing->update([
                     'build' => $upgradeJson['build'],
                     'changelog' => $upgradeJson['changelog'] ?? null,
                     'package_path' => AppPathHelper::toStorageRelative($zipPath),
-                    'package_size' => File::size($zipPath),
+                    'package_size' => $packageSize,
                     'checksum' => $checksum,
                     'source' => 'local',
                     'status' => 1,
@@ -75,7 +95,7 @@ class PackageService
                 'build' => $upgradeJson['build'],
                 'changelog' => $upgradeJson['changelog'] ?? null,
                 'package_path' => AppPathHelper::toStorageRelative($zipPath),
-                'package_size' => File::size($zipPath),
+                'package_size' => $packageSize,
                 'checksum' => $checksum,
                 'source' => 'local',
                 'status' => 1,
@@ -84,11 +104,29 @@ class PackageService
 
             return ApiResponse::success($package, '升级包上传成功');
         } catch (\Throwable $e) {
-            if (File::exists($zipPath)) {
-                File::delete($zipPath);
+            if (File::exists($tempPath)) {
+                File::delete($tempPath);
             }
             return ApiResponse::error(60001, '升级包处理失败：' . $e->getMessage());
         }
+    }
+
+    /**
+     * 判断两个路径是否指向同一文件（Windows 路径大小写不敏感）
+     */
+    protected function isSameFile(string $pathA, string $pathB): bool
+    {
+        $realA = realpath($pathA);
+        $realB = realpath($pathB);
+
+        if ($realA === false || $realB === false) {
+            return strcasecmp(
+                str_replace('\\', '/', $pathA),
+                str_replace('\\', '/', $pathB)
+            ) === 0;
+        }
+
+        return strcasecmp(str_replace('\\', '/', $realA), str_replace('\\', '/', $realB)) === 0;
     }
 
     public function downloadRemotePackage(string $downloadUrl, string $fromVersion, string $toVersion): array

@@ -15,7 +15,7 @@ return [
 
     'name' => env('APP_NAME', 'CMSPRO'),
 
-    'version' => env('APP_VERSION', '5.1.10'),
+    'version' => env('APP_VERSION', '5.1.13'),
 
     /*
     |--------------------------------------------------------------------------

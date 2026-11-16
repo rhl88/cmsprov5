@@ -79,9 +79,14 @@ class AppBackupService
      *
      * 验证应用是否存在、获取数据表列表、创建临时备份目录。
      * 返回会话 ID（session_id），前端后续步骤需携带此 ID。
+     * backupType：full=数据+程序文件（默认）、data=仅数据、app=仅程序文件。
      */
-    public function prepareBackup(string $appId, int $volumeSizeMB = 2): array
+    public function prepareBackup(string $appId, int $volumeSizeMB = 2, string $backupType = 'full'): array
     {
+        if (! in_array($backupType, ['full', 'data', 'app'], true)) {
+            $backupType = 'full';
+        }
+
         $app = AppModel::where('app_id', $appId)->first();
         if (! $app) {
             return ApiResponse::error(50006, '应用未安装');
@@ -92,10 +97,13 @@ class AppBackupService
             return ApiResponse::error(50001, '应用目录不存在');
         }
 
-        // 获取应用关联的数据表
-        $dbTables = $this->getAppTables($appId, $appPath);
-        if (empty($dbTables)) {
-            return ApiResponse::error(50020, '未找到应用关联的数据表，无法备份');
+        // 获取应用关联的数据表（仅程序文件备份时跳过）
+        $dbTables = [];
+        if ($backupType !== 'app') {
+            $dbTables = $this->getAppTables($appId, $appPath);
+            if (empty($dbTables)) {
+                return ApiResponse::error(50020, '未找到应用关联的数据表，无法备份');
+            }
         }
 
         $sessionId = date('YmdHis');
@@ -104,6 +112,9 @@ class AppBackupService
         if (! File::isDirectory($backupDir)) {
             File::makeDirectory($backupDir, 0755, true);
         }
+
+        // 记录备份类型，供后续 finishBackup 步骤读取
+        File::put($backupDir . '/.backup_type', $backupType);
 
         return ApiResponse::success([
             'session_id' => $sessionId,
@@ -197,6 +208,16 @@ class AppBackupService
 
         $appPath = $this->resolveAppPath($app);
 
+        // 读取备份类型（prepare 阶段落盘；缺省按 full 兼容旧会话）
+        $backupType = 'full';
+        $typeFile = $backupDir . '/.backup_type';
+        if (File::exists($typeFile)) {
+            $savedType = trim(File::get($typeFile));
+            if (in_array($savedType, ['full', 'data', 'app'], true)) {
+                $backupType = $savedType;
+            }
+        }
+
         // 读取已备份的表跟踪文件
         $trackFile = $backupDir . '/.backed_up_tables.json';
         $tables = [];
@@ -231,19 +252,28 @@ class AppBackupService
                 'app_name' => $app->name,
                 'app_version' => $app->version,
                 'timestamp' => $sessionId,
+                'backup_type' => $backupType,
                 'db_tables' => $tables,
                 'created_at' => date('Y-m-d H:i:s'),
             ];
             File::put($backupDir . '/backup_manifest.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
-            // 备份程序文件（应用目录不存在时仍可打包数据库备份）
-            if (File::isDirectory($appPath)) {
+            // 备份程序文件（full/app 类型；应用目录不存在时仍可打包数据库备份）
+            $codeBackedUp = false;
+            if ($backupType !== 'data' && File::isDirectory($appPath)) {
                 $codeResult = $this->backupCodeFiles($backupDir, $appPath);
                 if (! $codeResult) {
                     Log::warning('程序文件备份失败，仅保留数据库备份', ['app_id' => $appId]);
+                } else {
+                    $codeBackedUp = true;
                 }
-            } else {
+            } elseif ($backupType !== 'data') {
                 Log::warning('应用目录不存在，仅打包数据库备份', ['app_id' => $appId, 'app_path' => $appPath]);
+            }
+
+            // 仅程序文件备份必须包含代码，否则视为失败
+            if ($backupType === 'app' && ! $codeBackedUp) {
+                throw new \RuntimeException('程序文件备份失败，无法完成仅备份程序文件');
             }
 
             // 打包为ZIP
@@ -262,7 +292,7 @@ class AppBackupService
                 'app_id' => $appId,
                 'app_name' => $app->name,
                 'app_version' => $app->version,
-                'backup_type' => 'full',
+                'backup_type' => $backupType,
                 'file_path' => AppPathHelper::toStorageRelative($zipPath),
                 'file_size' => $fileSize,
                 'db_tables' => $tables,
@@ -290,7 +320,7 @@ class AppBackupService
                 'app_id' => $appId,
                 'app_name' => $app->name,
                 'app_version' => $app->version,
-                'backup_type' => 'full',
+                'backup_type' => $backupType,
                 'file_path' => '',
                 'file_size' => 0,
                 'db_tables' => $tables,
@@ -895,12 +925,13 @@ class AppBackupService
             $zip->extractTo($tempDir);
             $zip->close();
 
-            // 验证备份包结构：必须包含 backup_manifest.json 或 db_backup.sql
+            // 验证备份包结构：数据备份与程序文件至少包含其一
             $hasManifest = File::exists($tempDir . '/backup_manifest.json');
             $hasDbSql = File::exists($tempDir . '/db_backup.sql');
+            $hasCode = File::isDirectory($tempDir . '/code');
 
-            if (! $hasDbSql) {
-                throw new \RuntimeException('备份包无效：缺少 db_backup.sql 文件');
+            if (! $hasDbSql && ! $hasCode) {
+                throw new \RuntimeException('备份包无效：缺少数据库备份和程序文件');
             }
 
             // 读取备份清单获取表列表
@@ -910,9 +941,11 @@ class AppBackupService
                 $importTables = $manifest['db_tables'] ?? [];
             }
 
-            // 恢复数据库
-            $sqlFile = $tempDir . '/db_backup.sql';
-            $dbResult = $this->restoreDatabaseFromImport($sqlFile, $importTables, $appId);
+            // 恢复数据库（仅数据/全量备份包含 db_backup.sql）
+            if ($hasDbSql) {
+                $sqlFile = $tempDir . '/db_backup.sql';
+                $dbResult = $this->restoreDatabaseFromImport($sqlFile, $importTables, $appId);
+            }
 
             // 恢复程序文件
             $codeDir = $tempDir . '/code';
@@ -1005,10 +1038,11 @@ class AppBackupService
         $zip->extractTo($tempDir);
         $zip->close();
 
-        // 验证备份包结构
-        if (! File::exists($tempDir . '/db_backup.sql')) {
+        // 验证备份包结构：数据库备份与程序文件至少包含其一
+        $hasDbSql = File::exists($tempDir . '/db_backup.sql');
+        if (! $hasDbSql && ! File::isDirectory($tempDir . '/code')) {
             File::deleteDirectory($tempDir);
-            return ApiResponse::error(50024, '备份包无效：缺少 db_backup.sql 文件');
+            return ApiResponse::error(50024, '备份包无效：缺少数据库备份和程序文件');
         }
 
         // 读取清单获取表列表
@@ -1048,6 +1082,7 @@ class AppBackupService
             'temp_dir' => $tempDir,
             'tables' => $tables,
             'table_line_counts' => $tableLineCounts,
+            'has_db_sql' => $hasDbSql,
             'has_code' => File::isDirectory($tempDir . '/code'),
             'created_at' => date('Y-m-d H:i:s'),
         ];
@@ -1057,6 +1092,7 @@ class AppBackupService
             'session_id' => $sessionId,
             'tables' => $tables,
             'total_tables' => count($tables),
+            'has_db_sql' => $sessionInfo['has_db_sql'],
             'has_code' => $sessionInfo['has_code'],
         ], '恢复准备完成');
     }
@@ -1618,12 +1654,13 @@ class AppBackupService
             $zip->extractTo($tempDir);
             $zip->close();
 
-            // 验证备份包结构：必须包含 db_backup.sql
+            // 验证备份包结构：数据备份与程序文件至少包含其一
             $hasManifest = File::exists($tempDir . '/backup_manifest.json');
             $hasDbSql = File::exists($tempDir . '/db_backup.sql');
+            $hasCode = File::isDirectory($tempDir . '/code');
 
-            if (! $hasDbSql) {
-                throw new \RuntimeException('备份包无效：缺少 db_backup.sql 文件');
+            if (! $hasDbSql && ! $hasCode) {
+                throw new \RuntimeException('备份包无效：缺少数据库备份和程序文件');
             }
 
             // 读取备份清单获取表列表
@@ -1633,9 +1670,11 @@ class AppBackupService
                 $importTables = $manifest['db_tables'] ?? [];
             }
 
-            // 恢复数据库
-            $sqlFile = $tempDir . '/db_backup.sql';
-            $dbResult = $this->restoreDatabaseFromImport($sqlFile, $importTables, $appId);
+            // 恢复数据库（仅包含数据备份的包）
+            if ($hasDbSql) {
+                $sqlFile = $tempDir . '/db_backup.sql';
+                $dbResult = $this->restoreDatabaseFromImport($sqlFile, $importTables, $appId);
+            }
 
             // 恢复程序文件
             $codeDir = $tempDir . '/code';

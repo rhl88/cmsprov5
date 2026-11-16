@@ -168,7 +168,7 @@
     <script type="text/html" id="att-name-tpl">
         <div class="att-name">
             {{# if(d.category === 'image' && d.url) { }}
-            <img src="{{ d.url }}" class="att-preview" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+            <img src="{{ d.url }}{{# if(d.hash){ }}?v={{ d.hash }}{{# } }}" class="att-preview" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
             <div class="att-file-icon" style="display:none;"><i class="layui-icon layui-icon-picture"></i></div>
             {{# } else if(d.category === 'video') { }}
             <div class="att-file-icon"><i class="layui-icon layui-icon-video"></i></div>
@@ -204,6 +204,7 @@
             <a class="layui-btn layui-btn-xs layui-btn-normal picker-select-btn" lay-event="select" style="display:none;">选择</a>
             <a class="layui-btn layui-btn-xs" lay-event="preview">预览</a>
             <a class="layui-btn layui-btn-xs layui-btn-normal" lay-event="download">下载</a>
+            <a class="layui-btn layui-btn-xs layui-btn-primary" lay-event="replace" data-permission="admin.attachment.upload">替换</a>
             <a class="layui-btn layui-btn-xs layui-btn-warm" lay-event="copyUrl">复制</a>
             <a class="layui-btn layui-btn-xs layui-btn-danger" lay-event="del" data-permission="admin.attachment.destroy">删除</a>
         </div>
@@ -390,7 +391,7 @@
             { title: 'IP', field: 'ip', align: 'center', width: 130 },
             { title: '渠道', field: 'channel', align: 'center', width: 90 },
             { title: '上传时间', field: 'create_time', align: 'center', width: 170 },
-            { title: '操作', toolbar: '#att-bar', align: 'center', width: 250, fixed: 'right' }
+            { title: '操作', toolbar: '#att-bar', align: 'center', width: 320, fixed: 'right' }
         ]];
 
         table.render({
@@ -451,8 +452,14 @@
             if (obj.event === 'select') { selectFile(d); }
             else if (obj.event === 'preview') { previewFile(d); }
             else if (obj.event === 'download') { downloadFile(d); }
+            else if (obj.event === 'replace') { replaceFile(d); }
             else if (obj.event === 'copyUrl') { copyUrl(d); }
             else if (obj.event === 'del') { removeFile(obj); }
+        });
+
+        // 双击行：预览文件并展示文件信息
+        table.on('rowDouble(att-table)', function(obj) {
+            showFileDetail(obj.data);
         });
 
         var uploadConfig = null;
@@ -511,6 +518,7 @@
                     + '<div class="upload-file-list" id="uploadFileList"></div>'
                     + '<div style="text-align:right;margin-top:16px;">'
                     + '<button type="button" class="layui-btn layui-btn-primary" id="uploadCancelBtn">取消</button> '
+                    + '<button type="button" class="layui-btn layui-btn-primary" id="uploadMoreBtn" style="display:none;">继续添加</button> '
                     + '<button type="button" class="layui-btn" id="uploadSubmitBtn" disabled>开始上传</button></div></div>';
 
                 layer.open({
@@ -521,6 +529,10 @@
                         var $input = layero.find('#fileInput');
                         var $list = layero.find('#uploadFileList');
                         var $submit = layero.find('#uploadSubmitBtn');
+                        var $more = layero.find('#uploadMoreBtn');
+
+                        // 选择文件后隐藏上传区，通过「继续添加」再次调起文件选择
+                        $more.on('click', function() { $input[0].click(); });
 
                         var allExts = [].concat(cfg.image_extensions || [], cfg.file_extensions || [], cfg.video_extensions || []);
 
@@ -570,7 +582,11 @@
                                     + '<i class="fa fa-times file-remove" data-idx="' + i + '"></i></div>';
                             }
                             $list.html(html);
-                            $submit.prop('disabled', uploadFiles.length === 0);
+                            // 已有待上传文件时隐藏上传区，显示「继续添加」
+                            var hasFiles = uploadFiles.length > 0;
+                            $zone.toggle(!hasFiles);
+                            $more.toggle(hasFiles);
+                            $submit.prop('disabled', !hasFiles);
 
                             $list.find('.file-remove').on('click', function() {
                                 uploadFiles.splice($(this).data('idx'), 1);
@@ -645,7 +661,7 @@
                 layer.open({
                     type: 1, title: d.name, area: ['auto', 'auto'],
                     maxWidth: 900, maxHeight: 600,
-                    content: '<div style="padding:10px;text-align:center;"><img src="' + d.url + '" style="max-width:860px;max-height:560px;"></div>'
+                    content: '<div style="padding:10px;text-align:center;"><img src="' + d.url + (d.hash ? '?v=' + d.hash : '') + '" style="max-width:860px;max-height:560px;"></div>'
                 });
             } else if (d.category === 'video') {
                 layer.open({
@@ -655,6 +671,61 @@
             } else {
                 window.open(d.url, '_blank');
             }
+        }
+
+        // 双击预览：图片/视频/音频在线预览，其它类型展示链接地址
+        function showFileDetail(d) {
+            var ext = String(d.extension || (d.name || '').split('.').pop() || '').toLowerCase();
+            var audioExts = ['mp3', 'wav', 'ogg', 'aac', 'flac', 'm4a', 'wma', 'opus'];
+            var isImage = d.category === 'image';
+            var isVideo = d.category === 'video';
+            var isAudio = !isImage && !isVideo && audioExts.indexOf(ext) !== -1;
+            var typeText = isImage ? '图片' : isVideo ? '视频' : isAudio ? '音频' : '文件';
+            var src = d.url + (d.hash ? '?v=' + d.hash : '');
+            var previewHtml;
+
+            if (isImage) {
+                previewHtml = '<div style="padding:10px;text-align:center;background:#fafafa;border-radius:4px;">'
+                    + '<img src="' + escapeHtml(src) + '" style="max-width:100%;max-height:360px;" onerror="this.style.display=\'none\'"></div>';
+            } else if (isVideo) {
+                previewHtml = '<div style="padding:10px;text-align:center;background:#fafafa;border-radius:4px;">'
+                    + '<video src="' + escapeHtml(src) + '" controls style="max-width:100%;max-height:360px;"></video></div>';
+            } else if (isAudio) {
+                previewHtml = '<div style="padding:18px 16px;background:#fafafa;border-radius:4px;">'
+                    + '<audio src="' + escapeHtml(src) + '" controls style="width:100%;"></audio></div>';
+            } else {
+                previewHtml = '<div style="padding:16px;background:#fafafa;border-radius:4px;font-size:13px;color:#666;word-break:break-all;">'
+                    + '该类型文件不支持在线预览，可使用链接地址访问：<a href="' + escapeHtml(src) + '" target="_blank" style="color:#16b777;">' + escapeHtml(d.url) + '</a></div>';
+            }
+
+            var size = Number(d.size) || 0;
+            var sizeStr = size < 1024 ? size + 'B' : size < 1048576 ? (size / 1024).toFixed(1) + 'KB' : (size / 1048576).toFixed(1) + 'MB';
+            var uploader = d.uploader_name ? d.uploader_name + (d.uploader_type_label ? ' (' + d.uploader_type_label + ')' : '') : '-';
+            var groupName = d.attachment_group && d.attachment_group.name ? d.attachment_group.name : '未分组';
+
+            var rows = [
+                ['文件名称', escapeHtml(d.name) || '-'],
+                ['文件类型', typeText],
+                ['文件大小', sizeStr],
+                ['应用ID', escapeHtml(d.app_id) || '-'],
+                ['上传人', escapeHtml(uploader)],
+                ['渠道', escapeHtml(d.channel) || '-'],
+                ['分组', escapeHtml(groupName)],
+                ['IP', escapeHtml(d.ip) || '-'],
+                ['上传时间', escapeHtml(d.create_time) || '-'],
+                ['文件地址', '<a href="' + escapeHtml(src) + '" target="_blank" style="color:#16b777;word-break:break-all;">' + escapeHtml(d.url) + '</a>']
+            ];
+            var infoHtml = '';
+            for (var i = 0; i < rows.length; i++) {
+                infoHtml += '<div style="display:flex;padding:8px 2px;border-bottom:1px dashed #eef0f2;font-size:13px;">'
+                    + '<div style="flex:0 0 90px;color:#999;">' + rows[i][0] + '</div>'
+                    + '<div style="flex:1;min-width:0;color:#333;word-break:break-all;">' + rows[i][1] + '</div></div>';
+            }
+
+            layer.open({
+                type: 1, title: '文件预览', area: ['760px', '640px'],
+                content: '<div style="padding:16px;">' + previewHtml + '<div style="margin-top:12px;">' + infoHtml + '</div></div>'
+            });
         }
 
         // 点击文件列缩略图：图片类型弹出预览层（.att-preview 仅图片渲染，委托绑定兼容表格重载）
@@ -695,6 +766,141 @@
             };
             xhr.onerror = function() { layer.msg('下载失败', { icon: 2 }); };
             xhr.send();
+        }
+
+        function escapeHtml(text) {
+            return String(text == null ? '' : text)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        // 替换附件文件：保持附件 ID 与 URL 不变，仅允许同类型替换
+        function replaceFile(d) {
+            loadUploadConfig(function(cfg) {
+                var category = d.category;
+                var exts = category === 'image' ? (cfg.image_extensions || [])
+                    : category === 'video' ? (cfg.video_extensions || [])
+                    : category === 'file' ? (cfg.file_extensions || []) : null;
+                if (!exts) {
+                    layer.msg('该附件类型不支持替换', { icon: 5 });
+                    return;
+                }
+                var maxSizeMB = category === 'image' ? (cfg.image_max_size_mb || 0)
+                    : category === 'video' ? (cfg.video_max_size_mb || 0) : (cfg.file_max_size_mb || 0);
+                var maxMB = maxSizeMB > 0 ? maxSizeMB : '不限';
+                var typeLabel = category === 'image' ? '图片' : category === 'video' ? '视频' : '文件';
+                var replaceTarget = null;
+
+                var content = '<div style="padding:20px;">'
+                    + '<div style="background:#f8f9fa;border:1px solid #eef0f2;border-radius:4px;padding:10px 12px;font-size:13px;color:#666;margin-bottom:12px;">'
+                    + '<div style="margin-bottom:4px;word-break:break-all;"><span style="color:#999;">原文件：</span>' + escapeHtml(d.name) + '</div>'
+                    + '<div style="word-break:break-all;"><span style="color:#999;">链接：</span>' + escapeHtml(d.url) + '（替换后保持不变）</div></div>'
+                    + '<div class="upload-zone" id="replaceZone" style="position:relative;">'
+                    + '<input type="file" id="replaceInput" style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;cursor:pointer;z-index:1;">'
+                    + '<div style="pointer-events:none;position:relative;z-index:0;">'
+                    + '<i class="layui-icon layui-icon-upload"></i>'
+                    + '<p>点击选择要替换的文件</p>'
+                    + '<p class="upload-hint">仅支持' + typeLabel + '（' + exts.join(', ') + '），最大' + maxMB + 'MB</p>'
+                    + '</div></div>'
+                    + '<div class="upload-file-list" id="replaceFileList"></div>'
+                    + '<div style="text-align:right;margin-top:16px;">'
+                    + '<button type="button" class="layui-btn layui-btn-primary" id="replaceCancelBtn">取消</button> '
+                    + '<button type="button" class="layui-btn layui-btn-primary" id="replaceMoreBtn" style="display:none;">继续添加</button> '
+                    + '<button type="button" class="layui-btn" id="replaceSubmitBtn" disabled>确认替换</button></div></div>';
+
+                layer.open({
+                    type: 1, title: '替换附件', area: ['520px', '460px'], content: content,
+                    success: function(layero) {
+                        var $zone = layero.find('#replaceZone');
+                        var $input = layero.find('#replaceInput');
+                        var $list = layero.find('#replaceFileList');
+                        var $submit = layero.find('#replaceSubmitBtn');
+                        var $more = layero.find('#replaceMoreBtn');
+
+                        // 选择文件后隐藏替换选择区，通过「继续添加」再次调起文件选择
+                        $more.on('click', function() { $input[0].click(); });
+
+                        $input.on('change', function() { chooseFile(this.files); this.value = ''; });
+                        $zone.on('dragover', function(e) { e.preventDefault(); $zone.addClass('dragover'); });
+                        $zone.on('dragleave drop', function(e) { e.preventDefault(); $zone.removeClass('dragover'); });
+                        $zone.on('drop', function(e) {
+                            e.preventDefault();
+                            chooseFile(e.originalEvent.dataTransfer.files);
+                        });
+
+                        function chooseFile(files) {
+                            if (!files || files.length === 0) { return; }
+                            var f = files[0];
+                            var ext = f.name.split('.').pop().toLowerCase();
+                            if (exts.indexOf(ext) === -1) {
+                                layer.msg('仅支持 ' + exts.join(', ') + ' 格式', { icon: 5 });
+                                return;
+                            }
+                            if (maxSizeMB > 0 && f.size > maxSizeMB * 1024 * 1024) {
+                                layer.msg('文件大小超过限制（最大' + maxMB + 'MB）', { icon: 5 });
+                                return;
+                            }
+                            replaceTarget = f;
+                            renderTarget();
+                        }
+
+                        function renderTarget() {
+                            // 已选文件时隐藏替换选择区，显示「继续添加」
+                            var hasTarget = !!replaceTarget;
+                            $zone.toggle(!hasTarget);
+                            $more.toggle(hasTarget);
+                            if (!replaceTarget) {
+                                $list.html('');
+                                $submit.prop('disabled', true);
+                                return;
+                            }
+                            var size = replaceTarget.size;
+                            var sizeStr = size < 1024 ? size + 'B' : size < 1048576 ? (size / 1024).toFixed(1) + 'KB' : (size / 1048576).toFixed(1) + 'MB';
+                            $list.html('<div class="upload-file-item"><span class="file-name">' + escapeHtml(replaceTarget.name) + '</span>'
+                                + '<span class="file-size">' + sizeStr + '</span>'
+                                + '<i class="fa fa-times file-remove" id="replaceFileRemove"></i></div>');
+                            $list.find('#replaceFileRemove').on('click', function() {
+                                replaceTarget = null;
+                                renderTarget();
+                            });
+                            $submit.prop('disabled', false);
+                        }
+
+                        layero.find('#replaceCancelBtn').on('click', function() { layer.closeAll(); });
+
+                        $submit.on('click', function() {
+                            if (!replaceTarget) { return; }
+                            $submit.prop('disabled', true).text('替换中...');
+                            var formData = new FormData();
+                            formData.append('_token', '{{ csrf_token() }}');
+                            // Laravel 不解析 multipart 的 PUT 请求体，用 POST + _method 伪装成 PUT
+                            formData.append('_method', 'PUT');
+                            formData.append('file', replaceTarget);
+                            $.ajax({
+                                url: '/api/admin/attachments/' + d.id + '/replace',
+                                type: 'POST', data: formData,
+                                processData: false, contentType: false,
+                                success: function(res) {
+                                    if (res.code === 0) {
+                                        layer.closeAll();
+                                        layer.msg('替换成功', { icon: 1, time: 1200 });
+                                        table.reload('att-table');
+                                        loadGroups();
+                                    } else {
+                                        layer.msg(res.message || '替换失败', { icon: 2 });
+                                        $submit.prop('disabled', false).text('确认替换');
+                                    }
+                                },
+                                error: function(xhr) {
+                                    var msg = (xhr.responseJSON && xhr.responseJSON.message) || '替换请求失败';
+                                    layer.msg(msg, { icon: 2 });
+                                    $submit.prop('disabled', false).text('确认替换');
+                                }
+                            });
+                        });
+                    }
+                });
+            });
         }
 
         function copyUrl(d) {

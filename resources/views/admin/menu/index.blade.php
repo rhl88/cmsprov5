@@ -10,6 +10,37 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
     @include('admin.partials.permission-script')
+    <style>
+        /* 移动弹窗目标父级树形下拉（与菜单表单页上级菜单选择器样式一致） */
+        .parent-tree-wrap { position: relative; }
+        .parent-tree-input { cursor: pointer; background: #fff; }
+        .parent-tree-panel {
+            position: absolute; top: 100%; left: 0; right: 0; z-index: 9999;
+            background: #fff; border: 1px solid #e2e2e2; border-radius: 2px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, .15); max-height: 300px; overflow-y: auto;
+        }
+        .parent-tree-search {
+            padding: 6px 8px; border-bottom: 1px solid #f0f0f0;
+            position: sticky; top: 0; background: #fff; z-index: 1;
+        }
+        .parent-tree-search .layui-input { width: 100%; height: 28px; font-size: 12px; }
+        .parent-tree-list { margin: 4px 0; padding: 0 4px 4px; }
+        .parent-tree-children { margin: 0; padding: 0; }
+        .parent-tree-row {
+            display: flex; align-items: center; line-height: 26px;
+            padding: 0 6px; cursor: pointer; border-radius: 2px; white-space: nowrap;
+        }
+        .parent-tree-row:hover { background: #f5f5f5; }
+        .parent-tree-row.active { background: #f0f9eb; color: #36b368; }
+        .parent-tree-toggle {
+            width: 16px; height: 26px; line-height: 26px; text-align: center;
+            flex: 0 0 auto; color: #999; font-size: 12px; margin-right: 2px;
+        }
+        .parent-tree-toggle.layui-icon:hover { color: #36b368; }
+        /* 无子级节点：占位保持名称与 +/- 图标列对齐，但完全不可见 */
+        .parent-tree-blank { visibility: hidden; }
+        .parent-tree-label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+    </style>
 </head>
 <body>
 <div class="pear-container">
@@ -475,7 +506,7 @@
             // 完整勾选集合（含级联子孙），用于目标父级下拉排除，防止移动到自身子树下形成环
             var allCheckedIds = checkData.map(function(item) { return item.id; });
 
-            // 获取当前终端的所有菜单树，构建父级选择器
+            // 获取当前终端的所有菜单树，构建目标父级树形下拉
             var url = '/api/admin/menus/tree';
             if (currentTerminal && currentTerminal !== '') {
                 url += '?terminal_type=' + encodeURIComponent(currentTerminal);
@@ -489,21 +520,8 @@
                         layer.msg('加载菜单树失败', { icon: 2, time: 1500 });
                         return;
                     }
-                    var options = '<option value="0">顶级菜单</option>';
-                    function buildOptions(items, level) {
-                        if (!items || !items.length) return;
-                        items.forEach(function(item) {
-                            // 排除已勾选的全部节点（含级联子孙，不能移动到自身子树下）
-                            if (allCheckedIds.indexOf(item.id) !== -1) return;
-                            var prefix = '';
-                            for (var i = 0; i < level; i++) prefix += '├─ ';
-                            options += '<option value="' + item.id + '">' + prefix + item.name + '</option>';
-                            if (item.children && item.children.length) {
-                                buildOptions(item.children, level + 1);
-                            }
-                        });
-                    }
-                    buildOptions(res.data, 0);
+                    // 目标父级树：剔除按钮与勾选节点（含子树），与表单页上级菜单一致
+                    var moveTreeData = filterMenuTree(res.data, allCheckedIds);
 
                     layer.open({
                         type: 1,
@@ -511,21 +529,68 @@
                         shade: [0.5, '#000'],
                         shadeClose: 0,
                         closeBtn: 1,
-                        area: ['400px', '280px'],
+                        area: ['460px', '420px'],
                         content: '<form class="layui-form" style="padding:20px;" lay-filter="moveMenuForm">'
                             + '<div class="layui-form-item">'
                             + '<label class="layui-form-label" style="width:80px;">目标父级</label>'
-                            + '<div class="layui-input-block" style="margin-left:110px;">'
-                            + '<select name="parent_id" lay-ignore style="width:100%;height:38px;border:1px solid #e6e6e6;border-radius:2px;padding:0 10px;">'
-                            + options
-                            + '</select></div></div>'
+                            + '<div class="layui-input-block parent-tree-wrap" style="margin-left:110px;">'
+                            + '<input type="hidden" id="move_parent_id" value="0">'
+                            + '<input type="text" id="move_parent_name" value="顶级菜单" placeholder="请选择目标父级" autocomplete="off" readonly class="layui-input parent-tree-input">'
+                            + '<div id="move_tree_panel" class="parent-tree-panel" style="display:none;">'
+                            + '<div class="parent-tree-search">'
+                            + '<input type="text" id="move_tree_keyword" placeholder="输入名称过滤，自动展开命中项" autocomplete="off" class="layui-input">'
+                            + '</div>'
+                            + '<ul id="move_tree_list" class="parent-tree-list"></ul>'
+                            + '</div></div></div>'
                             + '<div class="layui-form-item" style="text-align:center;margin-top:30px;">'
                             + '<button class="layui-btn layui-btn-normal" id="moveConfirmBtn">确定移动</button>'
                             + '<button class="layui-btn layui-btn-primary" id="moveCancelBtn">取消</button>'
                             + '</div></form>',
                         success: function(layero) {
+                            // 顶部固定「顶级菜单」行 + 排除勾选节点后的当前终端菜单树
+                            var $list = $('#move_tree_list');
+                            $list.append(
+                                '<li class="parent-tree-item">' +
+                                '<div class="parent-tree-row" data-id="0" style="padding-left:4px;">' +
+                                '<i class="parent-tree-toggle parent-tree-blank"></i>' +
+                                '<span class="parent-tree-label" title="顶级菜单">顶级菜单</span>' +
+                                '</div></li>'
+                            );
+                            buildMoveTreeNodes($list, moveTreeData, 0);
+                            bindMoveTreeDocClose();
+                            applyMoveParentSelection('0');
+
+                            // +/- 切换展开收起
+                            $('#move_tree_list').on('click', '.parent-tree-toggle', function(e) {
+                                e.stopPropagation();
+                                var $li = $(this).closest('.parent-tree-item');
+                                var $children = $li.children('.parent-tree-children');
+                                if ($children.is(':visible')) {
+                                    $children.hide();
+                                    setMoveToggleIcon($li.children('.parent-tree-row'), false);
+                                } else {
+                                    $children.show();
+                                    setMoveToggleIcon($li.children('.parent-tree-row'), true);
+                                }
+                            });
+                            // 点击名称选中
+                            $('#move_tree_list').on('click', '.parent-tree-row', function(e) {
+                                e.stopPropagation();
+                                applyMoveParentSelection($(this).data('id'));
+                                $('#move_tree_panel').hide();
+                            });
+                            // 关键字过滤
+                            $('#move_tree_keyword').on('input', filterMoveTree);
+                            // 点击输入框开合面板
+                            $('#move_parent_name').on('click', function() {
+                                $('#move_tree_panel').toggle();
+                                if ($('#move_tree_panel').is(':visible')) {
+                                    filterMoveTree();
+                                }
+                            });
+
                             layero.find('#moveConfirmBtn').on('click', function() {
-                                var parentId = layero.find('select[name="parent_id"]').val() || '0';
+                                var parentId = $('#move_parent_id').val() || '0';
                                 var load = layer.load(2);
                                 $.ajax({
                                     url: '/api/admin/menus/move',
@@ -561,6 +626,133 @@
                 }
             });
         };
+
+        // ===== 移动弹窗目标父级树形下拉（与菜单表单页上级菜单选择器一致） =====
+
+        function escapeHtmlAttr(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        // 剔除按钮与勾选节点（含其子树），返回可作为移动目标的树
+        function filterMenuTree(items, excludeIds) {
+            var result = [];
+            (items || []).forEach(function(item) {
+                if (item.type == 3) return; // 按钮不能作为父级，与表单页一致
+                if (excludeIds.indexOf(item.id) !== -1) return; // 防止移动到自身子树下形成环
+                var node = $.extend({}, item);
+                node.children = filterMenuTree(item.children, excludeIds);
+                result.push(node);
+            });
+            return result;
+        }
+
+        // 递归渲染树节点：子级默认收起，有子级的节点显示 +/- 切换图标
+        function buildMoveTreeNodes($ul, items, level) {
+            if (!items || !items.length) return;
+            items.forEach(function(item) {
+                var hasChildren = item.children && item.children.length;
+                var li = '<li class="parent-tree-item">' +
+                    '<div class="parent-tree-row" data-id="' + item.id + '" style="padding-left:' + (level * 14 + 4) + 'px;">' +
+                    (hasChildren
+                        ? '<i class="layui-icon layui-icon-addition parent-tree-toggle" title="展开/收起"></i>'
+                        : '<i class="parent-tree-toggle parent-tree-blank"></i>') +
+                    '<span class="parent-tree-label" title="' + escapeHtmlAttr(item.name) + '">' +
+                    escapeHtmlAttr(item.name) + '</span>' +
+                    '</div>';
+                if (hasChildren) {
+                    li += '<ul class="parent-tree-children" style="display:none;"></ul>';
+                }
+                li += '</li>';
+                var $li = $(li);
+                $ul.append($li);
+                if (hasChildren) {
+                    buildMoveTreeNodes($li.children('.parent-tree-children'), item.children, level + 1);
+                }
+            });
+        }
+
+        function setMoveToggleIcon($row, expanded) {
+            var $t = $row.children('.parent-tree-toggle');
+            if ($t.hasClass('layui-icon')) {
+                $t.toggleClass('layui-icon-addition', !expanded).toggleClass('layui-icon-subtraction', expanded);
+            }
+        }
+
+        // 展开选中项的祖先链并切换对应 +/- 图标
+        function expandMoveAncestors($row) {
+            $row.parents('li.parent-tree-item').each(function() {
+                $(this).children('.parent-tree-children').show();
+                setMoveToggleIcon($(this).children('.parent-tree-row'), true);
+            });
+        }
+
+        // 关键字过滤：命中节点及其祖先显示并自动展开；无关键字恢复默认收起并展开选中路径
+        function filterMoveTreeNode($li, keyword) {
+            var $row = $li.children('.parent-tree-row');
+            var selfHit = $row.find('.parent-tree-label').text().toLowerCase().indexOf(keyword) !== -1;
+            var $children = $li.children('.parent-tree-children');
+            var childHit = false;
+            if ($children.length) {
+                $children.children('.parent-tree-item').each(function() {
+                    if (filterMoveTreeNode($(this), keyword)) childHit = true;
+                });
+            }
+            var visible = selfHit || childHit;
+            $li.toggle(visible);
+            if ($children.length) {
+                $children.toggle(childHit);
+                setMoveToggleIcon($row, childHit);
+            }
+            return visible;
+        }
+
+        function filterMoveTree() {
+            var keyword = $.trim($('#move_tree_keyword').val()).toLowerCase();
+            if (!keyword) {
+                $('#move_tree_list .parent-tree-item').show();
+                $('#move_tree_list .parent-tree-children').hide();
+                $('#move_tree_list .parent-tree-row .parent-tree-toggle')
+                    .removeClass('layui-icon-subtraction').addClass('layui-icon-addition');
+                expandMoveAncestors($('#move_tree_list .parent-tree-row.active').first());
+                return;
+            }
+            $('#move_tree_list > .parent-tree-item').each(function() {
+                filterMoveTreeNode($(this), keyword);
+            });
+        }
+
+        // 选中目标父级：回填隐藏域与展示名称，面板内高亮
+        function applyMoveParentSelection(id) {
+            id = String(id == null || id === '' ? '0' : id);
+            var $rows = $('#move_tree_panel .parent-tree-row');
+            var $target = $rows.filter('[data-id="' + id + '"]').first();
+            $rows.removeClass('active');
+            if ($target.length) {
+                $target.addClass('active');
+                $('#move_parent_id').val(id);
+                $('#move_parent_name').val($target.find('.parent-tree-label').text());
+            } else {
+                $('#move_parent_id').val('0');
+                $('#move_parent_name').val('顶级菜单');
+            }
+            if ($('#move_tree_panel').is(':visible')) {
+                filterMoveTree();
+            }
+        }
+
+        // 点击弹窗外关闭下拉面板（document 只绑定一次，作用于当前打开的弹窗）
+        var moveTreeDocCloseBound = false;
+        function bindMoveTreeDocClose() {
+            if (moveTreeDocCloseBound) return;
+            moveTreeDocCloseBound = true;
+            $(document).on('click', function(e) {
+                if (!$(e.target).closest('.parent-tree-wrap').length) {
+                    $('#move_tree_panel').hide();
+                }
+            });
+        }
 
         window.refresh = function() {
             treeTable.reload('menu-table');

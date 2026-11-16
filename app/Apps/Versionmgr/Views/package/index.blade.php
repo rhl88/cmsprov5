@@ -9,6 +9,23 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/admin.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/variables.css') }}">
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
+    <style>
+        /* 列表更新日志单行截断 */
+        .changelog-cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        /* 详情弹层 */
+        .pkg-detail-body { padding: 15px 20px; max-height: 60vh; overflow-y: auto; }
+        .pkg-detail-meta { color: #999; font-size: 13px; margin-bottom: 8px; }
+        .markdown-body { font-size:14px; line-height:1.8; color:#333; }
+        .markdown-body h1 { font-size:20px; border-bottom:1px solid #eee; padding-bottom:8px; margin:16px 0 8px; }
+        .markdown-body h2 { font-size:18px; border-bottom:1px solid #eee; padding-bottom:6px; margin:14px 0 6px; }
+        .markdown-body h3 { font-size:16px; margin:12px 0 6px; }
+        .markdown-body ul { padding-left:20px; margin:6px 0; }
+        .markdown-body li { margin:3px 0; }
+        .markdown-body hr { border:none; border-top:1px solid #eee; margin:12px 0; }
+        .markdown-body code { background:#f5f5f5; padding:2px 6px; border-radius:3px; font-size:13px; }
+        .markdown-body strong { font-weight:bold; }
+        .markdown-body p { margin:6px 0; }
+    </style>
 </head>
 <body>
 <div class="pear-container">
@@ -46,8 +63,9 @@
 
 <script type="text/html" id="pkg-bar">
 @verbatim
+    <a class="layui-btn layui-btn-xs layui-btn-primary" lay-event="detail">详情</a>
     {{# if(d._canUpgrade){ }}
-    <a class="layui-btn layui-btn-xs" lay-event="upgrade">升级</a>
+    <a class="layui-btn layui-btn-xs" lay-event="upgrade">{{ d._upgradeLabel || '升级' }}</a>
     {{# } else { }}
     <a class="layui-btn layui-btn-xs layui-btn-disabled" title="{{ d._upgradeTip }}">升级</a>
     {{# } }}
@@ -57,6 +75,7 @@
 
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/marked/marked.min.js') }}"></script>
 <script>
 layui.use(['table', 'jquery', 'layer'], function(){
     var table = layui.table,
@@ -65,9 +84,8 @@ layui.use(['table', 'jquery', 'layer'], function(){
 
     $.ajaxSetup({ headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' } });
 
-    // 当前系统版本与构建号，用于判断升级按钮可用性
+    // 当前系统版本，用于判断升级按钮可用性
     var currentVersion = '{{ $currentVersion }}';
-    var currentBuild = '{{ $currentBuild }}';
 
     // 升级任务状态中文映射，供进度弹窗使用
     var statusMap = {
@@ -96,17 +114,21 @@ layui.use(['table', 'jquery', 'layer'], function(){
     // 计算某个升级包是否可执行升级，并给出禁用原因
     function resolveUpgradeState(row) {
         var cmp = compareVersion(row.to_version, currentVersion);
-        if (cmp === 0 && String(row.build) === String(currentBuild)) {
+        if (cmp < 0) {
             row._canUpgrade = false;
-            row._upgradeTip = '当前系统已是该版本（' + row.to_version + ' Build ' + row.build + '）';
-        } else if (cmp < 0) {
-            row._canUpgrade = false;
+            row._reupgrade = false;
+            row._upgradeLabel = '升级';
             row._upgradeTip = '目标版本低于当前系统版本，不支持降级';
-        } else if (cmp === 0 && String(row.build) !== String(currentBuild)) {
-            row._canUpgrade = false;
-            row._upgradeTip = '目标版本与当前系统版本一致，不支持跨构建升级';
+        } else if (cmp === 0) {
+            // 同版本（含同构建号）允许重新执行，用于修复已升级系统或应用重建后的升级包
+            row._canUpgrade = true;
+            row._reupgrade = true;
+            row._upgradeLabel = '重新执行';
+            row._upgradeTip = '';
         } else {
             row._canUpgrade = true;
+            row._reupgrade = false;
+            row._upgradeLabel = '升级';
             row._upgradeTip = '';
         }
         return row;
@@ -120,8 +142,8 @@ layui.use(['table', 'jquery', 'layer'], function(){
         { title: '来源', field: 'source', align: 'center', width: 100, templet: '#pkg-source-tpl' },
         { title: '文件大小', field: 'package_size', width: 100, templet: function(d) { var s = d.package_size || 0; if(s < 1024) return s + 'B'; if(s < 1048576) return (s/1024).toFixed(1) + 'KB'; return (s/1048576).toFixed(1) + 'MB'; } },
         { title: '状态', field: 'status', align: 'center', width: 80, templet: '#pkg-status-tpl' },
-        { title: '更新日志', field: 'changelog', minWidth: 200, templet: function(d) { return d.changelog ? d.changelog : '-'; } },
-        { title: '操作', toolbar: '#pkg-bar', align: 'center', width: 140, fixed: 'right' }
+        { title: '更新日志', field: 'changelog', minWidth: 200, templet: function(d) { return d.changelog ? '<div class="changelog-cell">' + d.changelog + '</div>' : '-'; } },
+        { title: '操作', toolbar: '#pkg-bar', align: 'center', width: 210, fixed: 'right' }
     ]];
 
     table.render({
@@ -157,7 +179,10 @@ layui.use(['table', 'jquery', 'layer'], function(){
                 layer.msg(obj.data._upgradeTip || '当前升级包不可用', {icon: 2});
                 return;
             }
-            layer.confirm('确定使用此升级包执行升级？升级过程中系统将暂时不可用。', {icon:3}, function(idx) {
+            var confirmText = obj.data._reupgrade
+                ? '当前系统已是 v' + obj.data.to_version + '（Build ' + obj.data.build + '），重新执行将用该升级包覆盖当前系统文件并重新创建备份，执行期间系统暂时不可用。确定继续？'
+                : '确定使用此升级包执行升级？升级过程中系统将暂时不可用。';
+            layer.confirm(confirmText, {icon:3}, function(idx) {
                 layer.close(idx);
 
                 // 自定义进度弹窗，避免长时间空白 loading
@@ -169,7 +194,7 @@ layui.use(['table', 'jquery', 'layer'], function(){
                     closeBtn: 0,
                     area: ['420px', '220px'],
                     content: '<div style="padding:20px;">' +
-                        '<div id="pkgProgressInfo" style="margin-bottom:10px;">正在升级到 v' + obj.data.to_version + ' ...</div>' +
+                        '<div id="pkgProgressInfo" style="margin-bottom:10px;">' + (obj.data._reupgrade ? '正在重新执行 v' : '正在升级到 v') + obj.data.to_version + ' ...</div>' +
                         '<div class="layui-progress" lay-filter="pkgProgressBar"><div class="layui-progress-bar" lay-percent="0%"></div></div>' +
                         '<div id="pkgProgressDetail" style="margin-top:10px;color:#999;font-size:13px;">状态：等待开始</div>' +
                         '</div>',
@@ -241,6 +266,21 @@ layui.use(['table', 'jquery', 'layer'], function(){
                 }).fail(function() {
                     layer.msg('升级请求网络异常，正在继续查询进度...', {icon: 2});
                 });
+            });
+        } else if (obj.event === 'detail') {
+            // 查看完整更新信息：版本信息 + Markdown 渲染的完整更新日志
+            var mdText = (obj.data.changelog || '').trim().replace(/^\d+\.\d+\.\d+:\s*/, '');
+            var detailHtml = '<div class="pkg-detail-body">';
+            detailHtml += '<div class="pkg-detail-meta">源版本：v' + (obj.data.from_version || '-') +
+                ' → 目标版本：v' + (obj.data.to_version || '-') +
+                '（Build ' + (obj.data.build || '-') + '）</div>';
+            detailHtml += '<div class="markdown-body">' + (mdText ? marked.parse(mdText) : '-') + '</div>';
+            detailHtml += '</div>';
+            layer.open({
+                type: 1,
+                title: '更新详情',
+                area: ['680px', 'auto'],
+                content: detailHtml
             });
         } else if (obj.event === 'del') {
             layer.confirm('确定删除此升级包？', {icon:3}, function(idx) {

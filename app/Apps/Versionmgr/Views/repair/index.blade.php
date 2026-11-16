@@ -18,6 +18,24 @@
         .badge-blue { background: #1e9fff; color: #fff; }
         .badge-orange { background: #ffb800; color: #fff; }
         .diff-tip { padding: 8px 12px; background: #fff7e6; border: 1px solid #ffd591; border-radius: 4px; margin-bottom: 10px; color: #d46b08; }
+        /* 更新日志单行截断 */
+        .changelog-clamp { display:-webkit-box; -webkit-box-orient:vertical; overflow:hidden; }
+        .changelog-clamp-1 { -webkit-line-clamp:1; line-clamp:1; }
+        /* 查看详情按钮 */
+        .changelog-more-link { display:inline-block; margin-left:80px; margin-top:4px; color:#1e9fff; font-size:13px; cursor:pointer; }
+        .changelog-more-link:hover { text-decoration:underline; }
+        /* 更新日志详情弹层 */
+        .changelog-detail-body { padding:15px 20px; max-height:60vh; overflow-y:auto; }
+        .markdown-body { font-size:14px; line-height:1.8; color:#333; }
+        .markdown-body h1 { font-size:20px; border-bottom:1px solid #eee; padding-bottom:8px; margin:16px 0 8px; }
+        .markdown-body h2 { font-size:18px; border-bottom:1px solid #eee; padding-bottom:6px; margin:14px 0 6px; }
+        .markdown-body h3 { font-size:16px; margin:12px 0 6px; }
+        .markdown-body ul { padding-left:20px; margin:6px 0; }
+        .markdown-body li { margin:3px 0; }
+        .markdown-body hr { border:none; border-top:1px solid #eee; margin:12px 0; }
+        .markdown-body code { background:#f5f5f5; padding:2px 6px; border-radius:3px; font-size:13px; }
+        .markdown-body strong { font-weight:bold; }
+        .markdown-body p { margin:6px 0; }
     </style>
 </head>
 <body>
@@ -40,9 +58,9 @@
                     <span class="value" id="latestVersion">检查中...</span>
                     <span class="badge badge-green" id="latestBadge" style="display:none;">有新版本</span>
                 </div>
-                <div style="margin-bottom:10px;" id="changelogBox" style="display:none;">
+                <div style="margin-bottom:10px;display:none;" id="changelogBox">
                     <span class="label">更新日志：</span>
-                    <span id="changelogText" style="color:#666;"></span>
+                    <div id="changelogText" class="markdown-body" style="margin-left:80px;color:#666;"></div>
                 </div>
                 <div>
                     <button class="layui-btn" id="btnPrepare" disabled>
@@ -105,6 +123,7 @@
 
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/marked/marked.min.js') }}"></script>
 <script>
 layui.use(['table', 'jquery', 'layer', 'element'], function(){
     var table = layui.table,
@@ -139,7 +158,26 @@ layui.use(['table', 'jquery', 'layer', 'element'], function(){
 
             if (data.changelog) {
                 $('#changelogBox').show();
-                $('#changelogText').text(data.changelog);
+                // 更新日志以 Markdown 渲染，仅显示 1 行，超出时提供「查看详情」弹层
+                var mdText = data.changelog.trim().replace(/^\d+\.\d+\.\d+:\s*/, '');
+                var changelogHtml = marked.parse(mdText);
+                var $el = $('#changelogText');
+                // 重新检查时先移除上一次的查看详情链接，避免重复叠加
+                $el.next('.changelog-more-link').remove();
+                $el.addClass('changelog-clamp changelog-clamp-1').html(changelogHtml);
+                // 渲染后检测内容是否溢出，仅溢出时追加查看详情入口
+                if ($el[0].scrollHeight > $el[0].clientHeight + 1) {
+                    $('<a href="javascript:;" class="changelog-more-link">查看详情</a>')
+                        .on('click', function() {
+                            layer.open({
+                                type: 1,
+                                title: '更新日志详情',
+                                area: ['680px', 'auto'],
+                                content: '<div class="changelog-detail-body markdown-body">' + changelogHtml + '</div>'
+                            });
+                        })
+                        .insertAfter($el);
+                }
             }
         }).fail(function() {
             $('#latestVersion').html('<span style="color:red;">检查失败</span>');

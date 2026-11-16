@@ -7,6 +7,7 @@ use App\Http\Responses\ApiResponse;
 use App\Models\Content;
 use App\Models\ContentCategory;
 use App\Traits\HasTree;
+use Illuminate\Support\Facades\DB;
 
 class ContentCategoryService
 {
@@ -170,5 +171,100 @@ class ContentCategoryService
         }
 
         return ApiResponse::success(null, '排序保存成功');
+    }
+
+    /**
+     * 批量删除分类：选中分类及其所有子分类一并删除
+     */
+    public function batchDelete(array $ids): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+
+        if (! ContentCategory::whereIn('id', $ids)->exists()) {
+            return ApiResponse::error(40100, '分类不存在');
+        }
+
+        $allIds = $this->collectSubtreeIds($ids);
+
+        // 子分类同样不能残留内容，存在内容时整体拒绝，避免内容失去归属
+        $contentCategoryId = Content::whereIn('category_id', $allIds)->value('category_id');
+
+        if ($contentCategoryId) {
+            $name = ContentCategory::where('id', $contentCategoryId)->value('name');
+
+            return ApiResponse::error(40103, "分类「{$name}」下存在内容，请先删除或移动内容后再批量删除");
+        }
+
+        DB::transaction(function () use ($allIds) {
+            ContentCategory::whereIn('id', $allIds)->delete();
+        });
+
+        return ApiResponse::success(['deleted' => count($allIds)], '批量删除成功');
+    }
+
+    /**
+     * 批量移动分类：仅更新所选分类的父级，其子分类保持原有上下级关系
+     */
+    public function batchMove(array $ids, int $parentId): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+
+        $categories = ContentCategory::whereIn('id', $ids)->get();
+
+        if ($categories->count() !== count($ids)) {
+            return ApiResponse::error(40100, '存在无效的分类');
+        }
+
+        if ($parentId > 0) {
+            $parent = ContentCategory::find($parentId);
+
+            if (! $parent) {
+                return ApiResponse::error(40100, '目标分类不存在');
+            }
+
+            if ($parent->model_id) {
+                return ApiResponse::error(40101, '已绑定模型的分类不允许添加子分类');
+            }
+
+            if (in_array($parentId, $this->collectSubtreeIds($ids), true)) {
+                return ApiResponse::error(40107, '不能移动到所选分类自身或其子分类下');
+            }
+        }
+
+        // 前端勾选父级时会级联带上全部子分类，若对集合内每个节点统一改父级，子树会被拍平到目标层级；
+        // 此处只移动顶层节点（父级不在本次集合内），子孙节点 parent_id 保持不变，随父级整体移动
+        $idSet = array_fill_keys($ids, true);
+        $rootIds = $categories->filter(function (ContentCategory $category) use ($idSet) {
+            return ! isset($idSet[$category->parent_id]);
+        })->pluck('id')->all();
+
+        DB::transaction(function () use ($rootIds, $parentId) {
+            ContentCategory::whereIn('id', $rootIds)->update(['parent_id' => $parentId]);
+        });
+
+        return ApiResponse::success(['moved' => count($rootIds)], '批量移动成功');
+    }
+
+    /**
+     * 收集给定分类及其全部下级分类 ID
+     */
+    private function collectSubtreeIds(array $ids): array
+    {
+        $allIds = $ids;
+        $queue = $ids;
+
+        while ($queue) {
+            $children = ContentCategory::whereIn('parent_id', $queue)->pluck('id')->all();
+            $children = array_values(array_diff($children, $allIds));
+
+            if (empty($children)) {
+                break;
+            }
+
+            $allIds = array_merge($allIds, $children);
+            $queue = $children;
+        }
+
+        return $allIds;
     }
 }

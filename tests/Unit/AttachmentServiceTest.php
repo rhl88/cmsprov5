@@ -57,6 +57,64 @@ class AttachmentServiceTest extends TestCase
         return UploadedFile::fake()->create('demo.png', 10);
     }
 
+    public function test_replace_keeps_url_and_updates_file_meta(): void
+    {
+        $attachment = $this->createAttachment('old.png', 'image');
+
+        $result = $this->service->replace($attachment->id, UploadedFile::fake()->create('new.jpg', 20));
+
+        $this->assertEquals(0, $result['code']);
+        $attachment->refresh();
+        // 替换必须保持附件 ID 与 URL 不变，已引用该地址的页面继续有效
+        $this->assertSame($attachment->id, $result['data']['id']);
+        $this->assertSame('/uploads/2026/11/11/old.png', $attachment->url);
+        $this->assertSame('2026/11/11/old.png', $attachment->path);
+        // 名称、扩展名、大小、哈希随新文件更新
+        $this->assertSame('new.jpg', $attachment->name);
+        $this->assertSame('jpg', $attachment->extension);
+        $this->assertSame(20 * 1024, (int) $attachment->size);
+        $this->assertNotSame('old-hash', $attachment->hash);
+        Storage::disk('public_uploads')->assertExists('2026/11/11/old.png');
+    }
+
+    public function test_replace_rejects_different_category(): void
+    {
+        $attachment = $this->createAttachment('old.png', 'image');
+
+        $result = $this->service->replace($attachment->id, UploadedFile::fake()->create('doc.pdf', 10));
+
+        $this->assertNotEquals(0, $result['code']);
+        $attachment->refresh();
+        $this->assertSame('old.png', $attachment->name);
+        $this->assertSame('/uploads/2026/11/11/old.png', $attachment->url);
+    }
+
+    public function test_replace_missing_attachment_returns_error(): void
+    {
+        $result = $this->service->replace(999999, UploadedFile::fake()->create('new.png', 10));
+
+        $this->assertNotEquals(0, $result['code']);
+    }
+
+    private function createAttachment(string $name, string $category): Attachment
+    {
+        $path = '2026/11/11/'.$name;
+        Storage::disk('public_uploads')->put($path, 'old-content');
+
+        return Attachment::create([
+            'name' => $name,
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'mime_type' => 'image/png',
+            'extension' => pathinfo($name, PATHINFO_EXTENSION),
+            'size' => 100,
+            'hash' => 'old-hash',
+            'disk' => 'public_uploads',
+            'category' => $category,
+            'status' => 1,
+        ]);
+    }
+
     public function test_public_upload_without_app_id_and_channel_is_rejected(): void
     {
         // 未登录（system）上传，未提供 app_id 与 channel，应被拒绝以保证可追溯

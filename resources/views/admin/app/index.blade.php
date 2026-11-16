@@ -13,6 +13,11 @@
     <style>
     .layui-layer-loading .layui-layer-content { white-space: nowrap; }
     .layui-btn+.layui-btn { margin-left: 0px; }
+    .bk-type-badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; font-weight:500; }
+    .bk-type-full { background:#e3f2fd; color:#1976d2; }
+    .bk-type-data { background:#e8f5e9; color:#4caf50; }
+    .bk-type-app { background:#fff3e0; color:#ff9800; }
+    .bk-type-import { background:#f3e5f5; color:#9c27b0; }
     .app-card-wrap { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; padding: 10px 0; }
     .app-card { background: #fff; border-radius: 8px; border: 1px solid #e6e6e6; padding: 16px 10px; transition: all 0.2s; position: relative; display: flex; flex-direction: column; gap: 10px; height:100%; box-sizing:border-box; }
     .app-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
@@ -1526,7 +1531,13 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     layer.msg('没有可用的更新', {icon:1});
                     return;
                 }
-                window.upgradeApp(appId, appName, updateInfo.available_versions || []);
+                var nextVersions = updateInfo.available_versions || [];
+                if (!nextVersions.length) {
+                    layer.msg('没有可用的更新', {icon:1});
+                    return;
+                }
+                // 透传 skipStatusCheck：禁用成功后重入时不得再依赖可能尚未回填的 installedAppsCache 做二次拦截
+                window.upgradeApp(appId, appName, nextVersions, skipStatusCheck);
             }).fail(function() {
                 layer.close(loadIdx0);
                 layer.msg('获取更新信息失败', {icon:2});
@@ -1556,7 +1567,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
             }
             radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
                 + '<input type="radio" name="upgrade_version" value="' + v.version + '" title="v' + v.version + ' ' + label + '" ' + checked + '>'
-                + '<div style="padding-left:24px;color:#999;font-size:12px;margin-top:4px;">' + (v.changelog || '无更新日志') + '</div>'
+                + '<div class="app-upgrade-changelog" data-changelog-idx="' + idx + '" style="padding-left:24px;color:#999;font-size:12px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + (v.changelog || '无更新日志') + '</div>'
                 + '</div>';
         });
 
@@ -1579,6 +1590,24 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 // 「一键升级到最新版」问号图标：鼠标悬停显示 layui tips 说明
                 layero.find('#autoUpgradeTip').off('mouseenter').on('mouseenter', function() {
                     layer.tips('按版本自动升级到最新（逐级升级，任一步失败即停止）！', this, {tips: [1, '#666']});
+                });
+                // 更新日志单行截断：仅溢出的版本显示「查看详情」，点击弹层以 Markdown 展示完整更新日志
+                layero.find('.app-upgrade-changelog').each(function() {
+                    var $log = $(this);
+                    if ($log[0].scrollHeight <= $log[0].clientHeight + 1) return;
+                    var item = availableVersions[parseInt($log.attr('data-changelog-idx'), 10)] || {};
+                    var changelog = (item.changelog || '').trim().replace(/^\d+\.\d+\.\d+:\s*/, '');
+                    var version = item.version || '';
+                    $('<a href="javascript:;" style="display:inline-block;margin:4px 0 0 24px;color:#1e9fff;font-size:12px;cursor:pointer;">查看详情</a>')
+                        .on('click', function() {
+                            layer.open({
+                                type: 1,
+                                title: 'v' + version + ' 更新日志详情',
+                                area: ['680px', 'auto'],
+                                content: '<div style="padding:15px 20px;max-height:60vh;overflow-y:auto;font-size:14px;line-height:1.8;color:#333;">' + (changelog ? marked.parse(changelog) : '无更新日志') + '</div>'
+                            });
+                        })
+                        .insertAfter($log);
                 });
             },
             btn2: function() {
@@ -1871,6 +1900,18 @@ layui.use(['jquery', 'layer', 'form'], function(){
     };
 
     // 应用备份功能
+    // 备份类型徽章：full=全量（数据+应用）、data=数据（仅应用数据）、app=应用（仅应用代码）、import=恢复记录
+    function backupTypeBadge(backupType) {
+        var map = {
+            full:   { text: '全量', title: '全量（数据+应用）', cls: 'bk-type-full' },
+            data:   { text: '数据', title: '数据（仅应用数据）', cls: 'bk-type-data' },
+            app:    { text: '应用', title: '应用（仅应用代码）', cls: 'bk-type-app' },
+            import: { text: '恢复', title: '恢复（导入或恢复操作记录）', cls: 'bk-type-import' }
+        };
+        var item = map[backupType] || map.full;
+        return '<span class="bk-type-badge ' + item.cls + '" title="' + item.title + '">' + item.text + '</span>';
+    }
+
     window.openBackupDialog = function(appId, appName) {
         var loadIdx = layer.load(2);
         $.get('/api/admin/apps/' + appId + '/backups', function(res) {
@@ -1883,17 +1924,18 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 listHtml = '<div style="text-align:center;padding:40px 0;color:#999;"><i class="fa fa-database" style="font-size:36px;display:block;margin-bottom:10px;"></i>暂无备份记录</div>';
             } else {
                 listHtml = '<table class="layui-table" style="margin:0;">'
-                    + '<colgroup><col width="168"><col width="120"><col width="140"><col></colgroup>'
-                    + '<thead><tr><th>备份时间</th><th>版本</th><th>大小</th><th style="text-align:right;">操作</th></tr></thead><tbody>';
+                    + '<colgroup><col width="150"><col width="80"><col width="80"><col width="80"><col width="120"><col></colgroup>'
+                    + '<thead><tr><th>备份时间</th><th>备份</th><th>版本</th><th>大小</th><th style="text-align:right;">操作</th></tr></thead><tbody>';
                 backups.forEach(function(b) {
                     var actions = '';
                     if (b.status === 1) {
-                        actions += '<button class="layui-btn layui-btn-xs layui-btn-warm" onclick="downloadAppBackup('+b.id+')"><i class="fa fa-download"></i> 导出</button> ';
-                        actions += '<button class="layui-btn layui-btn-xs" onclick="restoreAppBackup('+b.id+',\''+appId+'\',\''+appName+'\')"><i class="fa fa-undo"></i> 恢复</button> ';
+                        actions += '<button class="layui-btn layui-btn-xs layui-btn-warm" onclick="downloadAppBackup('+b.id+')">导出</button> ';
+                        actions += '<button class="layui-btn layui-btn-xs" onclick="restoreAppBackup('+b.id+',\''+appId+'\',\''+appName+'\',\''+(b.backup_type || 'full')+'\')">恢复</button> ';
                     }
-                    actions += '<button class="layui-btn layui-btn-xs layui-btn-danger" onclick="deleteAppBackup('+b.id+',\''+appId+'\',\''+appName+'\')"><i class="fa fa-trash"></i> 删除</button>';
+                    actions += '<button class="layui-btn layui-btn-xs layui-btn-danger" onclick="deleteAppBackup('+b.id+',\''+appId+'\',\''+appName+'\')">删除</button>';
                     listHtml += '<tr>'
                         + '<td>' + (b.create_time || '') + '</td>'
+                        + '<td>' + backupTypeBadge(b.backup_type) + '</td>'
                         + '<td>v' + (b.app_version || '') + '</td>'
                         + '<td>' + formatSize(b.file_size || 0) + '</td>'
                         + '<td style="text-align:right;">' + actions + '</td>'
@@ -1929,8 +1971,16 @@ layui.use(['jquery', 'layer', 'form'], function(){
                             title: '确认备份「' + appName + '」',
                             area: ['460px', 'auto'],
                             content: '<div style="padding:20px;">'
-                                + '<div style="margin-bottom:16px;font-size:13px;color:#666;">备份将包含应用数据表和程序文件</div>'
+                                + '<div style="margin-bottom:16px;font-size:13px;color:#666;">请选择备份内容，默认全选（数据 + 应用）</div>'
                                 + '<div class="layui-form-item" style="margin-bottom:16px;">'
+                                + '<label style="font-size:13px;color:#333;display:block;margin-bottom:6px;">备份内容</label>'
+                                + '<div style="display:flex;gap:20px;">'
+                                + '<label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;color:#333;"><input type="checkbox" id="dlgBkData" checked> 备份数据</label>'
+                                + '<label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;color:#333;"><input type="checkbox" id="dlgBkApp" checked> 备份应用</label>'
+                                + '</div>'
+                                + '<div style="font-size:12px;color:#999;margin-top:6px;">可单独备份应用或数据，至少选择一项</div>'
+                                + '</div>'
+                                + '<div class="layui-form-item" style="margin-bottom:16px;" id="dlgVolumeWrap">'
                                 + '<label style="font-size:13px;color:#333;display:block;margin-bottom:6px;">分卷大小（MB）</label>'
                                 + '<input type="number" id="dlgVolumeSize" class="layui-input" value="2" min="1" max="100" style="width:120px;">'
                                 + '<div style="font-size:12px;color:#999;margin-top:6px;line-height:1.6;">'
@@ -1942,13 +1992,25 @@ layui.use(['jquery', 'layer', 'form'], function(){
                                 + '<button type="button" class="layui-btn" id="dlgBtnConfirmBackup"><i class="fa fa-database"></i> 确认备份</button>'
                                 + '</div></div>',
                             success: function(layero) {
+                                // 分卷仅作用于数据备份，取消勾选备份数据时隐藏该选项
+                                var toggleVolume = function() {
+                                    layero.find('#dlgVolumeWrap').toggle(layero.find('#dlgBkData').is(':checked'));
+                                };
+                                layero.find('#dlgBkData').on('change', toggleVolume);
                                 layero.find('#dlgBtnCancelBackup').on('click', function() { layer.closeAll(); });
                                 layero.find('#dlgBtnConfirmBackup').on('click', function() {
+                                    var bkData = layero.find('#dlgBkData').is(':checked');
+                                    var bkApp = layero.find('#dlgBkApp').is(':checked');
+                                    if (!bkData && !bkApp) {
+                                        layer.msg('请至少选择一项备份内容', {icon:2});
+                                        return;
+                                    }
+                                    var backupType = bkData && bkApp ? 'full' : (bkData ? 'data' : 'app');
                                     var vs = parseInt(layero.find('#dlgVolumeSize').val()) || 2;
                                     if (vs < 1) vs = 1;
                                     if (vs > 100) vs = 100;
                                     layer.closeAll();
-                                    doBackupWithProgress(aid, appName, vs);
+                                    doBackupWithProgress(aid, appName, vs, backupType);
                                 });
                             }
                         });
@@ -1972,7 +2034,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
     /**
      * 多步备份 - 带进度展示
      */
-    window.doBackupWithProgress = function(aid, appName, volumeSize) {
+    window.doBackupWithProgress = function(aid, appName, volumeSize, backupType) {
         var layerIdx = layer.open({
             type: 1,
             title: '正在备份「' + appName + '」',
@@ -1993,7 +2055,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
         $.ajax({
             url: '/api/admin/apps/' + aid + '/backups/prepare',
             type: 'POST',
-            data: { volume_size: volumeSize },
+            data: { volume_size: volumeSize, backup_type: backupType || 'full' },
             timeout: 30000,
             success: function(res) {
                 if (res.code !== 0) {
@@ -2108,8 +2170,14 @@ layui.use(['jquery', 'layer', 'form'], function(){
         }
     };
 
-    window.restoreAppBackup = function(backupId, appId, appName) {
-        layer.confirm('确定要从备份恢复「' + appName + '」吗？<br><br><span style="color:#ff5722;font-size:13px;font-weight:600;">警告：恢复操作将覆盖当前应用的数据表和程序文件，此操作不可逆！</span>', {icon:0, title:'确认恢复'}, function(idx) {
+    window.restoreAppBackup = function(backupId, appId, appName, backupType) {
+        var scopeMap = {
+            full: '恢复操作将覆盖当前应用的数据表和程序文件',
+            data: '恢复操作将覆盖当前应用的数据表',
+            app: '恢复操作将覆盖当前应用的程序文件'
+        };
+        var scopeText = scopeMap[backupType || 'full'] || scopeMap.full;
+        layer.confirm('确定要从备份恢复「' + appName + '」吗？<br><br><span style="color:#ff5722;font-size:13px;font-weight:600;">警告：' + scopeText + '，此操作不可逆！</span>', {icon:0, title:'确认恢复'}, function(idx) {
             layer.close(idx);
             layer.closeAll();
             doRestoreWithProgress(appId, { backup_id: backupId }, appName);

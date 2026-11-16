@@ -14,13 +14,14 @@ class UpdateContentModelFieldRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'name' => 'required|string|max:50',
+            // sometimes：支持部分更新（如可视化配置仅提交 form_config），字段存在时仍走必填与类型验证
+            'name' => 'sometimes|required|string|max:50',
             'field' => 'prohibited',
-            'type' => 'required|string|in:varchar,text,longtext,int,decimal,date,datetime,json',
+            'type' => 'sometimes|required|string|in:varchar,text,longtext,int,decimal,date,datetime,json',
             'length' => 'nullable|integer|min:1',
             'decimal_precision' => 'nullable|integer|min:0|max:10',
             'default_value' => 'nullable|string|max:255',
-            'form_type' => 'required|string|in:text,textarea,tinymce,select,radio,checkbox,switch,date,datetime,image,file,number,color,tags',
+            'form_type' => 'sometimes|required|string|in:text,textarea,tinymce,select,radio,checkbox,switch,date,datetime,image,file,number,color,tags',
             'form_config' => 'nullable|array',
             'sort' => 'integer|min:0',
             'status' => 'integer|in:0,1',

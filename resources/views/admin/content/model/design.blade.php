@@ -30,6 +30,37 @@
         .sort-list { max-height: none; overflow-y: auto; flex: 1; }
         .field-table-wrap { flex: 1; overflow: auto; }
         .field-table-wrap .layui-table-view { margin: 0; }
+
+        /* 可视化配置弹窗 */
+        .vconfig-layout { display: flex; height: 100%; }
+        .vconfig-list { flex: 0 0 250px; border-right: 1px solid #e6e6e6; overflow-y: auto; background: #fafbfc; }
+        .vconfig-item { padding: 10px 14px; border-bottom: 1px solid #f0f0f0; cursor: pointer; transition: background 0.15s; }
+        .vconfig-item:hover { background: #f0f4ff; }
+        .vconfig-item.active { background: #e6f0ff; border-left: 3px solid #1890ff; padding-left: 11px; }
+        .vconfig-item .vf-name { font-weight: 500; color: #333; margin-bottom: 2px; }
+        .vconfig-item .vf-meta { font-size: 12px; color: #999; }
+        .vconfig-item .vf-meta code { color: #888; }
+        .vconfig-panel { flex: 1; overflow-y: auto; padding: 16px 20px; }
+        .vconfig-panel-title { font-size: 14px; font-weight: 600; color: #333; margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid #f0f0f0; }
+        .vconfig-panel-title .layui-badge { margin-left: 6px; vertical-align: 1px; }
+        .vconfig-form-item { margin-bottom: 14px; }
+        .vconfig-form-item > label { display: block; font-size: 13px; color: #555; margin-bottom: 6px; }
+        .vconfig-form-item > label em { color: #999; font-style: normal; font-size: 12px; margin-left: 4px; }
+        .vconfig-form-item .layui-input, .vconfig-form-item .layui-textarea { width: 100%; }
+        .vconfig-form-tips { font-size: 12px; color: #aaa; margin-top: 4px; }
+        .vconfig-section-title { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 600; color: #555; margin: 18px 0 10px; }
+        .vconfig-option-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+        .vconfig-option-row .layui-input { height: 34px; }
+        .vconfig-option-row .vo-label { flex: 1.2; }
+        .vconfig-option-row .vo-value { flex: 1; }
+        .vconfig-option-row .vo-del { flex: 0 0 28px; text-align: center; color: #999; cursor: pointer; font-size: 16px; }
+        .vconfig-option-row .vo-del:hover { color: #ff5722; }
+        .vconfig-empty { padding: 40px 20px; text-align: center; color: #aaa; }
+        .vconfig-footer { padding: 12px 20px; border-top: 1px solid #e6e6e6; text-align: right; background: #fafbfc; }
+        .vconfig-preview { border: 1px dashed #d0d7de; border-radius: 4px; padding: 10px 12px 2px; background: #fff; }
+        .vconfig-preview .vpreview-desc { font-size: 12px; color: #999; line-height: 18px; margin-bottom: 4px; }
+        .vconfig-preview .vpreview-empty { color: #bbb; font-size: 12px; padding: 6px 0; }
+        .vconfig-preview .layui-form-item { margin-bottom: 8px; }
     </style>
 </head>
 <body>
@@ -52,6 +83,7 @@
                             <span><i class="fa fa-list-alt"></i> 扩展字段管理</span>
                             <div style="display:flex;gap:6px;">
                                 <button class="layui-btn layui-btn-xs layui-btn-normal" id="addFieldBtn"><i class="layui-icon layui-icon-add-1"></i> 添加字段</button>
+                                <button class="layui-btn layui-btn-xs layui-btn-warm" id="visualConfigBtn" title="对已存在的字段进行可视化表单配置"><i class="layui-icon layui-icon-set-sm"></i> 可视化配置</button>
                                 <button class="layui-btn layui-btn-xs" id="previewBtn" title="预览模型"><i class="layui-icon layui-icon-search"></i> 预览</button>
                             </div>
                         </div>
@@ -164,9 +196,26 @@
                             type: 'main',
                             required: defaultMainFields[j].required,
                             system: defaultMainFields[j].system,
-                            visible: true
+                            visible: true,
+                            order: allSortedFields.length
                         });
                     }
+                }
+
+                var extFieldMap = {};
+                for (var ei = 0; ei < (extensionFields || []).length; ei++) {
+                    extFieldMap['ext_' + extensionFields[ei].id] = extensionFields[ei];
+                }
+
+                // 历史配置中的扩展字段条目可能缺少 extId，按 key 补齐并同步最新的字段信息
+                for (var s = 0; s < allSortedFields.length; s++) {
+                    if (allSortedFields[s].type !== 'extension') continue;
+                    var matchedField = extFieldMap[allSortedFields[s].key];
+                    if (!matchedField) continue;
+                    allSortedFields[s].extId = matchedField.id;
+                    allSortedFields[s].fieldKey = matchedField.field;
+                    allSortedFields[s].label = matchedField.name;
+                    allSortedFields[s].formType = matchedField.form_type;
                 }
 
                 for (var k = 0; k < (extensionFields || []).length; k++) {
@@ -179,32 +228,21 @@
                             type: 'extension',
                             extId: ef.id,
                             formType: ef.form_type,
-                            visible: true
+                            visible: true,
+                            order: allSortedFields.length
                         });
-                    } else {
-                        for (var m = 0; m < allSortedFields.length; m++) {
-                            if (allSortedFields[m].key === 'ext_' + ef.id) {
-                                allSortedFields[m].fieldKey = ef.field;
-                                allSortedFields[m].label = ef.name;
-                                allSortedFields[m].formType = ef.form_type;
-                                break;
-                            }
-                        }
                     }
                 }
 
                 allSortedFields.sort(function(a, b) {
-                    return (a.order || 999) - (b.order || 999);
+                    var aOrder = a.order == null ? 999 : a.order;
+                    var bOrder = b.order == null ? 999 : b.order;
+                    return aOrder - bOrder;
                 });
-
-                var extIdMap = {};
-                for (var ei = 0; ei < (extensionFields || []).length; ei++) {
-                    extIdMap[extensionFields[ei].id] = true;
-                }
 
                 allSortedFields = allSortedFields.filter(function(field) {
                     if (field.type !== 'extension') return true;
-                    return !!extIdMap[field.extId];
+                    return !!extFieldMap[field.key];
                 });
             } else {
                 allSortedFields = [];
@@ -346,6 +384,12 @@
             var tmp = allSortedFields[fromIdx];
             allSortedFields[fromIdx] = allSortedFields[toIdx];
             allSortedFields[toIdx] = tmp;
+
+            // 同步 order 为当前展示顺序，避免重新渲染时被旧的 order 排回原位
+            for (var i = 0; i < allSortedFields.length; i++) {
+                allSortedFields[i].order = i;
+            }
+
             renderSortList();
         }
 
@@ -494,6 +538,9 @@
         $('#addFieldBtn').on('click', function() {
             openFieldForm(null);
         });
+        $('#visualConfigBtn').on('click', function() {
+            openVisualConfig();
+        });
         $('#previewBtn').on('click', function() {
             openModelPreview();
         });
@@ -564,6 +611,323 @@
                         layer.msg('请求失败', { icon: 2, time: 1500 });
                     }
                 });
+            });
+        }
+
+        // ══════════ 字段可视化配置（参考万能表单设计器） ══════════
+
+        // 需要选项配置的表单类型
+        var optionFormTypes = ['select', 'radio', 'checkbox'];
+        // 需要数值范围的表单类型
+        var rangeFormTypes = ['number'];
+
+        // 规范化字段 form_config 为对象
+        function normalizeFormConfig(field) {
+            var cfg = field.form_config;
+            if (cfg && typeof cfg === 'object') {
+                return cfg;
+            }
+            if (typeof cfg === 'string' && cfg.trim()) {
+                try {
+                    var parsed = JSON.parse(cfg);
+                    return parsed && typeof parsed === 'object' ? parsed : {};
+                } catch (e) {
+                    return {};
+                }
+            }
+            return {};
+        }
+
+        var vCurrentIdx = -1;
+
+        function openVisualConfig() {
+            if (!fieldList.length) {
+                layer.msg('当前模型暂无扩展字段，请先添加字段', { icon: 5, time: 2000 });
+                return;
+            }
+
+            var html = '<div class="vconfig-layout">'
+                + '<div class="vconfig-list" id="vconfigList"></div>'
+                + '<div style="flex:1;display:flex;flex-direction:column;overflow:hidden;">'
+                + '<div class="vconfig-panel" id="vconfigPanel"></div>'
+                + '<div class="vconfig-footer">'
+                + '<button type="button" class="layui-btn layui-btn-sm" id="vconfigSaveBtn"><i class="layui-icon layui-icon-ok"></i> 保存当前字段配置</button>'
+                + '</div></div></div>';
+
+            layer.open({
+                type: 1,
+                title: '字段可视化配置',
+                area: ['900px', '620px'],
+                shade: 0.1,
+                maxmin: true,
+                content: html,
+                success: function(layero) {
+                    vCurrentIdx = -1;
+                    renderVFieldList(layero);
+                    renderVPanel(layero);
+                    bindVConfigEvents(layero);
+                }
+            });
+        }
+
+        // 左栏：字段列表
+        function renderVFieldList(layero) {
+            var html = '';
+            for (var i = 0; i < fieldList.length; i++) {
+                var f = fieldList[i];
+                var active = i === vCurrentIdx ? ' active' : '';
+                html += '<div class="vconfig-item' + active + '" data-idx="' + i + '">'
+                    + '<div class="vf-name">' + (f.status == 1 ? '' : '<span style="color:#ff5722;">[禁用]</span> ') + escapeHtml(f.name) + '</div>'
+                    + '<div class="vf-meta"><code>' + escapeHtml(f.field) + '</code> · ' + escapeHtml(formTypeMap[f.form_type] || f.form_type) + '</div>'
+                    + '</div>';
+            }
+            layero.find('#vconfigList').html(html);
+        }
+
+        // 右栏：按所选字段的表单类型渲染可视化配置面板
+        function renderVPanel(layero) {
+            var $panel = layero.find('#vconfigPanel');
+
+            if (vCurrentIdx < 0) {
+                $panel.html('<div class="vconfig-empty">请选择左侧需要配置的字段</div>');
+                return;
+            }
+
+            var field = fieldList[vCurrentIdx];
+            var cfg = normalizeFormConfig(field);
+            var formType = field.form_type || 'text';
+            var html = '<div class="vconfig-panel-title">' + escapeHtml(field.name)
+                + ' <code style="font-size:12px;color:#999;font-weight:normal;">' + escapeHtml(field.field) + '</code>'
+                + '<span class="layui-badge layui-bg-blue">' + escapeHtml(formTypeMap[formType] || formType) + '</span></div>';
+
+            // 字段说明
+            html += '<div class="vconfig-form-item"><label>字段说明<em>显示在字段标题下方的辅助说明</em></label>'
+                + '<input type="text" class="layui-input" id="vconfigDesc" maxlength="200" value="' + escapeHtml(cfg.description || '') + '"></div>';
+
+            // 占位提示
+            html += '<div class="vconfig-form-item"><label>占位提示</label>'
+                + '<input type="text" class="layui-input" id="vconfigPlaceholder" maxlength="100" value="' + escapeHtml(cfg.placeholder || '') + '"></div>';
+
+            // 选项配置（下拉选择 / 单选框 / 复选框）
+            if (optionFormTypes.indexOf(formType) !== -1) {
+                var options = Array.isArray(cfg.options) ? cfg.options : [];
+                var optRows = '';
+                for (var i = 0; i < options.length; i++) {
+                    var opt = options[i];
+                    var label = typeof opt === 'object' ? (opt.label || '') : opt;
+                    var value = typeof opt === 'object' ? (opt.value || '') : opt;
+                    optRows += '<div class="vconfig-option-row">'
+                        + '<input type="text" class="layui-input vo-label" maxlength="100" placeholder="选项文字" value="' + escapeHtml(label) + '">'
+                        + '<input type="text" class="layui-input vo-value" maxlength="100" placeholder="存储值（留空同选项文字）" value="' + escapeHtml(value) + '">'
+                        + '<a href="javascript:;" class="vo-del" title="删除选项"><i class="layui-icon layui-icon-close"></i></a>'
+                        + '</div>';
+                }
+                html += '<div class="vconfig-section-title"><span>选项配置</span>'
+                    + '<a href="javascript:;" id="vconfigAddOption" style="color:#1890ff;font-size:12px;font-weight:normal;"><i class="layui-icon layui-icon-add-1"></i> 添加选项</a></div>'
+                + '<div id="vconfigOptionList">' + optRows + '</div>'
+                + '<div class="vconfig-form-tips">存储值留空时自动使用选项文字；选项文字展示给用户，存储值提交保存</div>';
+            }
+
+            // 最大长度（单行 / 多行文本）
+            if (formType === 'text' || formType === 'textarea') {
+                html += '<div class="vconfig-form-item" style="margin-top:16px;"><label>最大输入长度</label>'
+                    + '<input type="number" class="layui-input" id="vconfigMaxLength" min="1" max="65535" value="' + Number(cfg.max_length || 500) + '"></div>';
+            }
+
+            // 数值范围（数字）
+            if (rangeFormTypes.indexOf(formType) !== -1) {
+                html += '<div class="vconfig-form-item" style="margin-top:16px;"><label>最小值</label>'
+                    + '<input type="number" class="layui-input" id="vconfigMin" value="' + (cfg.min === undefined || cfg.min === null ? '' : cfg.min) + '"></div>'
+                    + '<div class="vconfig-form-item"><label>最大值</label>'
+                    + '<input type="number" class="layui-input" id="vconfigMax" value="' + (cfg.max === undefined || cfg.max === null ? '' : cfg.max) + '"></div>';
+            }
+
+            // 实时渲染效果预览
+            html += '<div class="vconfig-section-title" style="border-top:1px solid #f0f0f0;padding-top:14px;"><span>渲染效果预览</span>'
+                + '<span style="font-weight:normal;color:#aaa;font-size:12px;">随配置实时更新</span></div>'
+                // layui-form：form.render 按 .layui-form[lay-filter] 定位容器，缺此 class 时 switch/select 等保持原生样式
+                + '<div class="vconfig-preview layui-form" id="vconfigPreview" lay-filter="vconfigPreview"></div>';
+
+            $panel.html(html);
+            renderVPreview(layero);
+        }
+
+        // 根据当前面板配置实时渲染字段控件效果（控件为禁用态，仅作外观预览）
+        function renderVPreview(layero) {
+            var $preview = layero.find('#vconfigPreview');
+            if (!$preview.length || vCurrentIdx < 0) {
+                return;
+            }
+
+            var field = fieldList[vCurrentIdx];
+            var formType = field.form_type || 'text';
+            var desc = layero.find('#vconfigDesc').val().trim();
+            var placeholder = layero.find('#vconfigPlaceholder').val().trim();
+            // 默认占位与内容编辑页 renderFieldControl 保持一致
+            var phInput = placeholder || '请输入' + field.name;
+            var phSelect = placeholder || '请选择';
+
+            // 选项行实时收集（label 为空行忽略；value 留空与保存逻辑一致，取 label）
+            var options = [];
+            layero.find('#vconfigOptionList .vconfig-option-row').each(function() {
+                var label = $(this).find('.vo-label').val().trim();
+                if (!label) return;
+                options.push({ label: label, value: $(this).find('.vo-value').val().trim() || label });
+            });
+
+            var controlHtml;
+            switch (formType) {
+                case 'text':
+                    controlHtml = '<input type="text" class="layui-input" disabled placeholder="' + escapeHtml(phInput) + '">';
+                    break;
+                case 'textarea':
+                    controlHtml = '<textarea class="layui-textarea" disabled placeholder="' + escapeHtml(phInput) + '"></textarea>';
+                    break;
+                case 'tinymce':
+                    controlHtml = '<textarea class="layui-textarea" disabled style="min-height:100px;" placeholder="富文本编辑器区域"></textarea>';
+                    break;
+                case 'select':
+                    controlHtml = '<select disabled><option value="">' + escapeHtml(phSelect) + '</option>';
+                    for (var s = 0; s < options.length; s++) {
+                        controlHtml += '<option>' + escapeHtml(options[s].label) + '</option>';
+                    }
+                    controlHtml += '</select>';
+                    break;
+                case 'radio':
+                case 'checkbox':
+                    if (!options.length) {
+                        controlHtml = '<div class="vpreview-empty">未配置选项</div>';
+                    } else {
+                        var pname = 'vprev_' + Math.random().toString(36).substring(2, 7);
+                        controlHtml = '';
+                        for (var rc = 0; rc < options.length; rc++) {
+                            controlHtml += '<input type="' + formType + '" name="' + pname + '" title="' + escapeHtml(options[rc].label) + '" disabled'
+                                + (rc === 0 && formType === 'radio' ? ' checked' : '') + '> ';
+                        }
+                    }
+                    break;
+                case 'switch':
+                    controlHtml = '<input type="checkbox" lay-skin="switch" lay-text="是|否" disabled>';
+                    break;
+                case 'number':
+                    var minV = layero.find('#vconfigMin').val();
+                    var maxV = layero.find('#vconfigMax').val();
+                    controlHtml = '<input type="number" class="layui-input" disabled placeholder="' + escapeHtml(phInput) + '"'
+                        + (minV !== '' ? ' min="' + escapeHtml(minV) + '"' : '')
+                        + (maxV !== '' ? ' max="' + escapeHtml(maxV) + '"' : '') + '>';
+                    break;
+                case 'tags':
+                    controlHtml = '<input type="text" class="layui-input" disabled placeholder="' + escapeHtml(placeholder || '多个标签用逗号分隔') + '">';
+                    break;
+                default:
+                    controlHtml = getExtFieldTemplate(formType, field.name);
+            }
+
+            var html = '<div class="layui-form-item"><label class="layui-form-label">' + escapeHtml(field.name) + '</label>'
+                + '<div class="layui-input-block">'
+                + (desc ? '<div class="vpreview-desc">' + escapeHtml(desc) + '</div>' : '')
+                + controlHtml
+                + '</div></div>';
+
+            $preview.html(html);
+            // 渲染 layui 控件样式（radio/checkbox/switch/select）
+            form.render(null, 'vconfigPreview');
+        }
+
+        // 弹窗内事件绑定（委托，选项行增删后无需重复绑定）
+        function bindVConfigEvents(layero) {
+            layero.on('click', '#vconfigList .vconfig-item', function() {
+                var idx = $(this).data('idx');
+                if (idx === vCurrentIdx) return;
+                vCurrentIdx = idx;
+                layero.find('#vconfigList .vconfig-item').removeClass('active');
+                $(this).addClass('active');
+                renderVPanel(layero);
+            });
+
+            layero.on('click', '#vconfigAddOption', function() {
+                layero.find('#vconfigOptionList').append('<div class="vconfig-option-row">'
+                    + '<input type="text" class="layui-input vo-label" maxlength="100" placeholder="选项文字">'
+                    + '<input type="text" class="layui-input vo-value" maxlength="100" placeholder="存储值（留空同选项文字）">'
+                    + '<a href="javascript:;" class="vo-del" title="删除选项"><i class="layui-icon layui-icon-close"></i></a>'
+                    + '</div>');
+                renderVPreview(layero);
+            });
+
+            layero.on('click', '#vconfigOptionList .vo-del', function() {
+                $(this).closest('.vconfig-option-row').remove();
+                renderVPreview(layero);
+            });
+
+            // 配置项输入时实时刷新预览
+            layero.on('input change', '#vconfigPanel input, #vconfigPanel textarea', function() {
+                renderVPreview(layero);
+            });
+
+            layero.on('click', '#vconfigSaveBtn', function() {
+                saveVConfig(layero);
+            });
+        }
+
+        // 收集当前面板配置并保存到所选字段
+        function saveVConfig(layero) {
+            if (vCurrentIdx < 0) {
+                layer.msg('请先选择需要配置的字段', { icon: 5, time: 1500 });
+                return;
+            }
+
+            var field = fieldList[vCurrentIdx];
+            var formType = field.form_type || 'text';
+            var cfg = normalizeFormConfig(field);
+
+            cfg.description = layero.find('#vconfigDesc').val().trim();
+            cfg.placeholder = layero.find('#vconfigPlaceholder').val().trim();
+
+            if (optionFormTypes.indexOf(formType) !== -1) {
+                var options = [];
+                layero.find('#vconfigOptionList .vconfig-option-row').each(function() {
+                    var label = $(this).find('.vo-label').val().trim();
+                    if (!label) return;
+                    var value = $(this).find('.vo-value').val().trim();
+                    options.push({ label: label, value: value || label });
+                });
+                if (!options.length) {
+                    layer.msg('选项类字段至少需要配置一个选项', { icon: 5, time: 1500 });
+                    return;
+                }
+                cfg.options = options;
+            }
+
+            if (formType === 'text' || formType === 'textarea') {
+                cfg.max_length = parseInt(layero.find('#vconfigMaxLength').val(), 10) || 500;
+            }
+
+            if (rangeFormTypes.indexOf(formType) !== -1) {
+                cfg.min = layero.find('#vconfigMin').val() === '' ? null : Number(layero.find('#vconfigMin').val());
+                cfg.max = layero.find('#vconfigMax').val() === '' ? null : Number(layero.find('#vconfigMax').val());
+            }
+
+            var loading = layer.load(2);
+            $.ajax({
+                url: '/api/admin/content-model-fields/' + field.id,
+                type: 'PUT',
+                dataType: 'json',
+                contentType: 'application/json',
+                data: JSON.stringify({ form_config: cfg }),
+                success: function(res) {
+                    layer.close(loading);
+                    if (res.code === 0) {
+                        field.form_config = cfg;
+                        layer.msg('配置保存成功', { icon: 1, time: 1200 });
+                    } else {
+                        layer.alert(escapeHtml(res.message || '保存失败'), { icon: 2, title: '操作失败' });
+                    }
+                },
+                error: function(xhr) {
+                    layer.close(loading);
+                    var res = xhr.responseJSON || {};
+                    layer.alert(escapeHtml(res.message || '请求失败，请稍后重试'), { icon: 2, title: '操作失败' });
+                }
             });
         }
 
@@ -719,7 +1083,8 @@
                             layer.close(loading);
                             var fields = (fieldRes.code === 0 && fieldRes.data) ? fieldRes.data : [];
 
-                            var formHtml = '<form class="layui-form" style="margin:0;padding:0;">';
+                            // lay-filter 与下方 form.render(null, 'previewForm') 对应，缺此属性时开关/下拉等控件不会被渲染成 layui 样式
+                            var formHtml = '<form class="layui-form" lay-filter="previewForm" style="margin:0;padding:0;">';
                             formHtml += renderUnifiedPreview(previewConfig, fields);
                             formHtml += '</form>';
 

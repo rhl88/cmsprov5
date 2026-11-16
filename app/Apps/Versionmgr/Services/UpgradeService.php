@@ -63,7 +63,7 @@ class UpgradeService
         );
     }
 
-    public function startUpgrade(string $targetVersion = ''): array
+    public function startUpgrade(string $targetVersion = '', bool $force = false): array
     {
         // 升级过程涉及备份、解压、文件复制等大内存操作，提高限制
         @ini_set('memory_limit', '512M');
@@ -75,10 +75,11 @@ class UpgradeService
             session_write_close();
         }
 
-        // 检查是否有活跃任务
+        // 检查是否有活跃任务；force=true 时跳过该检查，
+        // 用于上次升级异常中断（进程被杀、超时等）导致任务状态卡死后强制重新升级
         $task = $this->findLatestTask();
         $activeStatuses = ['pending', 'running', 'rolling_back'];
-        if ($task && in_array($task['status'], $activeStatuses)) {
+        if (!$force && $task && in_array($task['status'], $activeStatuses)) {
             return ApiResponse::error(60013, '当前有升级任务正在执行');
         }
 
@@ -228,19 +229,15 @@ class UpgradeService
 
         $current = SystemVersion::getCurrentVersion();
 
-        // 服务端版本校验：禁止降级及重复升级到当前版本，防止前端被绕过
+        // 服务端版本校验：禁止降级；同版本允许重新执行（用于修复已升级系统、
+        // 应用重建后的同版本同构建升级包），由前端二次确认后覆盖执行
+        $reupgrade = false;
         if ($current) {
             $cmp = version_compare($package->to_version, $current->version);
             if ($cmp < 0) {
                 return ApiResponse::error(60005, '目标版本低于当前系统版本，不支持降级');
             }
-            if ($cmp === 0) {
-                if ((string) $package->build === (string) $current->build) {
-                    return ApiResponse::error(60005, '当前系统已是该版本，无需升级');
-                }
-
-                return ApiResponse::error(60005, '目标版本与当前系统版本一致，不支持跨构建升级');
-            }
+            $reupgrade = $cmp === 0;
         }
 
         // 强制清除残留锁和任务文件
@@ -265,6 +262,8 @@ class UpgradeService
             'remaining_steps' => [$package->to_version],
             'status' => 'running',
             'error_message' => null,
+            'reupgrade' => $reupgrade,
+            'reupgrade_record_id' => $reupgrade ? $current->id : null,
         ]);
 
         // 直接同步执行，不走队列
@@ -387,6 +386,9 @@ class UpgradeService
                 throw new \RuntimeException('备份创建失败');
             }
             Log::info('备份完成', ['backup_path' => $backupPath]);
+            // 记录本次备份路径到任务：同版本重跑失败回滚时必须使用本次备份，
+            // 不能依赖版本记录上的 backup_path（那是上一次升级留下的备份）
+            $this->updateUpgradeTask($taskId, ['backup_path' => $backupPath]);
 
             // 6. 应用代码文件
             Log::info('应用代码文件');
@@ -737,12 +739,16 @@ class UpgradeService
             $task = $this->getUpgradeTask($taskId);
             $upgradePath = $task['upgrade_path'];
             $step = $upgradePath[$failedStepIndex];
+            $isReupgrade = !empty($task['reupgrade']);
 
             $currentVersion = SystemVersion::getCurrentVersionString();
 
             $failedRecord = SystemVersion::where('status', 1)->orderBy('id', 'desc')->first();
             if ($failedRecord) {
-                $backupPath = $failedRecord->resolveBackupPath();
+                // 优先使用本次升级创建的备份；历史任务无该字段时回退到版本记录上的备份
+                $backupPath = !empty($task['backup_path'])
+                    ? $task['backup_path']
+                    : $failedRecord->resolveBackupPath();
                 if ($backupPath && File::exists($backupPath)) {
                     $extracted = $this->packageService->extractPackage(
                         UpgradePackage::findByVersions($step['from'], $step['to'])?->resolvePackagePath() ?? ''
@@ -752,24 +758,33 @@ class UpgradeService
                     $this->backupService->restoreFromBackup($backupPath, $upgradeJson);
                 }
 
-                $failedRecord->update([
-                    'status' => 0,
-                    'upgrade_result' => 0,
-                    'error_message' => $task['error_message'],
-                ]);
+                if ($isReupgrade) {
+                    // 同版本重跑失败：保留原当前版本记录，不能把系统版本错误回退到上一版本
+                    $this->restoreReupgradeRecord($task);
+                } else {
+                    $failedRecord->update([
+                        'status' => 0,
+                        'upgrade_result' => 0,
+                        'error_message' => $task['error_message'],
+                    ]);
+                }
             }
 
-            $previousRecord = SystemVersion::where('version', $step['from'])
-                ->orderBy('id', 'desc')
-                ->first();
+            if (! $isReupgrade) {
+                $previousRecord = SystemVersion::where('version', $step['from'])
+                    ->orderBy('id', 'desc')
+                    ->first();
 
-            if ($previousRecord) {
-                $previousRecord->update(['status' => 1]);
+                if ($previousRecord) {
+                    $previousRecord->update(['status' => 1]);
+                }
             }
 
             // 恢复 .env 的 APP_VERSION 为回滚目标版本（失败仅记日志，不阻断回滚流程）
-            if (!self::writeEnvAppVersion($step['from'])) {
-                Log::warning('回滚后同步 .env APP_VERSION 失败', ['version' => $step['from']]);
+            // 同版本重跑的回滚目标仍是当前版本，不能用升级包的 from_version
+            $restoreVersion = $isReupgrade ? ($currentVersion ?: $step['from']) : $step['from'];
+            if (!self::writeEnvAppVersion($restoreVersion)) {
+                Log::warning('回滚后同步 .env APP_VERSION 失败', ['version' => $restoreVersion]);
             }
 
             Cache::forget('system_current_version');
@@ -782,6 +797,29 @@ class UpgradeService
             Log::error('回滚失败', ['task_id' => $taskId, 'error' => $e->getMessage()]);
             $this->updateUpgradeTask($taskId, ['status' => 'rollback_failed']);
         }
+    }
+
+    /**
+     * 同版本重跑失败时恢复版本记录
+     *
+     * 重跑会复用（同构建号）或新增（不同构建号）当前版本的记录，回滚时不能像跨版本
+     * 升级那样停用当前版本并激活上一版本，否则系统版本号会错误回退。这里重新激活
+     * 重跑前的当前记录，并把本次新增的版本记录标记为失败。
+     */
+    protected function restoreReupgradeRecord(array $task): void
+    {
+        $recordId = (int) ($task['reupgrade_record_id'] ?? 0);
+        if ($recordId <= 0) {
+            return;
+        }
+
+        SystemVersion::where('id', '>', $recordId)->update([
+            'status' => 0,
+            'upgrade_result' => 0,
+            'error_message' => $task['error_message'] ?? null,
+        ]);
+
+        SystemVersion::where('id', $recordId)->update(['status' => 1]);
     }
 
     public function rollback(): array

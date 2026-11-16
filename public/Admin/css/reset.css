@@ -98,3 +98,23 @@
     color: #fff !important;
     transform: scale(1.1) !important;
 }
+
+/* 弹层最大化/全屏时（layui 会给最大化按钮加 layui-layer-maxmin 类）：
+   圆形关闭按钮从角外 -24px 收进到 -16px，避免被视口边缘裁剪；
+   缩小/还原按钮左移避让圆钮，保持同行可见（layui 最大化时会隐藏缩小按钮，此处恢复显示）；
+   非最大化时不受影响，保持悬浮角外效果 */
+.layui-layer-setwin .layui-layer-max.layui-layer-maxmin {
+    position: relative !important;
+    right: 22px !important;
+}
+
+.layui-layer-setwin:has(.layui-layer-max.layui-layer-maxmin) .layui-layer-min {
+    display: inline-block !important;
+    position: relative !important;
+    right: 22px !important;
+}
+
+.layui-layer-setwin .layui-layer-max.layui-layer-maxmin + .layui-layer-close1 {
+    right: -16px !important;
+    top: -16px !important;
+}

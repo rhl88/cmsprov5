@@ -56,6 +56,9 @@
         <button class="layui-btn layui-btn-sm" lay-event="Add" data-permission="admin.database.add-table">
             <i class="layui-icon layui-icon-add-1"></i> 创建表
         </button>
+        <button class="layui-btn layui-btn-sm" lay-event="BatchBackup" data-permission="admin.database.backup">
+            <i class="fa fa-check-square-o"></i> 选择备份
+        </button>
         <button class="layui-btn layui-btn-sm" lay-event="Backup" data-permission="admin.database.backup" style="position:absolute!important;right:200px;top:10px;">
             <i class="fa fa-cubes"></i> 备份
         </button>
@@ -129,6 +132,7 @@
             url: API + '/list',
             page: false,
             cols: [[
+                { type: 'checkbox' },
                 { field: 'Name', title: '数据表', sort: true, width: 280 },
                 { field: 'Comment', title: '备注' },
                 { field: 'Rows', title: '行数', width: 60, align: 'center' },
@@ -150,6 +154,7 @@
         table.on('toolbar(tableList)', function(obj) {
             if (obj.event === 'Add') { addTable(); }
             else if (obj.event === 'Refresh') { table.reload('tableList'); }
+            else if (obj.event === 'BatchBackup') { batchBackup(); }
             else if (obj.event === 'Backup') { allBackup(); }
             else if (obj.event === 'Recover') { allRecover(); }
         });
@@ -400,13 +405,14 @@
             });
         }
 
-        function showBackupDialog(title, callback) {
+        function showBackupDialog(title, callback, descHtml) {
             layer.open({
                 type: 1,
                 title: title,
                 area: ['460px', 'auto'],
                 content: '<div style="padding:20px;">'
                     + '<div style="margin-bottom:16px;font-size:13px;color:#666;">请设置分卷大小后开始备份</div>'
+                    + (descHtml ? '<div style="margin-bottom:16px;padding:8px 12px;background:#f8f8f8;border-radius:4px;font-size:12px;color:#555;line-height:1.8;word-break:break-all;">' + descHtml + '</div>' : '')
                     + '<div class="layui-form-item" style="margin-bottom:16px;">'
                     + '<label style="font-size:13px;color:#333;display:block;margin-bottom:6px;">分卷大小（MB）</label>'
                     + '<input type="number" id="dlgVolumeSize" class="layui-input" value="2" min="1" max="100" style="width:120px;">'
@@ -428,6 +434,35 @@
                     });
                 }
             });
+        }
+
+        // 批量备份列表中勾选的数据表
+        function batchBackup() {
+            var checked = table.checkStatus('tableList').data;
+            if (checked.length === 0) { layer.msg('请先勾选要备份的数据表', {icon:3}); return; }
+
+            var names = checked.map(function(d) { return d.Name; });
+            var display = names.slice(0, 8).join('、');
+            if (names.length > 8) { display += ' 等'; }
+
+            showBackupDialog('备份选中的 ' + names.length + ' 张表', function(volumeSize) {
+                var loadIdx = layer.load();
+                $.ajax({
+                    url: API + '/backup',
+                    type: 'POST',
+                    data: { tables: names, volume_size: volumeSize },
+                    dataType: 'json',
+                    success: function(res) {
+                        layer.close(loadIdx);
+                        if (res.code === 0) { layer.msg(res.message, {icon:1}); setTimeout(function(){table.reload('tableList');},1000); }
+                        else { layer.msg(res.message, {icon:2}); }
+                    },
+                    error: function() {
+                        layer.close(loadIdx);
+                        layer.msg('备份失败', {icon:2});
+                    }
+                });
+            }, '已选 <b>' + names.length + '</b> 张表：' + display);
         }
 
         function allRecover() {

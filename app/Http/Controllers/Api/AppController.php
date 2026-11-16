@@ -782,8 +782,12 @@ class AppController extends Controller
     {
         $volumeSize = (int) $request->input('volume_size', 2);
         $volumeSize = max(1, min(100, $volumeSize));
+        $backupType = (string) $request->input('backup_type', 'full');
+        if (! in_array($backupType, ['full', 'data', 'app'], true)) {
+            $backupType = 'full';
+        }
 
-        $result = $this->backupService->prepareBackup($appId, $volumeSize);
+        $result = $this->backupService->prepareBackup($appId, $volumeSize, $backupType);
 
         return response()->json($result);
     }

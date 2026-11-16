@@ -259,6 +259,62 @@
                 $(this).hide();
             });
 
+            // 提取接口返回的详细校验错误，data 可能是 {字段: [错误信息]} 或字符串数组
+            function collectErrorMessages(data) {
+                var messages = [];
+                if (!data) return messages;
+                if (Array.isArray(data)) {
+                    data.forEach(function(item) {
+                        messages.push(String(item));
+                    });
+                } else if (typeof data === 'object') {
+                    Object.keys(data).forEach(function(key) {
+                        var value = data[key];
+                        if (Array.isArray(value)) {
+                            value.forEach(function(item) {
+                                messages.push(String(item));
+                            });
+                        } else if (value) {
+                            messages.push(String(value));
+                        }
+                    });
+                } else {
+                    messages.push(String(data));
+                }
+                return messages;
+            }
+
+            function escapeHtml(str) {
+                return String(str === null || str === undefined ? '' : str)
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;');
+            }
+
+            // 统一展示接口错误：弹层展示完整错误信息，不自动消失
+            function showApiError(res) {
+                res = res || {};
+                var details = collectErrorMessages(res.data);
+                var html = '<div style="padding:12px 16px;line-height:1.8;">'
+                    + escapeHtml(res.message || '操作失败');
+                if (details.length) {
+                    html += '<ul style="margin:6px 0 0;padding-left:18px;color:#666;">';
+                    details.forEach(function(item) {
+                        html += '<li>' + escapeHtml(item) + '</li>';
+                    });
+                    html += '</ul>';
+                }
+                html += '</div>';
+                layer.alert(html, {
+                    icon: 2,
+                    title: '操作失败',
+                    area: ['420px', 'auto'],
+                    shadeClose: true
+                });
+            }
+
             form.on('submit(save)', function(data) {
                 var formData = data.field;
                 formData.status = formData.status === 'on' ? 1 : 0;
@@ -282,11 +338,11 @@
                                 parent.refresh();
                             });
                         } else {
-                            layer.msg(res.message || '操作失败', { icon: 2, time: 1500 });
+                            showApiError(res);
                         }
                     },
-                    error: function() {
-                        layer.msg('请求失败', { icon: 2, time: 1500 });
+                    error: function(xhr) {
+                        showApiError(xhr.responseJSON || { message: '请求失败，请稍后重试' });
                     }
                 });
                 return false;

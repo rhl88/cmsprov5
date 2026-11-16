@@ -23,6 +23,9 @@
         <button class="layui-btn layui-btn-sm" lay-event="add">
             <i class="layui-icon layui-icon-add-1"></i> 新增模型
         </button>
+        <button class="layui-btn layui-btn-sm layui-btn-normal" lay-event="import">
+            <i class="layui-icon layui-icon-upload"></i> 导入模型
+        </button>
     </script>
 
     <script type="text/html" id="model-bar">
@@ -40,11 +43,12 @@
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
 <script>
-    layui.use(['table', 'form', 'jquery', 'dropdown'], function() {
+    layui.use(['table', 'form', 'jquery', 'dropdown', 'upload'], function() {
         var table = layui.table;
         var form = layui.form;
         var $ = layui.jquery;
         var dropdown = layui.dropdown;
+        var upload = layui.upload;
 
         $.ajaxSetup({
             headers: {
@@ -134,6 +138,8 @@
         table.on('toolbar(model-table)', function(obj) {
             if (obj.event === 'add') {
                 window.add();
+            } else if (obj.event === 'import') {
+                window.showImport(null);
             } else if (obj.event === 'refresh') {
                 table.reload('model-table');
             }
@@ -143,7 +149,9 @@
             if (obj.event === 'more') {
                 var menuData = [
                     { title: '编辑', id: 'edit' },
-                    { title: '设计', id: 'design' }
+                    { title: '设计', id: 'design' },
+                    { title: '导出', id: 'export' },
+                    { title: '导入（覆盖更新）', id: 'import' }
                 ];
                 if (obj.data.is_default != 1) {
                     menuData.push({ title: '删除', id: 'del' });
@@ -158,6 +166,10 @@
                             window.edit(obj);
                         } else if (menudata.id === 'design') {
                             window.design(obj);
+                        } else if (menudata.id === 'export') {
+                            window.exportModel(obj);
+                        } else if (menudata.id === 'import') {
+                            window.showImport(obj);
                         } else if (menudata.id === 'del') {
                             window.remove(obj);
                         }
@@ -188,6 +200,139 @@
 
         window.design = function(obj) {
             window.open('/admin/content-model/design/' + obj.data.id, '_self');
+        };
+
+        window.exportModel = function(obj) {
+            var link = document.createElement('a');
+            link.href = '/api/admin/content-models/' + obj.data.id + '/export';
+            link.download = 'content_model_' + obj.data.alias + '.json';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        };
+
+        // 导入模型：obj 为空时新建模型，传入行数据时按字段标识覆盖更新该模型
+        window.showImport = function(obj) {
+            var isMerge = !!obj;
+            var submitUrl = isMerge
+                ? '/api/admin/content-models/' + obj.data.id + '/import'
+                : '/api/admin/content-models/import';
+            var tip = isMerge
+                ? '将按字段标识更新「' + obj.data.name + '」已有字段，并新增缺失字段，不会删除现有字段。'
+                : '导入后将创建一个新模型；若模型别名已存在，请填写自定义别名后重试。';
+            var html = '<div style="padding:20px;">'
+                + '<div class="layui-form-item">'
+                + '<label class="layui-form-label" style="width:90px;">模型文件</label>'
+                + '<div class="layui-input-block" style="margin-left:120px;">'
+                + '<button type="button" class="layui-btn layui-btn-primary layui-btn-sm" id="importFileBtn">'
+                + '<i class="layui-icon layui-icon-upload"></i> 选择模型文件'
+                + '</button>'
+                + '<div id="importFileInfo" style="font-size:12px;color:#999;margin-top:6px;line-height:20px;">请选择导出的模型 JSON 文件</div>'
+                + '</div>'
+                + '</div>'
+                + (isMerge ? '' : '<div class="layui-form-item">'
+                    + '<label class="layui-form-label" style="width:90px;">模型别名</label>'
+                    + '<div class="layui-input-block" style="margin-left:120px;">'
+                    + '<input type="text" id="importAlias" class="layui-input" placeholder="默认使用文件中的别名，冲突时可自定义" autocomplete="off">'
+                    + '</div>'
+                    + '</div>')
+                + '<div class="layui-form-item">'
+                + '<div class="layui-input-block" style="margin-left:120px;color:#999;font-size:12px;line-height:20px;">' + tip + '</div>'
+                + '</div>'
+                + '</div>';
+
+            layer.open({
+                type: 1,
+                title: isMerge ? '导入模型（覆盖更新）：' + obj.data.name : '导入模型',
+                area: ['540px', 'auto'],
+                shade: 0.1,
+                content: html,
+                btn: ['开始导入', '取消'],
+                success: function(layero) {
+                    // 使用 layui upload 渲染文件选择，仅取文件内容做预检，提交仍由弹窗确认按钮完成
+                    layero.data('importFile', null);
+                    upload.render({
+                        elem: '#importFileBtn',
+                        auto: false,
+                        accept: 'file',
+                        exts: 'json',
+                        choose: function(uploadObj) {
+                            var file = uploadObj.files && uploadObj.files[0];
+                            var $info = layero.find('#importFileInfo');
+                            if (!file) {
+                                layero.data('importFile', null);
+                                $info.css('color', '#999').text('请选择导出的模型 JSON 文件');
+                                return;
+                            }
+                            layero.data('importFile', file);
+                            $info.css('color', '#999').text('已选择：' + file.name);
+                            var reader = new FileReader();
+                            reader.onload = function(e) {
+                                var payload = null;
+                                try {
+                                    payload = JSON.parse(e.target.result);
+                                } catch (err) {
+                                    payload = null;
+                                }
+                                var model = payload && payload.model;
+                                if (!model || !model.name || !model.alias || !Array.isArray(payload.fields)) {
+                                    $info.css('color', '#ff5722').text('文件内容不是有效的模型配置文件');
+                                    return;
+                                }
+                                $info.css('color', '#16b777').text('模型：' + model.name + '（' + model.alias + '），字段 ' + payload.fields.length + ' 个');
+                                var $alias = layero.find('#importAlias');
+                                if ($alias.length && $.trim($alias.val()) === '') {
+                                    $alias.val(model.alias);
+                                }
+                            };
+                            reader.readAsText(file, 'utf-8');
+                        }
+                    });
+                },
+                yes: function(index, layero) {
+                    var file = layero.data('importFile');
+                    if (!file) {
+                        layer.msg('请先选择模型文件', { icon: 2, time: 1500 });
+                        return;
+                    }
+
+                    var formData = new FormData();
+                    formData.append('file', file);
+                    var $alias = layero.find('#importAlias');
+                    if ($alias.length) {
+                        formData.append('alias', $.trim($alias.val()));
+                    }
+
+                    var loading = layer.load();
+                    $.ajax({
+                        url: submitUrl,
+                        type: 'POST',
+                        data: formData,
+                        processData: false,
+                        contentType: false,
+                        dataType: 'json',
+                        success: function(res) {
+                            layer.close(loading);
+                            if (res.code === 0) {
+                                layer.close(index);
+                                layer.msg('导入成功', { icon: 1, time: 1000 }, function() {
+                                    table.reload('model-table');
+                                });
+                            } else {
+                                layer.msg(res.message || '导入失败', { icon: 2, time: 2500 });
+                            }
+                        },
+                        error: function(xhr) {
+                            layer.close(loading);
+                            var message = '导入失败';
+                            if (xhr.responseJSON) {
+                                message = xhr.responseJSON.message || message;
+                            }
+                            layer.msg(message, { icon: 2, time: 2500 });
+                        }
+                    });
+                }
+            });
         };
 
         window.remove = function(obj) {

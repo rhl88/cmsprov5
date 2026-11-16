@@ -334,6 +334,63 @@ class AttachmentService
         }
     }
 
+    /**
+     * 替换附件文件：保持附件 ID 与 URL 不变，覆盖写入原物理文件。
+     *
+     * 仅允许同类型替换（图片→图片、文件→文件、视频→视频），避免原 URL 后缀
+     * 与实际内容类型不一致，导致浏览器按错误的 Content-Type 打开文件。
+     */
+    public function replace(int $id, UploadedFile $file): array
+    {
+        $attachment = Attachment::find($id);
+
+        if (! $attachment) {
+            return ApiResponse::error(40302, '附件不存在');
+        }
+
+        $extension = strtolower($file->getClientOriginalExtension());
+        $category = $this->getCategoryByExtension($extension);
+
+        if ($category !== $attachment->category) {
+            $oldLabel = $this->getCategoryLabel((string) $attachment->category);
+
+            return ApiResponse::error(40201, "仅支持同类型替换：原附件为{$oldLabel}，所选文件为{$this->getCategoryLabel($category)}");
+        }
+
+        $validationError = $this->validateFile($file, $extension, $category);
+        if ($validationError) {
+            return $validationError;
+        }
+
+        // 附件上传前钩子：与上传流程共用，允许应用改写待替换的文件
+        $file = $this->hookManager()->applyFilter('attachment.before_upload', $file, $this->getUploadConfig());
+
+        $disk = $attachment->disk ?: 'public_uploads';
+        $stream = fopen($file->getRealPath(), 'r');
+
+        try {
+            Storage::disk($disk)->put($attachment->path, $stream);
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+
+        $attachment->update([
+            'name' => $file->getClientOriginalName(),
+            'mime_type' => $file->getMimeType(),
+            'extension' => $extension,
+            'size' => $file->getSize(),
+            'hash' => md5_file($file->getRealPath()),
+            'status' => 1,
+        ]);
+
+        // 附件上传后钩子：替换等同一次覆盖上传，复用现有后置处理
+        $this->hookManager()->doAction('attachment.after_upload', $attachment);
+
+        return ApiResponse::success($attachment->load(['user:id,username,name', 'attachmentGroup:id,name']), '替换成功');
+    }
+
     public function show(int $id): array
     {
         $attachment = Attachment::with(['user:id,username,name', 'attachmentGroup:id,name'])->find($id);
@@ -404,6 +461,19 @@ class AttachmentService
         }
 
         return 'file';
+    }
+
+    /**
+     * 附件类型中文标签，用于替换等场景的提示文案
+     */
+    protected function getCategoryLabel(string $category): string
+    {
+        return match ($category) {
+            'image' => '图片',
+            'video' => '视频',
+            'avatar' => '头像',
+            default => '文件',
+        };
     }
 
     protected function validateFile(UploadedFile $file, string $extension, string $category): ?array

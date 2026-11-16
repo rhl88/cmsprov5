@@ -142,6 +142,29 @@ class AttachmentController extends Controller
         }
     }
 
+    /**
+     * 替换附件文件：保持附件 ID 与 URL 不变，覆盖原文件
+     */
+    public function replace(Request $request, int $id): JsonResponse
+    {
+        try {
+            $request->validate([
+                'file' => 'required|file',
+            ]);
+
+            $result = $this->attachmentService->replace($id, $request->file('file'));
+
+            return response()->json($result);
+        } catch (\Exception $e) {
+            return response()->json([
+                'code' => 50001,
+                'message' => '替换失败：'.$e->getMessage(),
+                'data' => null,
+                'timestamp' => time(),
+            ]);
+        }
+    }
+
     public function moveGroup(Request $request): JsonResponse
     {
         try {

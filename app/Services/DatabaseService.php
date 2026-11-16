@@ -342,13 +342,43 @@ class DatabaseService
         return $filename;
     }
 
+    /**
+     * 批量备份多张数据表
+     *
+     * 每张表独立生成备份目录（与单表备份结构一致），支持后续按表单独恢复；
+     * 先统一校验全部表名，避免部分执行后因表名不合法而中断。
+     *
+     * @param  string[]  $tables  数据表名列表
+     * @param  int  $volumeSizeMB  分卷大小（MB）
+     * @return string[] 已备份的数据表名列表
+     */
+    public function backupTables(array $tables, int $volumeSizeMB = 2): array
+    {
+        set_time_limit(0);
+
+        $tables = array_values(array_unique(array_filter($tables)));
+        if (empty($tables)) {
+            throw new \Exception('请选择要备份的数据表');
+        }
+
+        foreach ($tables as $table) {
+            $this->validateTableName($table);
+        }
+
+        foreach ($tables as $table) {
+            $this->backupTable($table, $volumeSizeMB);
+        }
+
+        return $tables;
+    }
+
     public function backupAll(int $volumeSizeMB = 2): string
     {
         set_time_limit(0);
 
         $tables = $this->getTables();
         $timestamp = date('YmdHis');
-        $baseDir = storage_path('app/database-backups/full_' . $timestamp);
+        $baseDir = storage_path('app/' . $this->getBackupPath('All') . '/full_' . $timestamp);
 
         if (! is_dir($baseDir)) {
             mkdir($baseDir, 0755, true);
@@ -366,27 +396,34 @@ class DatabaseService
         return $timestamp;
     }
 
+    /**
+     * 获取指定表（或 All 全量）的备份记录列表
+     *
+     * 每条备份对应一个备份目录，返回目录名、总大小与最后修改时间；
+     * 全量备份额外兼容旧目录结构（database-backups/full_*）。
+     *
+     * @return array<int, array{name:string, size:int, time:int}>
+     */
     public function getBackupList(string $table): array
     {
-        $backupDir = $this->getBackupPath($table);
+        $this->validateTableName($table);
 
-        if (! Storage::disk('local')->exists($backupDir)) {
-            return [];
+        $result = [];
+        $backupDir = storage_path('app/' . $this->getBackupPath($table));
+
+        if (is_dir($backupDir)) {
+            $result = $this->collectBackupEntries($backupDir);
         }
 
-        $files = Storage::disk('local')->files($backupDir);
-        $result = [];
-
-        foreach ($files as $file) {
-            $name = basename($file);
-            $size = Storage::disk('local')->size($file);
-            $time = Storage::disk('local')->lastModified($file);
-
-            $result[] = [
-                'name' => $name,
-                'size' => $size,
-                'time' => $time,
-            ];
+        // 兼容旧版全量备份目录（直接位于 database-backups/full_*）
+        if ($table === 'All') {
+            $rootDir = storage_path('app/database-backups');
+            if (is_dir($rootDir)) {
+                $result = array_merge(
+                    $result,
+                    $this->collectBackupEntries($rootDir, 'full_')
+                );
+            }
         }
 
         usort($result, fn ($a, $b) => $b['time'] - $a['time']);
@@ -394,41 +431,78 @@ class DatabaseService
         return $result;
     }
 
+    /**
+     * 收集目录下的备份子目录信息
+     *
+     * @param  string  $dir  待扫描目录
+     * @param  string|null  $prefix  仅收集以该前缀命名的子目录
+     * @return array<int, array{name:string, size:int, time:int}>
+     */
+    protected function collectBackupEntries(string $dir, ?string $prefix = null): array
+    {
+        $entries = [];
+
+        foreach (array_diff(scandir($dir), ['.', '..']) as $name) {
+            $path = $dir . '/' . $name;
+            if (! is_dir($path) || ($prefix !== null && ! str_starts_with($name, $prefix))) {
+                continue;
+            }
+
+            $entries[] = [
+                'name' => $name,
+                'size' => $this->getDirectorySize($path),
+                'time' => (int) filemtime($path),
+            ];
+        }
+
+        return $entries;
+    }
+
+    /**
+     * 统计目录内全部文件的总大小（字节）
+     */
+    protected function getDirectorySize(string $dir): int
+    {
+        $size = 0;
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)
+        );
+
+        foreach ($iterator as $file) {
+            if ($file->isFile()) {
+                $size += $file->getSize();
+            }
+        }
+
+        return $size;
+    }
+
     public function recoverBackup(string $table, string $filename): array
     {
         set_time_limit(0);
-        $this->validateTableName($table);
-        $this->validateFilename($filename);
-
-        $backupDir = $this->getBackupPath($table) . '/' . $filename;
-        $tableDir = storage_path('app/' . $backupDir);
-
-        if (! is_dir($tableDir)) {
-            return ['code' => 50010, 'message' => '备份目录不存在'];
-        }
 
         try {
+            $tableDir = $this->locateBackupDir($table, $filename);
+
+            // 从分卷清单读取备份包含的表，逐表 TRUNCATE 后按序恢复
+            $manifest = DatabaseBackupHelper::getVolumeInfo($tableDir);
+            $manifestTables = $manifest['tables'] ?? [];
+
             $sqlFiles = DatabaseBackupHelper::resolveSqlFiles($tableDir);
-            DatabaseBackupHelper::streamRestore($sqlFiles, [$table]);
+            DatabaseBackupHelper::streamRestore($sqlFiles, $manifestTables);
 
             return ['code' => 0, 'message' => '恢复成功'];
         } catch (\Throwable $e) {
             Log::error('数据库恢复失败', ['table' => $table, 'error' => $e->getMessage()]);
+
             return ['code' => 50010, 'message' => '恢复失败：' . $e->getMessage()];
         }
     }
 
     public function deleteBackup(string $table, string $filename): void
     {
-        $this->validateTableName($table);
-        $this->validateFilename($filename);
-
-        $backupDir = $this->getBackupPath($table);
-        $path = "{$backupDir}/{$filename}";
-
-        if (Storage::disk('local')->exists($path)) {
-            Storage::disk('local')->delete($path);
-        }
+        $dir = $this->locateBackupDir($table, $filename);
+        $this->removeDirectory($dir);
     }
 
     public function deleteBackups(string $table, array $filenames): void
@@ -436,6 +510,159 @@ class DatabaseService
         foreach ($filenames as $filename) {
             $this->deleteBackup($table, $filename);
         }
+    }
+
+    /**
+     * 从上传的备份文件恢复数据库
+     *
+     * 支持 .sql 单文件与 .zip 压缩包（zip 内可为分卷备份或含一层子目录）；
+     * 上传内容自带建表语句，按清单逐表 TRUNCATE 后完整执行恢复。
+     *
+     * @param  string  $tmpPath  上传的临时文件路径
+     * @param  string  $extension  文件扩展名（sql / zip）
+     * @return array{code:int, message:string}
+     */
+    public function recoverFromUpload(string $tmpPath, string $extension): array
+    {
+        set_time_limit(0);
+
+        $tempDir = null;
+
+        try {
+            if ($extension === 'zip') {
+                $tempDir = sys_get_temp_dir() . '/cmspro_dbupload_' . uniqid();
+                mkdir($tempDir, 0755, true);
+                $this->extractBackupZip($tmpPath, $tempDir);
+                $sqlFiles = $this->locateUploadedSqlFiles($tempDir);
+            } else {
+                $sqlFiles = [$tmpPath];
+            }
+
+            DatabaseBackupHelper::streamRestore($sqlFiles, []);
+
+            return ['code' => 0, 'message' => '恢复成功'];
+        } catch (\Throwable $e) {
+            Log::error('上传备份恢复失败', ['error' => $e->getMessage()]);
+
+            return ['code' => 50010, 'message' => '恢复失败：' . $e->getMessage()];
+        } finally {
+            if ($tempDir !== null && is_dir($tempDir)) {
+                $this->removeDirectory($tempDir);
+            }
+        }
+    }
+
+    /**
+     * 安全解压备份压缩包
+     *
+     * 仅提取合法命名的 SQL 与 JSON 清单文件，并按 basename 落盘，杜绝压缩包路径穿越。
+     */
+    protected function extractBackupZip(string $zipPath, string $targetDir): void
+    {
+        $zip = new \ZipArchive();
+
+        if ($zip->open($zipPath) !== true) {
+            throw new \Exception('无法读取压缩包，文件可能已损坏');
+        }
+
+        try {
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $entry = $zip->getNameIndex($i);
+                if ($entry === false || $entry === '') {
+                    continue;
+                }
+
+                $basename = basename($entry);
+                if (! preg_match('/^[A-Za-z0-9._\-]+$/', $basename) || $basename === '.' || $basename === '..') {
+                    continue;
+                }
+                if (! preg_match('/\.(sql|json)$/i', $basename)) {
+                    continue;
+                }
+
+                $source = $zip->getStream($entry);
+                if ($source === false) {
+                    continue;
+                }
+
+                $dest = fopen($targetDir . '/' . $basename, 'w');
+                stream_copy_to_stream($source, $dest);
+                fclose($source);
+                fclose($dest);
+            }
+        } finally {
+            $zip->close();
+        }
+    }
+
+    /**
+     * 定位上传备份中的 SQL 文件列表
+     *
+     * 优先按分卷清单定位；其次兼容带一层子目录的压缩包；最后按文件名排序兜底收集。
+     *
+     * @return string[] SQL 文件绝对路径列表
+     */
+    protected function locateUploadedSqlFiles(string $dir): array
+    {
+        if (is_file($dir . '/db_backup.sql') || is_file($dir . '/volume_manifest.json')) {
+            return DatabaseBackupHelper::resolveSqlFiles($dir);
+        }
+
+        // 兼容压缩包内含一层子目录的结构
+        foreach (array_diff(scandir($dir), ['.', '..']) as $name) {
+            $subDir = $dir . '/' . $name;
+            if (is_dir($subDir)
+                && (is_file($subDir . '/db_backup.sql') || is_file($subDir . '/volume_manifest.json'))) {
+                return DatabaseBackupHelper::resolveSqlFiles($subDir);
+            }
+        }
+
+        $sqlFiles = glob($dir . '/*.sql') ?: [];
+        if (empty($sqlFiles)) {
+            throw new \Exception('备份文件中未找到有效的 SQL 数据');
+        }
+
+        sort($sqlFiles);
+
+        return $sqlFiles;
+    }
+
+    /**
+     * 将指定备份目录打包为 ZIP 临时文件（供浏览器下载）
+     *
+     * 打包时跳过分卷进度缓存文件；文件平铺于 ZIP 根目录，
+     * 与「上传恢复」能力闭环（重新上传即可恢复）。
+     *
+     * @param  string  $table  表名（All 表示全量）
+     * @param  string  $filename  备份目录名
+     * @return string ZIP 临时文件绝对路径（调用方负责发送后清理）
+     */
+    public function createBackupArchive(string $table, string $filename): string
+    {
+        $srcDir = $this->locateBackupDir($table, $filename);
+
+        $zipPath = tempnam(sys_get_temp_dir(), 'cmspro_bk_') . '.zip';
+        $zip = new \ZipArchive();
+
+        if ($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            throw new \Exception('无法创建备份压缩包');
+        }
+
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($srcDir, \FilesystemIterator::SKIP_DOTS)
+        );
+
+        foreach ($iterator as $file) {
+            if (! $file->isFile() || str_starts_with($file->getBasename(), '.')) {
+                continue;
+            }
+
+            $zip->addFile($file->getPathname(), $file->getBasename());
+        }
+
+        $zip->close();
+
+        return $zipPath;
     }
 
     /**
@@ -557,15 +784,52 @@ class DatabaseService
         }
     }
 
-    protected function validateFilename(string $filename): void
+    /**
+     * 定位备份目录的绝对路径
+     *
+     * 兼容旧版全量备份目录（database-backups/full_*，仅 table 为 All 时回退查找）。
+     *
+     * @param  string  $table  表名（All 表示全量）
+     * @param  string  $filename  备份目录名
+     */
+    protected function locateBackupDir(string $table, string $filename): string
     {
-        if (! preg_match('/^[a-zA-Z0-9_\-\.]+$/', $filename)) {
-            throw new \Exception('文件名格式不合法');
+        $this->validateTableName($table);
+
+        if (! preg_match('/^[A-Za-z0-9_\-]+$/', $filename)) {
+            throw new \Exception('备份名称格式不合法');
         }
 
-        if (! Str::endsWith($filename, '.sql')) {
-            throw new \Exception('仅支持SQL备份文件');
+        $dir = storage_path('app/' . $this->getBackupPath($table) . '/' . $filename);
+        if (is_dir($dir)) {
+            return $dir;
         }
+
+        if ($table === 'All' && str_starts_with($filename, 'full_')) {
+            $legacyDir = storage_path('app/database-backups/' . $filename);
+            if (is_dir($legacyDir)) {
+                return $legacyDir;
+            }
+        }
+
+        throw new \Exception('备份不存在或已被删除');
+    }
+
+    /**
+     * 递归删除目录及其全部内容
+     */
+    protected function removeDirectory(string $dir): void
+    {
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+
+        foreach ($iterator as $file) {
+            $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+        }
+
+        rmdir($dir);
     }
 
     protected function ensureNotSystemTable(string $table, string $operation): void
