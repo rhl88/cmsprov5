@@ -25,6 +25,9 @@
         <button class="layui-btn layui-btn-sm" lay-event="UploadRecover">
             <i class="layui-icon layui-icon-upload"></i> 上传恢复
         </button>
+        <button class="layui-btn layui-btn-sm" lay-event="BatchRecover">
+            <i class="fa fa-mail-reply-all"></i> 选择恢复
+        </button>
         <button class="layui-btn layui-btn-danger layui-btn-sm" lay-event="Delete">
             <i class="layui-icon layui-icon-delete"></i> 删除
         </button>
@@ -40,9 +43,10 @@
     <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
     <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
     <script>
-        layui.use(['table', 'form', 'jquery'], function() {
+        layui.use(['table', 'form', 'jquery', 'element'], function() {
             var table = layui.table;
             var $ = layui.jquery;
+            var element = layui.element;
 
             $.ajaxSetup({
                 headers: {
@@ -89,6 +93,7 @@
             table.on('toolbar(backupList)', function(obj) {
                 if (obj.event === 'Backup') { doBackup(); }
                 else if (obj.event === 'UploadRecover') { uploadRecover(); }
+                else if (obj.event === 'BatchRecover') { batchRecover(); }
                 else if (obj.event === 'Delete') { batchDelete(); }
                 else if (obj.event === 'refresh') { table.reload('backupList'); }
             });
@@ -99,13 +104,59 @@
                 else if (obj.event === 'remove') { deleteBackup(obj.data.name); }
             });
 
-            function doBackup() {
-                var loadIdx = layer.load();
-                $.post(API + '/backup', { table: tableName === 'All' ? '' : tableName, _token: '{{ csrf_token() }}' }, function(res) {
-                    layer.close(loadIdx);
-                    if (res.code === 0) { layer.msg(res.message, {icon:1}); setTimeout(function(){table.reload('backupList');}, 500); }
-                    else { layer.msg(res.message, {icon:2}); }
+            // 发起备份并弹窗展示实时进度（每 1.5 秒轮询后端进度缓存）
+            function startBackupWithProgress(data, reloadList) {
+                var dlgIdx = layer.open({
+                    type: 1,
+                    title: '备份进度',
+                    area: ['460px', 'auto'],
+                    content: '<div style="padding:20px;">'
+                        + '<div id="bkProgressText" style="margin-bottom:12px;font-size:13px;color:#555;">正在准备备份...</div>'
+                        + '<div class="layui-progress layui-bg-blue" lay-filter="bkProgressBar" style="margin-bottom:8px;">'
+                        + '<div class="layui-progress-bar" lay-percent="0%"></div></div>'
+                        + '<div id="bkProgressDetail" style="font-size:12px;color:#999;">已完成 0 张</div>'
+                        + '</div>'
                 });
+                var finished = false;
+                var rendered = false;
+                var finish = function(ok, msg) {
+                    if (finished) return;
+                    finished = true;
+                    clearInterval(timer);
+                    layer.close(dlgIdx);
+                    layer.msg(msg || (ok ? '备份成功' : '备份失败'), { icon: ok ? 1 : 2 });
+                    if (ok && reloadList) { table.reload('backupList'); }
+                };
+                var timer = setInterval(function() {
+                    $.get(API + '/backup-progress?_t=' + Date.now(), function(res) {
+                        if (res.code !== 0 || finished || !res.data) return;
+                        var p = res.data;
+                        // 仅当失败状态较新时才作为终止依据，防止读到历史残留状态
+                        if (p.status === 'error' && p.updated_at && p.updated_at < Date.now() / 1000 - 10) return;
+                        if (!rendered) { element.render('progress', 'bkProgressBar'); rendered = true; }
+                        try {
+                            element.progress('bkProgressBar', Math.max(0, Math.min(100, p.percent || 0)) + '%');
+                        } catch (e) {}
+                        $('#bkProgressText').text(p.message || '备份中...');
+                        $('#bkProgressDetail').text('已完成 ' + (p.done || 0) + ' / ' + (p.total || 0) + ' 张' + (p.current ? '，当前：' + p.current : ''));
+                        if (p.status === 'error') { finish(false, p.message); }
+                    });
+                }, 1500);
+                $.ajax({
+                    url: API + '/backup',
+                    type: 'POST',
+                    data: data,
+                    dataType: 'json',
+                    success: function(res) {
+                        if (res.code === 0) { finish(true, res.message); }
+                        else { finish(false, res.message); }
+                    },
+                    error: function() { finish(false, '备份失败，请检查网络后重试'); }
+                });
+            }
+
+            function doBackup() {
+                startBackupWithProgress({ table: tableName === 'All' ? '' : tableName }, true);
             }
 
             function doRecover(filename) {
@@ -210,6 +261,41 @@
                         layer.close(loadIdx);
                         layer.msg('上传恢复失败，请检查文件大小或网络后重试', {icon:2});
                     }
+                });
+            }
+
+            // 批量恢复列表中勾选的备份（按勾选顺序依次执行）
+            function batchRecover() {
+                var checkData = table.checkStatus('backupList').data;
+                if (checkData.length === 0) { layer.msg('请先勾选要恢复的备份', {icon:3}); return; }
+                var filenames = checkData.map(function(d) { return d.name; });
+                layer.confirm('将依次恢复选中的 <b>' + filenames.length + '</b> 个备份，现有数据将被覆盖！是否继续？', {
+                    icon: 3, title: '操作提示', btn: ['确定', '取消']
+                }, function(index) {
+                    layer.close(index);
+                    var loadIdx = layer.msg('正在恢复中…… 0/' + filenames.length, { icon: 16, shade: 0.01, time: 0 });
+                    var i = 0;
+                    var failed = [];
+                    var next = function() {
+                        if (i >= filenames.length) {
+                            layer.close(loadIdx);
+                            if (failed.length === 0) { layer.msg('恢复成功，共恢复 ' + filenames.length + ' 个备份', {icon:1}); }
+                            else { layer.msg('部分恢复失败：' + failed.join('、'), {icon:2}); }
+                            return;
+                        }
+                        layer.close(loadIdx);
+                        layer.msg('正在恢复中…… ' + (i + 1) + '/' + filenames.length + '（' + filenames[i] + '）', { icon: 16, shade: 0.01, time: 0 });
+                        $.post(API + '/recover-backup', { table: tableName, filename: filenames[i], _token: '{{ csrf_token() }}' }, function(res) {
+                            if (res.code !== 0) { failed.push(filenames[i]); }
+                            i++;
+                            next();
+                        }, 'json').fail(function() {
+                            failed.push(filenames[i]);
+                            i++;
+                            next();
+                        });
+                    };
+                    next();
                 });
             }
 

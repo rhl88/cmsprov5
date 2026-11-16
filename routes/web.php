@@ -367,6 +367,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::post('optimize', 'optimize');
         Route::post('repair', 'repair');
         Route::post('backup', 'backup');
+        Route::get('backup-progress', 'backupProgress');
         Route::post('recover-backup', 'recoverBackup');
         Route::post('delete-backup', 'deleteBackup');
         Route::post('upload-recover', 'uploadRecover');

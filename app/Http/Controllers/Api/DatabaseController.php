@@ -358,20 +358,45 @@ class DatabaseController extends Controller
 
             if (! empty($tables)) {
                 $backedUp = $this->dbService->backupTables((array) $tables, $volumeSize);
+                $this->dbService->setBackupProgress('success', '备份成功，共备份 '.count($backedUp).' 张表', count($backedUp), count($backedUp));
 
                 return response()->json(ApiResponse::success(null, '备份成功，共备份 '.count($backedUp).' 张表'));
             }
 
             if ($table) {
+                $this->dbService->setBackupProgress('running', '正在备份 '.$table, 0, 1, $table);
                 $this->dbService->backupTable($table, $volumeSize);
+                $this->dbService->setBackupProgress('success', '备份完成', 1, 1, $table);
             } else {
                 $this->dbService->backupAll($volumeSize);
+                $this->dbService->setBackupProgress('success', '全量备份完成');
             }
 
             return response()->json(ApiResponse::success(null, '备份成功'));
         } catch (\Exception $e) {
+            $this->dbService->setBackupProgress('error', '备份失败：'.$e->getMessage());
+
             return response()->json(ApiResponse::error(50001, '备份失败：'.$e->getMessage()));
         }
+    }
+
+    /**
+     * 查询备份执行进度（前端备份弹窗轮询此接口刷新进度条）
+     */
+    public function backupProgress(): JsonResponse
+    {
+        $progress = \Illuminate\Support\Facades\Cache::get('db_backup_progress');
+
+        return response()->json(ApiResponse::success($progress ?? [
+            'status' => 'idle',
+            'message' => '暂无备份任务',
+            'done' => 0,
+            'total' => 0,
+            'current' => '',
+            'percent' => 0,
+            'started_at' => 0,
+            'updated_at' => 0,
+        ]));
     }
 
     public function backupList(string $table): JsonResponse

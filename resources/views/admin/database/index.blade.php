@@ -98,6 +98,7 @@
         var form = layui.form;
         var $ = layui.jquery;
         var dropdown = layui.dropdown;
+        var element = layui.element;
 
         $.ajaxSetup({
             headers: {
@@ -345,24 +346,60 @@
             });
         }
 
+        // 发起备份并弹窗展示实时进度（每 1.5 秒轮询后端进度缓存）
+        function startBackupWithProgress(data, reloadList) {
+            var dlgIdx = layer.open({
+                type: 1,
+                title: '备份进度',
+                area: ['460px', 'auto'],
+                content: '<div style="padding:20px;">'
+                    + '<div id="bkProgressText" style="margin-bottom:12px;font-size:13px;color:#555;">正在准备备份...</div>'
+                    + '<div class="layui-progress layui-bg-blue" lay-filter="bkProgressBar" style="margin-bottom:8px;">'
+                    + '<div class="layui-progress-bar" lay-percent="0%"></div></div>'
+                    + '<div id="bkProgressDetail" style="font-size:12px;color:#999;">已完成 0 张</div>'
+                    + '</div>'
+            });
+            var finished = false;
+            var rendered = false;
+            var finish = function(ok, msg) {
+                if (finished) return;
+                finished = true;
+                clearInterval(timer);
+                layer.close(dlgIdx);
+                layer.msg(msg || (ok ? '备份成功' : '备份失败'), {icon: ok ? 1 : 2});
+                if (ok && reloadList) { table.reload('tableList'); }
+            };
+            var timer = setInterval(function() {
+                $.get(API + '/backup-progress?_t=' + Date.now(), function(res) {
+                    if (res.code !== 0 || finished || !res.data) return;
+                    var p = res.data;
+                    // 仅当失败状态较新时才作为终止依据，防止读到历史残留状态
+                    if (p.status === 'error' && p.updated_at && p.updated_at < Date.now() / 1000 - 10) return;
+                    if (!rendered) { element.render('progress', 'bkProgressBar'); rendered = true; }
+                    try {
+                        element.progress('bkProgressBar', Math.max(0, Math.min(100, p.percent || 0)) + '%');
+                    } catch (e) {}
+                    $('#bkProgressText').text(p.message || '备份中...');
+                    $('#bkProgressDetail').text('已完成 ' + (p.done || 0) + ' / ' + (p.total || 0) + ' 张' + (p.current ? '，当前：' + p.current : ''));
+                    if (p.status === 'error') { finish(false, p.message); }
+                });
+            }, 1500);
+            $.ajax({
+                url: API + '/backup',
+                type: 'POST',
+                data: data,
+                dataType: 'json',
+                success: function(res) {
+                    if (res.code === 0) { finish(true, res.message); }
+                    else { finish(false, res.message); }
+                },
+                error: function() { finish(false, '备份失败，请检查网络后重试'); }
+            });
+        }
+
         function backupTable(obj) {
             showBackupDialog('备份「' + obj.data.Name + '」', function(volumeSize) {
-                var loadIdx = layer.load();
-                $.ajax({
-                    url: API + '/backup',
-                    type: 'POST',
-                    data: { table: obj.data.Name, volume_size: volumeSize },
-                    dataType: 'json',
-                    success: function(res) {
-                        layer.close(loadIdx);
-                        if (res.code === 0) { layer.msg(res.message, {icon:1}); }
-                        else { layer.msg(res.message, {icon:2}); }
-                    },
-                    error: function() {
-                        layer.close(loadIdx);
-                        layer.msg('备份失败', {icon:2});
-                    }
-                });
+                startBackupWithProgress({ table: obj.data.Name, volume_size: volumeSize }, false);
             });
         }
 
@@ -386,22 +423,7 @@
 
         function allBackup() {
             showBackupDialog('全量备份', function(volumeSize) {
-                var loadIdx = layer.load();
-                $.ajax({
-                    url: API + '/backup',
-                    type: 'POST',
-                    data: { volume_size: volumeSize },
-                    dataType: 'json',
-                    success: function(res) {
-                        layer.close(loadIdx);
-                        if (res.code === 0) { layer.msg(res.message, {icon:1}); setTimeout(function(){table.reload('tableList');},1000); }
-                        else { layer.msg(res.message, {icon:2}); }
-                    },
-                    error: function() {
-                        layer.close(loadIdx);
-                        layer.msg('备份失败', {icon:2});
-                    }
-                });
+                startBackupWithProgress({ volume_size: volumeSize }, true);
             });
         }
 
@@ -446,22 +468,7 @@
             if (names.length > 8) { display += ' 等'; }
 
             showBackupDialog('备份选中的 ' + names.length + ' 张表', function(volumeSize) {
-                var loadIdx = layer.load();
-                $.ajax({
-                    url: API + '/backup',
-                    type: 'POST',
-                    data: { tables: names, volume_size: volumeSize },
-                    dataType: 'json',
-                    success: function(res) {
-                        layer.close(loadIdx);
-                        if (res.code === 0) { layer.msg(res.message, {icon:1}); setTimeout(function(){table.reload('tableList');},1000); }
-                        else { layer.msg(res.message, {icon:2}); }
-                    },
-                    error: function() {
-                        layer.close(loadIdx);
-                        layer.msg('备份失败', {icon:2});
-                    }
-                });
+                startBackupWithProgress({ tables: names, volume_size: volumeSize }, true);
             }, '已选 <b>' + names.length + '</b> 张表：' + display);
         }
 

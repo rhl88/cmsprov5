@@ -280,18 +280,42 @@ class DatabaseBackupHelper
         }
 
         // --- 分页查询并写入数据（内层小批量，防 OOM） ---
+        // 检测分页键：优先使用单列自增主键做游标；无自增主键的表退化为 offset 分页（一次性写完全量）
+        $cursorColumn = null;
+        $pkCols = DB::select(
+            "SELECT COLUMN_NAME, EXTRA FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_KEY = 'PRI'",
+            [$table]
+        );
+        if (count($pkCols) === 1 && str_contains($pkCols[0]->EXTRA ?? '', 'auto_increment')) {
+            $cursorColumn = $pkCols[0]->COLUMN_NAME;
+        }
+
         $cursor = $lastId ?? 0;
+        $offset = 0;
         $actualLastId = null;
         $columns = null;
         $processedCount = 0;
+        $hasMore = false;
 
-        // 外层循环：最多处理 pageSize 行
-        while ($processedCount < $pageSize) {
-            $rows = DB::table($table)
-                ->where('id', '>', $cursor)
-                ->orderBy('id')
-                ->limit(200)
-                ->get();
+        // 外层循环：游标模式最多处理 pageSize 行；offset 模式一次性处理全量
+        while (true) {
+            if ($cursorColumn !== null) {
+                if ($processedCount >= $pageSize) {
+                    $hasMore = true;
+                    break;
+                }
+                $rows = DB::table($table)
+                    ->where($cursorColumn, '>', $cursor)
+                    ->orderBy($cursorColumn)
+                    ->limit(200)
+                    ->get();
+            } else {
+                $rows = DB::table($table)
+                    ->limit(200)
+                    ->offset($offset)
+                    ->get();
+            }
 
             if ($rows->isEmpty()) {
                 break;
@@ -310,16 +334,15 @@ class DatabaseBackupHelper
                     // 文件已切换，无需额外处理
                 }
 
-                $cursor = $row->id;
-                $actualLastId = $row->id;
-                $processedCount++;
-
-                if ($processedCount >= $pageSize) {
-                    break;
+                if ($cursorColumn !== null) {
+                    $cursor = $row->{$cursorColumn};
+                    $actualLastId = $row->{$cursorColumn};
                 }
+                $processedCount++;
             }
 
-            // 如果本次查询不足 200 行，说明已无更多数据，结束循环
+            $offset += count($rows);
+            // 本次查询不足 200 行，说明已无更多数据
             if (count($rows) < 200) {
                 break;
             }
@@ -338,7 +361,7 @@ class DatabaseBackupHelper
             'last_id' => $actualLastId,
             'total_rows' => $totalRows,
             'page' => $page,
-            'has_more' => $processedCount >= $pageSize && $totalRows > 0,
+            'has_more' => $hasMore && $totalRows > 0,
         ];
     }
 

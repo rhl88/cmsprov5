@@ -365,7 +365,11 @@ class DatabaseService
             $this->validateTableName($table);
         }
 
-        foreach ($tables as $table) {
+        $total = count($tables);
+        $this->setBackupProgress('running', '正在准备备份，共 '.$total.' 张表', 0, $total);
+
+        foreach ($tables as $index => $table) {
+            $this->setBackupProgress('running', '正在备份 '.$table.'（第 '.($index + 1).'/'.$total.' 张）', $index, $total, $table);
             $this->backupTable($table, $volumeSizeMB);
         }
 
@@ -379,14 +383,19 @@ class DatabaseService
         $tables = $this->getTables();
         $timestamp = date('YmdHis');
         $baseDir = storage_path('app/' . $this->getBackupPath('All') . '/full_' . $timestamp);
+        $total = count($tables);
 
         if (! is_dir($baseDir)) {
             mkdir($baseDir, 0755, true);
         }
 
+        $this->setBackupProgress('running', '正在准备全量备份，共 '.$total.' 张表', 0, $total);
+
         $allFiles = [];
-        foreach ($tables as $table) {
-            $files = $this->streamBackupTable($table['Name'], $baseDir, $volumeSizeMB);
+        foreach ($tables as $index => $table) {
+            $name = $table['Name'];
+            $this->setBackupProgress('running', '正在备份 '.$name.'（第 '.($index + 1).'/'.$total.' 张）', $index, $total, $name);
+            $files = $this->streamBackupTable($name, $baseDir, $volumeSizeMB);
             $allFiles = array_merge($allFiles, $files);
         }
 
@@ -394,6 +403,34 @@ class DatabaseService
         DatabaseBackupHelper::writeVolumeManifest($baseDir, $volumeSizeMB, array_column($tables, 'Name'), $allFiles);
 
         return $timestamp;
+    }
+
+    /**
+     * 写入备份进度缓存（供前端轮询展示备份进度）
+     *
+     * 运行态由备份流程内部更新，成功/失败终态由控制器写入。
+     * started_at 保留首次写入值，用于前端识别是否为本次发起的任务。
+     *
+     * @param  string  $status  状态：running 备份中 / success 成功 / error 失败
+     * @param  string  $message  展示给用户的进度文案
+     * @param  int  $done  已完成张数
+     * @param  int  $total  总张数
+     * @param  string|null  $current  当前正在备份的表名
+     */
+    public function setBackupProgress(string $status, string $message, int $done = 0, int $total = 0, ?string $current = null): void
+    {
+        $existing = \Illuminate\Support\Facades\Cache::get('db_backup_progress');
+
+        \Illuminate\Support\Facades\Cache::put('db_backup_progress', [
+            'status' => $status,
+            'message' => $message,
+            'done' => $done,
+            'total' => $total,
+            'current' => $current ?? '',
+            'percent' => $total > 0 ? (int) floor($done / $total * 100) : ($status === 'success' ? 100 : 0),
+            'started_at' => $existing['started_at'] ?? time(),
+            'updated_at' => time(),
+        ], 3600);
     }
 
     /**
@@ -415,14 +452,23 @@ class DatabaseService
             $result = $this->collectBackupEntries($backupDir);
         }
 
-        // 兼容旧版全量备份目录（直接位于 database-backups/full_*）
+        // 全量页（All）额外合并：旧版全量备份目录 + 全部单表备份目录
         if ($table === 'All') {
             $rootDir = storage_path('app/database-backups');
             if (is_dir($rootDir)) {
+                // 兼容旧版全量备份目录（直接位于 database-backups/full_*）
                 $result = array_merge(
                     $result,
                     $this->collectBackupEntries($rootDir, 'full_')
                 );
+
+                // 合并所有单表备份（database-backups/{table}/{name}）
+                foreach (array_diff(scandir($rootDir), ['.', '..', 'All']) as $name) {
+                    $path = $rootDir . '/' . $name;
+                    if (is_dir($path) && ! str_starts_with($name, 'full_') && ! str_starts_with($name, '.')) {
+                        $result = array_merge($result, $this->collectBackupEntries($path));
+                    }
+                }
             }
         }
 
@@ -445,6 +491,11 @@ class DatabaseService
         foreach (array_diff(scandir($dir), ['.', '..']) as $name) {
             $path = $dir . '/' . $name;
             if (! is_dir($path) || ($prefix !== null && ! str_starts_with($name, $prefix))) {
+                continue;
+            }
+
+            // 跳过无 SQL 文件的空壳目录（如删除残留的空目录），避免列表出现 0 字节幽灵备份
+            if (empty(glob($path . '/*.sql'))) {
                 continue;
             }
 
@@ -809,6 +860,17 @@ class DatabaseService
             $legacyDir = storage_path('app/database-backups/' . $filename);
             if (is_dir($legacyDir)) {
                 return $legacyDir;
+            }
+        }
+
+        // All 场景：在全部单表备份目录中查找（database-backups/{table}/{filename}）
+        if ($table === 'All') {
+            $rootDir = storage_path('app/database-backups');
+            foreach (array_diff(@scandir($rootDir) ?: [], ['.', '..', 'All']) as $tableDir) {
+                $candidate = $rootDir . '/' . $tableDir . '/' . $filename;
+                if (is_dir($candidate)) {
+                    return $candidate;
+                }
             }
         }
 
