@@ -481,7 +481,7 @@ class AttachmentChunkUploadTest extends TestCase
         $this->assertDirectoryExists($freshDir);
     }
 
-    public function test_isStaleSession_取不到mtime时判定为可回收(): void
+    public function test_isStaleSession_取不到mtime时保守保留不回收(): void
     {
         $metaId = $this->trackSession($this->fakeIdentifier('a4'));
         $orphanId = $this->trackSession($this->fakeIdentifier('a5'));
@@ -491,11 +491,11 @@ class AttachmentChunkUploadTest extends TestCase
         $this->writeSessionMeta($metaDir, $metaId);
         File::makeDirectory($orphanDir, 0755, true, true);
 
-        // filemtime 返回 false（路径刚被并发删除 / 权限不足）无法从集成路径稳定构造，
-        // 故用匿名子类覆写 lastModified 这个注入点直接模拟，与 phpLimitBytes 同一套路。
-        // $now 必须传 0：实测 PHP 8.3 下 false 参与算术被当 0，(0 - false) > 60 得 false，
-        // 与显式守卫的结论相反，去掉 `=== false ||` 才会暴露；$now 传真实时间戳时
-        // (1.7e9 - 0) > 60 恒为 true，变异等价不可见
+        // filemtime 返回 false（网络盘 / SMB / 杀软的瞬时 stat 失败、ACL 拒绝）无法从集成
+        // 路径稳定构造，故用匿名子类覆写 lastModified 这个注入点直接模拟，与 phpLimitBytes
+        // 同一套路。$now 取真实时钟量级：改成保守保留后 `!== false` 守卫已是生产路径上的
+        // 真实逻辑（去掉即 false 降级为 0、($now - 0) 恒大于阈值而翻回「回收」），
+        // 不再需要靠 $now = 0 才能让变异显形
         $probe = new class(app(AttachmentService::class)) extends ChunkUploadService {
             protected function lastModified(string $path): int|false
             {
@@ -508,8 +508,9 @@ class AttachmentChunkUploadTest extends TestCase
             }
         };
 
-        $this->assertTrue($probe->stale($metaDir, 0), '有 meta 但取不到 mtime 必须判定为可回收');
-        $this->assertTrue($probe->stale($orphanDir, 0), '孤儿目录取不到 mtime 必须判定为可回收');
+        $now = now()->timestamp;
+        $this->assertFalse($probe->stale($metaDir, $now), '有 meta 但取不到 mtime 必须保守保留');
+        $this->assertFalse($probe->stale($orphanDir, $now), '孤儿目录取不到 mtime 必须保守保留');
     }
 
     public function test_init_meta损坏的会话在再次初始化时被重建(): void
@@ -533,6 +534,22 @@ class AttachmentChunkUploadTest extends TestCase
         $meta = json_decode(File::get($dir.'/meta.json'), true);
         $this->assertSame('movie.mp4', $meta['name']);
         $this->assertSame(2, $meta['total_chunks']);
+
+        // 第二类损坏形态「合法 JSON 但非数组」必须同样走重建。这条 init 全链路是 readMeta
+        // 的 is_array 守卫的端到端覆盖：缺守卫时 "oops" 会被原样返回并撞上 ?array 返回类型
+        // 抛 TypeError、init 直接崩溃，故探针用例只是快速定位手段而非唯一防线
+        $scalarId = $this->trackSession($this->fakeIdentifier('ad'));
+        $scalarDir = storage_path('app/upload-chunks/'.$scalarId);
+        File::makeDirectory($scalarDir, 0755, true, true);
+        File::put($scalarDir.'/meta.json', '"oops"');
+
+        $rebuilt = $this->service()->init('movie.mp4', $chunkSize * 2, $scalarId);
+
+        $this->assertSame(0, $rebuilt['code']);
+        $this->assertSame([], $rebuilt['data']['uploaded']);
+        $scalarMeta = json_decode(File::get($scalarDir.'/meta.json'), true);
+        $this->assertSame('movie.mp4', $scalarMeta['name']);
+        $this->assertSame(2, $scalarMeta['total_chunks']);
     }
 
     public function test_readMeta_meta非数组时返回null(): void
@@ -541,8 +558,11 @@ class AttachmentChunkUploadTest extends TestCase
         $dir = storage_path('app/upload-chunks/'.$identifier);
         File::makeDirectory($dir, 0755, true, true);
 
-        // 必须直接探测 readMeta：init 首行的 cleanupStale 会先把 meta 损坏的目录当僵尸
-        // 删掉，readMeta 随后因文件不存在直接返回 null，is_array 守卫在集成路径上不可达
+        // 必须直接探测 readMeta：改用 mtime 判据后 isStaleSession 只做 is_file + filemtime、
+        // 完全不解析 meta 内容，「meta 损坏但 mtime 新鲜」的目录不再被回收，守卫在集成路径
+        // 上**可达**；但上面的集成用例喂的是 'truncated'，解码为 null 后 `return null` 对
+        // ?array 合法、触不出 TypeError，缺守卫也照样通过。只有喂 '"oops"' / '123' 这类
+        // **合法 JSON 但非数组**的载荷，缺守卫时才会撞上返回类型抛 TypeError，从而锁住守卫
         $probe = new class(app(AttachmentService::class)) extends ChunkUploadService {
             public function read(string $uploadId): ?array
             {

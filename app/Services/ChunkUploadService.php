@@ -30,8 +30,14 @@ class ChunkUploadService
      *
      * createSession 的「建目录」与「写 meta.json」之间存在微秒级窗口，若无条件回收，
      * 并发的另一次 init 会把这个刚建好的空目录当残骸删掉，受害请求随后写 meta 失败抛异常。
-     * 取 60 秒的依据：Windows NTFS 出于性能考虑最多可能延迟约 15 秒更新目录 mtime，
-     * 60 > 15 留足安全余量；同时不至于让「建目录后进程崩溃」的真残骸长期占用磁盘。
+     * 取 60 秒的依据：判据比较的是「目录 mtime」与 now()，二者可能来自不同时钟源——
+     * 系统时钟被 NTP 校正或人工调整会出现跳变，SMB/NFS 网络盘的 mtime 粒度更粗且服务端
+     * 与本机存在时钟偏差；刚建好的目录 mtime 可能「落在未来」或滞后数秒，需一段宽限期
+     * 吸收这类偏差，同时不至于让「建目录后进程崩溃」的真残骸长期占用磁盘。
+     *
+     * 另注：Windows NTFS 出于性能考虑最多可能延迟约 15 秒刷新目录 mtime，但该惰性刷新
+     * 作用于「目录内容变更后其自身 mtime 的更新」；本分支读的是 makeDirectory 刚创建目录
+     * 的初始 mtime（创建时刻即写入，不受该延迟影响），故 15 秒不是此处的取值依据。
      */
     protected const ORPHAN_GRACE_SECONDS = 60;
 
@@ -182,9 +188,12 @@ class ChunkUploadService
      * ts 使用 Y-m-d H:i:s（项目日期时间规范，禁止 ISO 8601）。
      *
      * ⚠️ ts 只记录会话「创建」时间，仅供人工诊断（运维直接读 meta.json 能看出会话何时建立）。
-     * 僵尸判定一律以 meta.json 的**文件 mtime** 为准，saveChunk 每次落盘都会 touch 刷新它。
-     * 切勿把 ts 改回判据：一次上传若持续超过 SESSION_TTL，期间任何用户的 init 都会顺带
-     * 把这个正在传输的会话当僵尸删掉，已传分片全丢。
+     * 僵尸判定一律以 meta.json 的**文件 mtime** 为准，切勿把 ts 改回判据：一次上传若持续
+     * 超过 SESSION_TTL，期间任何用户的 init 都会顺带把这个正在传输的会话当僵尸删掉。
+     *
+     * 契约（跨任务依赖，本轮未实现）：任务 4 的 saveChunk 每次分片落盘后必须 touch
+     * meta.json 刷新其 mtime，活跃会话才不会随时间推移被判为僵尸。在该 touch 落地前，
+     * 持续超过 SESSION_TTL 的活跃上传仍会被误判回收——这是已知中间状态，不是已修复项。
      */
     protected function buildMeta(array $base, int $chunkSize): array
     {
@@ -315,8 +324,10 @@ class ChunkUploadService
      * 判断单个会话目录是否已过期（判据是「距今多久没有活动」，不是「创建了多久」）
      *
      * 一律读文件 mtime，不读 meta.json 里的 ts 字段：ts 是创建时间，长耗时上传
-     * （持续超过 SESSION_TTL）会被误判为僵尸，把正在传的分片全删掉。saveChunk 每次
-     * 落盘都 touch meta.json，活跃会话的 mtime 自然保持新鲜，僵尸只可能是真没人管的。
+     * （持续超过 SESSION_TTL）会被误判为僵尸，把正在传的分片全删掉。改用 mtime 后
+     * 判据本身无需 touch，但「活跃会话的 mtime 保持新鲜」依赖任务 4 的 saveChunk
+     * 每次落盘 touch meta.json（跨任务依赖，本轮未实现）；在其落地前，长耗时上传
+     * 仍可能被误判回收。
      *
      * @param int $now 当前时间戳，由调用方传入以便测试精确控制时间源
      */
@@ -329,20 +340,36 @@ class ChunkUploadService
         if (! is_file($metaPath)) {
             $dirMtime = $this->lastModified($dir);
 
-            return $dirMtime === false || ($now - $dirMtime) > self::ORPHAN_GRACE_SECONDS;
+            // `!== false` 是生产路径上的真实逻辑，不是等价冗余：去掉它 false 会在算术中
+            // 降级为 0，($now - 0) 恒大于阈值，行为立刻翻转成「回收」
+            return $dirMtime !== false && ($now - $dirMtime) > self::ORPHAN_GRACE_SECONDS;
         }
 
         $metaMtime = $this->lastModified($metaPath);
 
-        return $metaMtime === false || ($now - $metaMtime) > self::SESSION_TTL;
+        return $metaMtime !== false && ($now - $metaMtime) > self::SESSION_TTL;
     }
 
     /**
      * 读取路径的 mtime；路径不可读时返回 false
      *
-     * 返回 false 表示目录/文件刚好被并发删除或权限不足——读不到年龄就只能判定可回收，
-     * 否则这类死目录永远触达不了 TTL 判定，会永久驻留磁盘。故此处主动抑制 PHP warning
-     * 并交由调用方按 false 分支处理（Laravel 会把 warning 升级为 ErrorException）。
+     * 返回 false 时调用方一律「保守保留」本轮不回收。filemtime 失败的三种成因中，
+     * 「已被并发删除」下 deleteDirectory 对不存在路径是 no-op、「ACL 拒绝 stat」下
+     * deleteDirectory 通常同样被拒，两个处置方向完全等价；唯一有实质差别的是网络盘 /
+     * SMB / 杀软导致的**瞬时** stat 失败（路径确实存在）——此时判回收会删光一个活跃
+     * 会话的全部分片（用户数 GB 上传归零），而保守保留只是本轮跳过，下一次 init 即可
+     * 正常按 TTL 判定回收，不会造成泄漏。故此处主动抑制 PHP warning 并返回 false
+     * （Laravel 会把 warning 升级为 ErrorException），由调用方走保守分支。
+     *
+     * 可覆写性（seam）仅用于测试注入 filemtime 失败（返回 false）：mtime 本身可由测试
+     * 用 touch() 自然构造（测试基座的 touchPath() 就是这么做的），与 phpLimitBytes()
+     * 同属「真实值可自然构造、异常值才需 seam」的注入点。
+     *
+     * ⚠️ 部署形态依赖：当前走 php-fpm（.env 无 OCTANE_SERVER、config/octane.php 未发布），
+     * PHP 的 stat 缓存随请求结束清理，无问题；但 composer.json 已含 laravel/octane ^2.18，
+     * 若日后改用 Octane 常驻 worker，stat 缓存会跨请求保留，filemtime() 可能读到陈旧值
+     * 把活跃会话误判为僵尸，届时必须先在此处 clearstatcache(true, $path)。Octane 当前
+     * 未启用，故不加该调用（避免为不可能发生的场景做防御）。
      *
      * @return int|false Unix 时间戳；不可读返回 false
      */
