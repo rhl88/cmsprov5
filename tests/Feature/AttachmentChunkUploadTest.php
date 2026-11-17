@@ -140,4 +140,46 @@ class AttachmentChunkUploadTest extends TestCase
         $this->assertSame(4 * 1048576, $service->calculateChunkSize('video'));
         $this->assertSame(2 * 1048576, $service->calculateChunkSize('image'));
     }
+
+    public function test_init_拒绝非法文件标识(): void
+    {
+        $result = $this->service()->init('demo.mp4', 1048576, '../../etc/passwd');
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertFalse(is_dir(storage_path('app/upload-chunks')));
+    }
+
+    public function test_init_拒绝白名单外扩展名且不留目录(): void
+    {
+        $result = $this->service()->init('virus.exe', 1048576, $this->fakeIdentifier('1'));
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertStringContainsString('不支持的文件类型', $result['message']);
+        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks/' . $this->fakeIdentifier('1')));
+    }
+
+    public function test_init_拒绝无扩展名文件(): void
+    {
+        $result = $this->service()->init('README', 1048576, $this->fakeIdentifier('2'));
+
+        $this->assertSame(40201, $result['code']);
+    }
+
+    public function test_init_拒绝超过类型限额的文件且不留目录(): void
+    {
+        // 图片限额 5120KB = 5MB，构造 6MB
+        $identifier = $this->fakeIdentifier('3');
+        $result = $this->service()->init('big.png', 6 * 1048576, $identifier);
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertStringContainsString('文件大小超过限制', $result['message']);
+        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks/' . $identifier));
+    }
+
+    public function test_init_拒绝非法体积(): void
+    {
+        $result = $this->service()->init('demo.mp4', 0, $this->fakeIdentifier('4'));
+
+        $this->assertSame(40201, $result['code']);
+    }
 }

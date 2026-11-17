@@ -55,6 +55,102 @@ class ChunkUploadService
     }
 
     /**
+     * 初始化分片会话，同时完成业务前置校验（尽早失败，避免传完才发现不合法）
+     *
+     * 校验顺序：清理僵尸会话 → 标识合法性 → 扩展名白名单 → 类型限额 →
+     * 计算分片大小 → 判定通道。小文件（use_chunk=false）在任何建目录动作之前返回，
+     * 保证不留任何残留。
+     *
+     * @return array ApiResponse 结构；成功时 data 含 use_chunk，
+     *               use_chunk=true 时另含 upload_id / chunk_size / total_chunks / uploaded
+     */
+    public function init(string $name, int $size, string $identifier): array
+    {
+        // 僵尸会话回收属会话目录管理职责，任务 3 补齐 cleanupStale() 后恢复此行
+        // $this->cleanupStale();
+
+        if (! $this->isValidUploadId($identifier) || $size <= 0) {
+            return ApiResponse::error(40201, '分片初始化参数不合法');
+        }
+
+        $category = $this->resolveCategory($name);
+        if ($category === null) {
+            return ApiResponse::error(40201, '不支持的文件类型');
+        }
+
+        $limitError = $this->checkSizeLimit($category, $size);
+        if ($limitError !== null) {
+            return $limitError;
+        }
+
+        $chunkSize = $this->calculateChunkSize($category);
+        if ($size <= $chunkSize) {
+            return ApiResponse::success(['use_chunk' => false]);
+        }
+
+        $base = [
+            'name' => $name,
+            'size' => $size,
+            'identifier' => $identifier,
+            'category' => $category,
+        ];
+
+        return ApiResponse::success($this->createSession($this->buildMeta($base, $chunkSize)));
+    }
+
+    /**
+     * 由文件名解析类型；扩展名缺失或不在任何白名单内返回 null
+     *
+     * 复用 AttachmentService::getCategoryByExtension()，确保分片通道与单请求通道
+     * 的类型判定永远一致（将来新增类型只需改一处）。
+     */
+    protected function resolveCategory(string $name): ?string
+    {
+        $extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if ($extension === '') {
+            return null;
+        }
+
+        $config = $this->attachmentService->getUploadConfigForFrontend();
+        $allowed = array_merge(
+            $config['image_extensions'],
+            $config['file_extensions'],
+            $config['video_extensions']
+        );
+
+        return in_array($extension, $allowed, true)
+            ? $this->attachmentService->getCategoryByExtension($extension)
+            : null;
+    }
+
+    /**
+     * 按类型限额校验总大小；限额为 0 表示不限制
+     *
+     * @return array|null 超限时返回 ApiResponse 错误结构，合规返回 null
+     */
+    protected function checkSizeLimit(string $category, int $size): ?array
+    {
+        $config = $this->attachmentService->getUploadConfigForFrontend();
+        $maxKb = (int) ($config[$category . '_max_size'] ?? 0);
+
+        if ($maxKb > 0 && $size > $maxKb * 1024) {
+            $maxMb = round($maxKb / 1024, 1);
+
+            return ApiResponse::error(40201, "文件大小超过限制（最大 {$maxMb}MB）");
+        }
+
+        return null;
+    }
+
+    /**
+     * upload_id 白名单校验：仅十六进制、16~64 位，杜绝 ../ 与绝对路径穿越
+     */
+    protected function isValidUploadId(string $uploadId): bool
+    {
+        return (bool) preg_match(self::UPLOAD_ID_PATTERN, $uploadId);
+    }
+
+    /**
      * 计算指定类型的分片字节数
      *
      * 取「PHP post_max_size / upload_max_filesize 较小值的一半（向下取整到 MB）」

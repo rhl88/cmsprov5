@@ -448,7 +448,7 @@ class AttachmentService
         return ApiResponse::success($stats);
     }
 
-    protected function getCategoryByExtension(string $extension): string
+    public function getCategoryByExtension(string $extension): string
     {
         $config = $this->getUploadConfig();
 
