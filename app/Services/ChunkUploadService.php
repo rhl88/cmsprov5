@@ -321,7 +321,7 @@ class ChunkUploadService
         );
 
         if ((int) $result['code'] !== 0) {
-            return $this->wrapSingleResult([], [['name' => $name, 'reason' => $result['message']]]);
+            return $this->wrapSingleResult([], [['name' => $name, 'message' => $result['message']]]);
         }
 
         return $this->wrapSingleResult([$result['data']], []);
@@ -329,12 +329,15 @@ class ChunkUploadService
 
     /**
      * 包装成与 /api/admin/attachments/upload 一致的单文件结果结构，前端可复用同一套处理
+     *
+     * failed 项键名与 AttachmentController::upload() 保持一致（name + message），
+     * 前端可直接复用 failed[i].message 读取失败原因，勿改回其他键名。
      */
     protected function wrapSingleResult(array $success, array $failed): array
     {
         return [
             'code' => $failed === [] ? 0 : 40201,
-            'message' => $failed === [] ? 'success' : ($failed[0]['reason'] ?? '上传失败'),
+            'message' => $failed === [] ? 'success' : ($failed[0]['message'] ?? '上传失败'),
             'data' => [
                 'success' => $success,
                 'failed' => $failed,
