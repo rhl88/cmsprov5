@@ -176,8 +176,9 @@ class ChunkUploadService
      * 校验分片序号是否落在 meta 记录的总片数内
      *
      * 序号是 saveChunk 新引入的攻击面：init 靠 UPLOAD_ID_PATTERN 挡目录穿越，序号没有
-     * 任何格式约束，且直接参与落盘文件名。故先以参数类型强转为整型，再以 meta 的
-     * total_chunks 为权威判定，任何 meta 缺字段/为 0 的情况一律判越界（保守拒绝）。
+     * 任何格式约束，且直接参与落盘文件名。故形参已声明为 int（非整型请求值在进入本方法
+     * 前即被拒绝），再以 meta 的 total_chunks 为权威判定，任何 meta 缺字段/为 0 的情况
+     * 一律判越界（保守拒绝）。
      */
     protected function isChunkIndexInRange(int $index, array $meta): bool
     {
@@ -209,7 +210,8 @@ class ChunkUploadService
      * SESSION_TTL 的活跃上传，仍会在别的用户 init() 顺带回收时被整体删除。
      *
      * 节流：距上次刷新不足 ACTIVITY_REFRESH_SECONDS 时跳过，避免上千分片每片一次 syscall。
-     * 时间源统一用 now()->timestamp（与 cleanupStale 一致），TTL 相关行为才可被测试时钟覆盖。
+     * 节流判断用 now()->timestamp（与 cleanupStale 一致）以便被测试时钟覆盖；touch() 写入的
+     * mtime 始终是系统时钟，两者在 travelTo 下并不一致，勿据此断言 mtime 等于测试时间。
      */
     protected function refreshSessionActivity(string $metaPath): void
     {

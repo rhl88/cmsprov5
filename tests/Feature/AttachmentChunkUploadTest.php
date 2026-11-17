@@ -25,7 +25,7 @@ class AttachmentChunkUploadTest extends TestCase
 
     protected AdminUser $admin;
 
-    /** 本次测试产生的真实附件文件路径，tearDown 统一清理 */
+    /** 本次测试产生的真实附件与临时分片文件路径，tearDown 统一清理 */
     protected array $createdFiles = [];
 
     /** 本次测试创建的分片会话 upload_id，tearDown 只删这些目录 */
@@ -113,9 +113,9 @@ class AttachmentChunkUploadTest extends TestCase
      * 真实磁盘目录的串扰。'0' 同属十六进制字符集，不影响标识合法性。
      *
      * ⚠️ 追加新后缀前必读（后缀空间有限且有隐藏规则）：
-     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 a1 ~ a9、aa ~ ad。
-     *   其中 a1 ~ a3 随对应用例删除已释放，但不要复用旧号段，直接从 ad 之后往后取
-     *   （下一个可用为 ae）。
+     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 a1 ~ a9、aa ~ ad、ae、af、
+     *   b0 ~ b4、b6 ~ b8（a1 ~ a3 随对应用例删除已释放，但不要复用旧号段）。
+     *   下一个可用后缀为 b9（b5 亦空闲，按连续号段顺序建议取 b9）。
      * - 后缀**不能以 '0' 开头**：右对齐 0 填充下 'a' 与 '0a'、'a1' 与 '0a1' 会截出
      *   完全相同的标识，等于白占一个后缀还制造串扰。
      * - 后缀只能取十六进制字符 [0-9a-f]：出现 g ~ z 会被 UPLOAD_ID_PATTERN 拒绝，
@@ -626,6 +626,11 @@ class AttachmentChunkUploadTest extends TestCase
         File::makeDirectory(dirname($path), 0755, true, true);
         File::put($path, str_repeat($content, $bytes));
 
+        // 登记进 tearDown 清理清单：被拒分片（越界/超限/会话不存在等）不会 move，源文件
+        // 否则会永远留在 storage/framework/testing/；已成功 move 的路径在 File::delete
+        // 下是 no-op，不会误删
+        $this->createdFiles[] = $path;
+
         return new UploadedFile($path, basename($path), 'application/octet-stream', null, true);
     }
 
@@ -639,7 +644,9 @@ class AttachmentChunkUploadTest extends TestCase
     {
         $identifier = $this->trackSession($this->fakeIdentifier($suffix));
         $chunkSize = $this->service()->calculateChunkSize($category);
-        $this->service()->init($name, $chunkSize * $chunks, $identifier);
+        $result = $this->service()->init($name, $chunkSize * $chunks, $identifier);
+        // 在此处断言 init 成功：否则 init 失败会被延后到 saveChunk 的 40201，定位成本高
+        $this->assertSame(0, $result['code']);
 
         return [$identifier, $chunkSize];
     }
