@@ -44,8 +44,15 @@ class ChunkUploadService
     /** 安全余量系数：单片只占 PHP 体积限制的一半，另一半留给 boundary 与其他表单字段 */
     protected const SAFETY_RATIO = 0.5;
 
-    /** upload_id 白名单：仅十六进制、16~64 位，杜绝目录穿越 */
+    /**
+     * upload_id 白名单：仅小写十六进制、16~64 位，杜绝目录穿越
+     *
+     * 前端生成 identifier 时必须输出小写（大写会全线 40201）。
+     */
     protected const UPLOAD_ID_PATTERN = '/^[a-f0-9]{16,64}$/';
+
+    /** 【任务 3 删除】会话创建尚未实现期间的临时兜底码，任务 3 完工时本常量必须一并删除 */
+    protected const CODE_SESSION_NOT_READY = 50000;
 
     protected AttachmentService $attachmentService;
 
@@ -62,7 +69,8 @@ class ChunkUploadService
      * 保证不留任何残留。
      *
      * @return array ApiResponse 结构；成功时 data 含 use_chunk，
-     *               use_chunk=true 时另含 upload_id / chunk_size / total_chunks / uploaded
+     *               use_chunk=true 时另含 upload_id / chunk_size / total_chunks / uploaded（任务 3 起生效，
+     *               当前该分支返回 CODE_SESSION_NOT_READY 兜底错误）
      */
     public function init(string $name, int $size, string $identifier): array
     {
@@ -78,7 +86,7 @@ class ChunkUploadService
             return ApiResponse::error(40201, '不支持的文件类型');
         }
 
-        $limitError = $this->checkSizeLimit($category, $size);
+        $limitError = $this->validateSizeLimit($category, $size);
         if ($limitError !== null) {
             return $limitError;
         }
@@ -100,7 +108,8 @@ class ChunkUploadService
         //
         // return ApiResponse::success($this->createSession($this->buildMeta($base, $chunkSize)));
 
-        return ApiResponse::error(50000, '分片会话创建功能尚未开放');
+        // 【任务 3 删除】下面这行临时兜底与 CODE_SESSION_NOT_READY 常量一并移除
+        return ApiResponse::error(self::CODE_SESSION_NOT_READY, '分片会话创建功能尚未开放');
     }
 
     /**
@@ -112,10 +121,14 @@ class ChunkUploadService
     protected function resolveCategory(string $name): ?string
     {
         $extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        // 短路优化而非必要校验：配置项已用 array_filter 剔除空扩展名，
+        // in_array('', $allowed, true) 必为 false，此处提前返回只为省一次配置读取
         if ($extension === '') {
             return null;
         }
 
+        // 取 public 的 ForFrontend 版本以规避对 getUploadConfig() 的第二次可见性变更
+        // （计划禁止改动该方法可见性）；代价是多算 3 个用不到的 *_max_size_mb
         $config = $this->attachmentService->getUploadConfigForFrontend();
         $allowed = array_merge(
             $config['image_extensions'],
@@ -133,8 +146,9 @@ class ChunkUploadService
      *
      * @return array|null 超限时返回 ApiResponse 错误结构，合规返回 null
      */
-    protected function checkSizeLimit(string $category, int $size): ?array
+    protected function validateSizeLimit(string $category, int $size): ?array
     {
+        // 同 resolveCategory：用 public 的 ForFrontend 版本规避第二次可见性变更
         $config = $this->attachmentService->getUploadConfigForFrontend();
         $maxKb = (int) ($config[$category . '_max_size'] ?? 0);
 
@@ -148,7 +162,7 @@ class ChunkUploadService
     }
 
     /**
-     * upload_id 白名单校验：仅十六进制、16~64 位，杜绝 ../ 与绝对路径穿越
+     * upload_id 白名单校验：仅小写十六进制、16~64 位，杜绝 ../ 与绝对路径穿越
      */
     protected function isValidUploadId(string $uploadId): bool
     {
