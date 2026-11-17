@@ -719,16 +719,25 @@ class AttachmentChunkUploadTest extends TestCase
         $this->assertFileDoesNotExist($dir.'/0.part');
     }
 
-    public function test_saveChunk_末片允许小于chunk_size(): void
+    public function test_saveChunk_末片体积不受chunk_size限制(): void
     {
-        [$identifier] = $this->createSessionFor('movie.mp4', 'video', 3, 'b3');
+        [$identifier, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 3, 'b3');
+        $dir = storage_path('app/upload-chunks/'.$identifier);
 
-        // 末片承载余数字节，必然小于 chunk_size：若校验写成「必须等于 chunk_size」，
-        // 最后一传永远失败，用户卡在 99% 无法完成
-        $result = $this->service()->saveChunk($identifier, 2, $this->fakeChunk(100));
+        // 真实切片语义：末片承载余数字节，天然小于 chunk_size，必须先被正常接受
+        $small = $this->service()->saveChunk($identifier, 2, $this->fakeChunk(100));
+        $this->assertSame(0, $small['code']);
+        $this->assertSame(1, $small['data']['received']);
 
-        $this->assertSame(0, $result['code']);
-        $this->assertFileExists(storage_path('app/upload-chunks/'.$identifier.'/2.part'));
+        // 关键断言：末片传 chunk_size + 1 也必须被接受。删除 isChunkSizeAllowed() 的末片豁免
+        // 分支（退回统一的 size <= chunk_size 校验）后，本条必然失败——这是本用例存在的唯一
+        // 目的，切勿把此处简化回「传 100 字节断言成功」：那样的断言在缺少豁免时同样成立，
+        // 等于没有保护「末片必须豁免」这条契约
+        $oversized = $this->service()->saveChunk($identifier, 2, $this->fakeChunk($chunkSize + 1));
+        $this->assertSame(0, $oversized['code']);
+        // 同 index 覆盖语义：重传末片不追加、不重复计数
+        $this->assertSame(1, $oversized['data']['received']);
+        $this->assertFileExists($dir.'/2.part');
     }
 
     public function test_saveChunk_落盘后刷新meta的mtime避免活跃会话被判僵尸(): void
