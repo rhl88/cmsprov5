@@ -930,4 +930,135 @@ class AttachmentChunkUploadTest extends TestCase
         $this->assertDirectoryDoesNotExist($dir);
         $this->assertSame(0, Attachment::count());
     }
+
+    public function test_chunk_init_未登录被拒绝(): void
+    {
+        $response = $this->postJson('/api/admin/attachments/chunk/init', [
+            'name' => 'movie.mp4', 'size' => 104857600, 'identifier' => $this->fakeIdentifier('20'),
+        ]);
+
+        // auth:admin 中间件的 JSON 渲染固定为 401 + 40003，见 bootstrap/app.php
+        $response->assertStatus(401);
+        $this->assertSame(40003, $response->json('code'));
+    }
+
+    public function test_chunk_init_缺参数返回校验错误(): void
+    {
+        $response = $this->actingAs($this->admin, 'admin')
+            ->postJson('/api/admin/attachments/chunk/init', ['name' => 'movie.mp4']);
+
+        // 校验失败由框架统一渲染为 422 + 40201，不是成功码 0
+        $response->assertStatus(422);
+        $this->assertNotSame(0, $response->json('code'));
+    }
+
+    public function test_chunk_init_接口返回通道判定(): void
+    {
+        // 大文件会真实建会话目录，必须登记供 tearDown 清理
+        $identifier = $this->trackSession($this->fakeIdentifier('21'));
+        $chunkSize = $this->service()->calculateChunkSize('video');
+
+        $small = $this->actingAs($this->admin, 'admin')->postJson('/api/admin/attachments/chunk/init', [
+            'name' => 'small.png', 'size' => 1024, 'identifier' => $this->fakeIdentifier('22'),
+        ]);
+        $small->assertOk()->assertJsonPath('code', 0)->assertJsonPath('data.use_chunk', false);
+
+        $big = $this->actingAs($this->admin, 'admin')->postJson('/api/admin/attachments/chunk/init', [
+            'name' => 'movie.mp4', 'size' => $chunkSize * 2, 'identifier' => $identifier,
+        ]);
+        $big->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.use_chunk', true)
+            ->assertJsonPath('data.upload_id', $identifier)
+            ->assertJsonPath('data.chunk_size', $chunkSize)
+            ->assertJsonPath('data.total_chunks', 2);
+    }
+
+    public function test_chunk_upload_接口落盘分片(): void
+    {
+        [$identifier, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 2, '23');
+
+        $response = $this->actingAs($this->admin, 'admin')->post(
+            '/api/admin/attachments/chunk/upload',
+            [
+                'upload_id' => $identifier,
+                'chunk_index' => 0,
+                'chunk' => $this->fakeChunk($chunkSize),
+            ],
+            ['Accept' => 'application/json']
+        );
+
+        $response->assertOk()->assertJsonPath('code', 0)->assertJsonPath('data.received', 1);
+        $this->assertFileExists(storage_path('app/upload-chunks/'.$identifier.'/0.part'));
+    }
+
+    public function test_chunk_三接口全链路上传成功(): void
+    {
+        $name = 'e2e-video.mp4';
+        $chunkSize = $this->service()->calculateChunkSize('video');
+        $totalChunks = 2;
+        $size = $chunkSize * $totalChunks;
+
+        // 1) init：成功路径会删目录，但中途失败会残留，必须登记清理
+        $identifier = $this->trackSession($this->fakeIdentifier('24'));
+        $init = $this->actingAs($this->admin, 'admin')->postJson('/api/admin/attachments/chunk/init', [
+            'name' => $name, 'size' => $size, 'identifier' => $identifier,
+        ]);
+        $init->assertOk()->assertJsonPath('data.use_chunk', true);
+
+        // 2) upload × 2
+        $expected = '';
+        for ($index = 0; $index < $totalChunks; $index++) {
+            $content = chr(97 + $index);
+            $expected .= str_repeat($content, $chunkSize);
+
+            $this->actingAs($this->admin, 'admin')->post(
+                '/api/admin/attachments/chunk/upload',
+                [
+                    'upload_id' => $identifier,
+                    'chunk_index' => $index,
+                    'chunk' => $this->fakeChunk($chunkSize, $content),
+                ],
+                ['Accept' => 'application/json']
+            )->assertOk()->assertJsonPath('code', 0);
+        }
+
+        // 3) complete
+        $complete = $this->actingAs($this->admin, 'admin')->postJson('/api/admin/attachments/chunk/complete', [
+            'upload_id' => $identifier, 'name' => $name,
+        ]);
+        $complete->assertOk()
+            ->assertJsonPath('code', 0)
+            ->assertJsonPath('data.success_count', 1)
+            ->assertJsonPath('data.failed_count', 0);
+
+        // path 不含 uploads/ 前缀，定位真实文件必须用 url
+        $url = $complete->json('data.success.0.url');
+        $realPath = public_path(ltrim($url, '/'));
+        $this->createdFiles[] = $realPath;
+
+        // 上传回溯字段与原通道一致
+        $attachment = Attachment::first();
+        $this->assertSame($name, $attachment->name);
+        $this->assertSame($size, (int) $attachment->size);
+        $this->assertSame('video', $attachment->category);
+        $this->assertSame('admin', $attachment->channel);
+        $this->assertSame((string) $this->admin->id, (string) $attachment->user_id);
+        $this->assertSame($expected, File::get($realPath));
+
+        // 临时目录已回收
+        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks/'.$identifier));
+    }
+
+    public function test_chunk_complete_缺片时返回缺失序号供续传(): void
+    {
+        [$identifier, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 3, '25');
+        File::put(storage_path('app/upload-chunks/'.$identifier.'/1.part'), str_repeat('b', $chunkSize));
+
+        $response = $this->actingAs($this->admin, 'admin')->postJson('/api/admin/attachments/chunk/complete', [
+            'upload_id' => $identifier, 'name' => 'movie.mp4',
+        ]);
+
+        $response->assertOk()->assertJsonPath('code', 40201)->assertJsonPath('data.missing', [0, 2]);
+    }
 }

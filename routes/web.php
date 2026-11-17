@@ -325,6 +325,10 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('/', 'index');
         Route::get('upload-config', 'uploadConfig');
         Route::post('upload', 'upload');
+        // 大文件分片上传：初始化（含通道判定与前置校验）、单片接收、合并入库
+        Route::post('chunk/init', 'chunkInit');
+        Route::post('chunk/upload', 'chunkUpload');
+        Route::post('chunk/complete', 'chunkComplete');
         Route::get('{id}', 'show');
         Route::delete('destroy', 'destroy');
         Route::put('move-group', 'moveGroup');

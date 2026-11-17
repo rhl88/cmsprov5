@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Responses\ApiResponse;
 use App\Services\AttachmentService;
+use App\Services\ChunkUploadService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -99,6 +100,124 @@ class AttachmentController extends Controller
             return response()->json([
                 'code' => 50001,
                 'message' => '上传失败：'.$e->getMessage(),
+                'data' => null,
+                'timestamp' => time(),
+            ]);
+        }
+    }
+
+    /**
+     * 初始化分片上传会话
+     *
+     * 同时承担通道判定与业务前置校验：服务端按 PHP 体积限制与文件类型算出
+     * 权威 chunk_size，size <= chunk_size 时返回 use_chunk=false 让前端改走
+     * 原单请求通道（且不创建任何临时目录）。扩展名白名单与类型限额在此提前
+     * 校验，避免用户等几十分钟传完才发现文件不合法。
+     *
+     * 总片数不接受前端传入——chunk_size 由服务端计算，前端在 init 之前无从得知，
+     * 若允许前端传 total_chunks 就会出现两个真相源。
+     */
+    public function chunkInit(Request $request, ChunkUploadService $chunkUploadService): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'size' => 'required|integer|min:1',
+            'identifier' => 'required|string|max:64',
+        ], [], ['name' => '文件名', 'size' => '文件大小', 'identifier' => '文件标识']);
+
+        try {
+            $result = $chunkUploadService->init(
+                $validated['name'],
+                (int) $validated['size'],
+                strtolower($validated['identifier'])
+            );
+
+            return response()->json($result);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'code' => 40201,
+                'message' => '分片初始化失败',
+                'data' => null,
+                'timestamp' => time(),
+            ]);
+        }
+    }
+
+    /**
+     * 接收单个分片
+     *
+     * 每个请求只承载一个小分片，因此单请求耗时与体积都远低于 PHP 与 nginx 的限制，
+     * 不会触发 post_max_size 丢弃请求体或 fastcgi_read_timeout 切断连接。
+     * 同一序号重复上传由 Service 层幂等覆盖，支撑前端自动重试。
+     */
+    public function chunkUpload(Request $request, ChunkUploadService $chunkUploadService): JsonResponse
+    {
+        $validated = $request->validate([
+            'upload_id' => 'required|string|max:64',
+            'chunk_index' => 'required|integer|min:0',
+            'chunk' => 'required|file',
+        ], [], ['upload_id' => '上传会话', 'chunk_index' => '分片序号', 'chunk' => '分片内容']);
+
+        try {
+            $result = $chunkUploadService->saveChunk(
+                strtolower($validated['upload_id']),
+                (int) $validated['chunk_index'],
+                $request->file('chunk')
+            );
+
+            return response()->json($result);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'code' => 40201,
+                'message' => '分片接收失败',
+                'data' => null,
+                'timestamp' => time(),
+            ]);
+        }
+    }
+
+    /**
+     * 合并分片并入库
+     *
+     * 响应结构与 upload() 保持一致（success / failed / success_count / failed_count），
+     * 前端两条通道可共用同一套结果处理逻辑。$trace 构造方式与 upload() 完全相同，
+     * 保证分片上传的附件在上传回溯（谁/IP/渠道/UA）上与单请求上传无差别。
+     */
+    public function chunkComplete(Request $request, ChunkUploadService $chunkUploadService): JsonResponse
+    {
+        $validated = $request->validate([
+            'upload_id' => 'required|string|max:64',
+            'name' => 'required|string|max:255',
+            'group_id' => 'nullable|integer',
+            'app_id' => 'nullable|string|max:64',
+        ], [], ['upload_id' => '上传会话', 'name' => '文件名']);
+
+        try {
+            $result = $chunkUploadService->complete(
+                strtolower($validated['upload_id']),
+                $validated['name'],
+                [
+                    'group_id' => $validated['group_id'] ?? null,
+                    'app_id' => $validated['app_id'] ?? null,
+                    'trace' => [
+                        'channel' => $request->input('channel', 'admin'),
+                        'ip' => $request->ip(),
+                        'user_agent' => substr((string) $request->userAgent(), 0, 500),
+                    ],
+                ]
+            );
+
+            return response()->json($result);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'code' => 40201,
+                'message' => '分片合并失败',
                 'data' => null,
                 'timestamp' => time(),
             ]);
