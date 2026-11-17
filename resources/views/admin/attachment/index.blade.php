@@ -44,6 +44,18 @@
     .upload-file-item .file-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .upload-file-item .file-size { color: #999; margin-left: 10px; }
     .upload-file-item .file-remove { color: #ff5722; cursor: pointer; margin-left: 10px; }
+    .upload-file-item .file-progress { flex: 1; margin: 0 10px; min-width: 120px; }
+    .upload-file-item .progress-bar { height: 6px; background: #e8e8e8; border-radius: 3px; overflow: hidden; }
+    .upload-file-item .progress-bar .progress-inner { height: 100%; width: 0; background: #16b777; transition: width .2s; }
+    .upload-file-item .progress-text { font-size: 12px; color: #999; margin-left: 10px; white-space: nowrap; }
+    .upload-file-item .status-text { font-size: 12px; margin-left: 10px; white-space: nowrap; color: #999; }
+    .upload-file-item .status-text.done { color: #16b777; }
+    .upload-file-item .status-text.paused, .upload-file-item .status-text.fail { color: #ff5722; }
+    .upload-file-item .resume-btn { font-size: 12px; color: #16b777; cursor: pointer; margin-left: 10px; white-space: nowrap; }
+    .upload-total-bar { margin-top: 10px; padding: 8px 10px; background: #f0faf2; border-radius: 4px; font-size: 13px; color: #333; }
+    .upload-total-bar .total-text { display: flex; justify-content: space-between; }
+    .upload-total-bar .progress-bar { height: 8px; background: #dceee0; border-radius: 4px; overflow: hidden; margin-top: 6px; }
+    .upload-total-bar .progress-bar .progress-inner { height: 100%; width: 0; background: #16b777; transition: width .2s; }
     .att-preview { width: 36px; height: 36px; object-fit: cover; border-radius: 4px; border: 1px solid #eee; }
     .att-file-icon { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 4px; background: #f5f5f5; color: #999; font-size: 20px; }
     .att-name { display: flex; align-items: center; gap: 8px; }
@@ -516,13 +528,18 @@
                     + '<p class="upload-hint">' + hintText + '</p>'
                     + '</div></div>'
                     + '<div class="upload-file-list" id="uploadFileList"></div>'
-                    + '<div style="text-align:right;margin-top:16px;">'
-                    + '<button type="button" class="layui-btn layui-btn-primary" id="uploadCancelBtn">取消</button> '
-                    + '<button type="button" class="layui-btn layui-btn-primary" id="uploadMoreBtn" style="display:none;">继续添加</button> '
-                    + '<button type="button" class="layui-btn" id="uploadSubmitBtn" disabled>开始上传</button></div></div>';
+                    + '<div class="upload-total-bar" id="uploadTotalBar" style="display:none;">'
+                    + '<div class="total-text"><span id="totalText">总进度：0B / 0B</span><span id="totalPercent">0%</span></div>'
+                    + '<div class="progress-bar"><div class="progress-inner" id="totalProgressInner"></div></div>'
+                    + '</div>'
+                    + '<div style="text-align:right; padding-top:10px; border-top:1px solid #f0f0f0;">'
+                    + '<button type="button" class="layui-btn layui-btn-primary layui-btn-sm" id="cancelUpload">取消</button> '
+                    + '<button type="button" class="layui-btn layui-btn-sm" id="resumeUpload" style="display:none;">继续上传</button> '
+                    + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="submitUpload">开始上传</button>'
+                    + '</div></div>';
 
                 layer.open({
-                    type: 1, title: '上传附件', area: ['520px', '400px'],
+                    type: 1, title: '上传附件', area: ['660px', '600px'],
                     content: content,
                     success: function(layero) {
                         var $zone = layero.find('#uploadZone');
