@@ -3,10 +3,12 @@
 namespace Tests\Feature;
 
 use App\Models\AdminUser;
+use App\Services\AttachmentService;
 use App\Services\ChunkUploadService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
 
 /**
@@ -25,13 +27,16 @@ class AttachmentChunkUploadTest extends TestCase
     /** 本次测试产生的真实附件文件路径，tearDown 统一清理 */
     protected array $createdFiles = [];
 
+    /** 本次测试创建的分片会话 upload_id，tearDown 只删这些目录 */
+    protected array $createdSessions = [];
+
     protected function setUp(): void
     {
         parent::setUp();
 
         $this->admin = AdminUser::create([
             'username' => 'admin',
-            'password' => 'password',
+            'password' => Hash::make('password'),
             'name' => '测试管理员',
             'status' => 1,
         ]);
@@ -41,8 +46,13 @@ class AttachmentChunkUploadTest extends TestCase
 
     protected function tearDown(): void
     {
-        // 清理测试产生的分片临时目录与已入库的真实附件文件
-        File::deleteDirectory(storage_path('app/upload-chunks'));
+        // 只清理本测试自己创建的会话目录：storage_path() 指向真实站点目录，
+        // 整体删除 upload-chunks 会抹掉线上用户正在进行的分片上传会话
+        foreach ($this->createdSessions as $uploadId) {
+            File::deleteDirectory(storage_path('app/upload-chunks/'.$uploadId));
+        }
+
+        // 清理已入库的真实附件文件
         foreach ($this->createdFiles as $path) {
             File::delete($path);
         }
@@ -110,16 +120,24 @@ class AttachmentChunkUploadTest extends TestCase
             $this->assertGreaterThanOrEqual(1048576, $size);
             $this->assertSame(0, $size % 1048576);
         }
+
+        // 类型上限必须严格区分：图片档位低于文件档位，防止上限表倒挂或全部退化为同一值
+        $this->assertLessThan($file, $image);
     }
 
-    public function test_chunk_size_PHP无限制时兜底为8MB以内(): void
+    public function test_chunk_size_PHP无限制时取兜底值与类型上限的较小者(): void
     {
-        // 模拟 post_max_size / upload_max_filesize 均为 -1（不限制）
-        ini_set('post_max_size', '-1');
-        ini_set('upload_max_filesize', '-1');
+        // post_max_size / upload_max_filesize 属 PERDIR 指令，运行期 ini_set 无效（实测返回 false），
+        // 故用匿名子类注入 phpLimitBytes() 返回「无限制」（0），真正覆盖 FALLBACK_CHUNK_MB 分支
+        $service = new class(app(AttachmentService::class)) extends ChunkUploadService {
+            protected function phpLimitBytes(): array
+            {
+                return [0, 0];
+            }
+        };
 
-        $size = $this->service()->calculateChunkSize('video');
-
-        $this->assertSame(4 * 1048576, $size); // 兜底 8MB 与视频上限 4MB 取小
+        // 兜底 8MB 与类型上限取小：video 上限 4MB、image 上限 2MB
+        $this->assertSame(4 * 1048576, $service->calculateChunkSize('video'));
+        $this->assertSame(2 * 1048576, $service->calculateChunkSize('image'));
     }
 }

@@ -32,8 +32,17 @@ class ChunkUploadService
         'video' => 4,
     ];
 
+    /** 未登记类型的分片上限（MB），兜底取常规文件档位 */
+    protected const DEFAULT_CHUNK_CAP_MB = 4;
+
     /** PHP 未设体积上限时的兜底安全分片（MB） */
     protected const FALLBACK_CHUNK_MB = 8;
+
+    /** 1MB 字节数，分片大小统一以 MB 为粒度对齐 */
+    protected const BYTES_PER_MB = 1048576;
+
+    /** 安全余量系数：单片只占 PHP 体积限制的一半，另一半留给 boundary 与其他表单字段 */
+    protected const SAFETY_RATIO = 0.5;
 
     /** upload_id 白名单：仅十六进制、16~64 位，杜绝目录穿越 */
     protected const UPLOAD_ID_PATTERN = '/^[a-f0-9]{16,64}$/';
@@ -53,9 +62,9 @@ class ChunkUploadService
      */
     public function calculateChunkSize(string $category): int
     {
-        $capMb = self::CATEGORY_CHUNK_CAP_MB[$category] ?? 4;
+        $capMb = self::CATEGORY_CHUNK_CAP_MB[$category] ?? self::DEFAULT_CHUNK_CAP_MB;
 
-        return min($this->safeChunkMb(), $capMb) * 1048576;
+        return min($this->safeChunkMb(), $capMb) * self::BYTES_PER_MB;
     }
 
     /**
@@ -66,16 +75,29 @@ class ChunkUploadService
      */
     protected function safeChunkMb(): int
     {
-        $limits = array_filter([
-            $this->parseIniSize((string) ini_get('post_max_size')),
-            $this->parseIniSize((string) ini_get('upload_max_filesize')),
-        ], fn ($value) => $value > 0);
+        $limits = array_filter($this->phpLimitBytes(), fn ($value) => $value > 0);
 
         if ($limits === []) {
             return self::FALLBACK_CHUNK_MB;
         }
 
-        return max(1, intdiv((int) floor(min($limits) * 0.5), 1048576));
+        // max(1, ...) 是下限保护：PHP 限制小于 2MB 时结果会被抬到 1MB，
+        // 此时「留 50% 余量」的不变式不再成立（实际配置不会低到该档位）
+        return max(1, (int) floor(min($limits) * self::SAFETY_RATIO / self::BYTES_PER_MB));
+    }
+
+    /**
+     * 读取 PHP 请求体与上传体积上限（字节）
+     *
+     * 抽成独立方法是为测试提供注入点：post_max_size / upload_max_filesize
+     * 属 PERDIR 指令，运行期 ini_set 无效，无法在测试中直接构造「无限制」场景。
+     */
+    protected function phpLimitBytes(): array
+    {
+        return [
+            $this->parseIniSize((string) ini_get('post_max_size')),
+            $this->parseIniSize((string) ini_get('upload_max_filesize')),
+        ];
     }
 
     /**
@@ -95,7 +117,7 @@ class ChunkUploadService
             return 0;
         }
 
-        $factors = ['k' => 1024, 'm' => 1048576, 'g' => 1073741824];
+        $factors = ['k' => 1024, 'm' => self::BYTES_PER_MB, 'g' => self::BYTES_PER_MB * 1024];
         $factor = $factors[strtolower(substr($value, -1))] ?? 1;
 
         return $number * $factor;
