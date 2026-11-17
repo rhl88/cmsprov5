@@ -102,6 +102,19 @@ class AttachmentChunkUploadTest extends TestCase
         return str_pad($suffix, 32, 'a', STR_PAD_LEFT);
     }
 
+    /** 分片根目录当前子项快照（已排序归一化）；根目录不存在时返回空数组 */
+    protected function chunkRootEntries(string $root): array
+    {
+        if (! is_dir($root)) {
+            return [];
+        }
+
+        $entries = scandir($root);
+        sort($entries);
+
+        return $entries;
+    }
+
     public function test_chunk_size_按类型上限收敛且为MB整数倍(): void
     {
         $service = $this->service();
@@ -144,12 +157,16 @@ class AttachmentChunkUploadTest extends TestCase
     public function test_init_拒绝非法文件标识(): void
     {
         $identifier = '../../etc/passwd';
+        $root = storage_path('app/upload-chunks');
+        $before = $this->chunkRootEntries($root);
+
         $result = $this->service()->init('demo.mp4', 1048576, $identifier);
 
         $this->assertSame(40201, $result['code']);
-        // 只断言「不为该标识建会话目录」：storage_path() 指向真实站点目录，
-        // 分片根目录可能因线上会话或其他测试而存在，不可断言其整体不存在
-        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks') . '/' . $identifier);
+        $this->assertSame('分片初始化参数不合法', $result['message']);
+        // 穿越字符串不可拼进路径断言：拼接后会被规范化并逃逸出分片根目录，成为永真断言。
+        // 改为比对根目录子项快照，任何残留（含根目录被新建）都会被捕获
+        $this->assertSame($before, $this->chunkRootEntries($root));
     }
 
     public function test_init_拒绝白名单外扩展名且不留目录(): void
