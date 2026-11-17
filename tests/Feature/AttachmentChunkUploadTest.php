@@ -143,10 +143,13 @@ class AttachmentChunkUploadTest extends TestCase
 
     public function test_init_拒绝非法文件标识(): void
     {
-        $result = $this->service()->init('demo.mp4', 1048576, '../../etc/passwd');
+        $identifier = '../../etc/passwd';
+        $result = $this->service()->init('demo.mp4', 1048576, $identifier);
 
         $this->assertSame(40201, $result['code']);
-        $this->assertFalse(is_dir(storage_path('app/upload-chunks')));
+        // 只断言「不为该标识建会话目录」：storage_path() 指向真实站点目录，
+        // 分片根目录可能因线上会话或其他测试而存在，不可断言其整体不存在
+        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks') . '/' . $identifier);
     }
 
     public function test_init_拒绝白名单外扩展名且不留目录(): void
@@ -181,5 +184,21 @@ class AttachmentChunkUploadTest extends TestCase
         $result = $this->service()->init('demo.mp4', 0, $this->fakeIdentifier('4'));
 
         $this->assertSame(40201, $result['code']);
+    }
+
+    public function test_init_类型限额为0时不限制文件大小(): void
+    {
+        // 规格 4.1：限额为 0 表示不限制。将视频限额改为 0 后，500MB 文件不得因大小被拒
+        DB::table('config_items')
+            ->where('code', 'upload_video_max_size')
+            ->update(['value' => '0', 'update_time' => now()->format('Y-m-d H:i:s')]);
+
+        // getUploadConfig() 的缓存挂在 AttachmentService 实例上，而容器未将其注册为单例，
+        // 每次 service() 都解析出全新实例，因此这里读到的必然是更新后的 0，无需清缓存
+        $result = $this->service()->init('movie.mp4', 500 * 1048576, $this->fakeIdentifier('5'));
+
+        // 40201 在本用例中只可能来自大小超限（标识合法、mp4 在白名单内）
+        $this->assertNotSame(40201, $result['code']);
+        $this->assertStringNotContainsString('文件大小超过限制', $result['message']);
     }
 }

@@ -88,14 +88,19 @@ class ChunkUploadService
             return ApiResponse::success(['use_chunk' => false]);
         }
 
-        $base = [
-            'name' => $name,
-            'size' => $size,
-            'identifier' => $identifier,
-            'category' => $category,
-        ];
+        // 【任务 3 待恢复】buildMeta() / createSession() 属任务 3 的会话创建职责，
+        // 分步提交期间暂以注释保留，避免 master 上存在调用未定义方法的路径；
+        // 任务 3 恢复时：删掉下方兜底 return，并取消以下注释即可
+        // $base = [
+        //     'name' => $name,
+        //     'size' => $size,
+        //     'identifier' => $identifier,
+        //     'category' => $category,
+        // ];
+        //
+        // return ApiResponse::success($this->createSession($this->buildMeta($base, $chunkSize)));
 
-        return ApiResponse::success($this->createSession($this->buildMeta($base, $chunkSize)));
+        return ApiResponse::error(50000, '分片会话创建功能尚未开放');
     }
 
     /**
