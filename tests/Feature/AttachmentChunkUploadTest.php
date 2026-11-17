@@ -103,6 +103,19 @@ class AttachmentChunkUploadTest extends TestCase
     }
 
     /**
+     * 登记一个「本用例会真实建目录」的会话标识，tearDown 负责清理
+     *
+     * 存入 basename() 而非原值：即便将来误把穿越字符串登记进来，
+     * 清理动作也只会在分片根目录内生效，不会删到根目录之外。
+     */
+    protected function trackSession(string $uploadId): string
+    {
+        $this->createdSessions[] = basename($uploadId);
+
+        return $uploadId;
+    }
+
+    /**
      * 分片根目录当前子项快照（已排序归一化）；根目录不存在时返回空数组
      *
      * 刻意不接受路径参数：根目录是唯一有意义的快照对象，
@@ -185,7 +198,7 @@ class AttachmentChunkUploadTest extends TestCase
         // 长度边界之内：16 / 64 位须越过标识校验（1MB 小于分片大小，走 use_chunk=false）
         foreach ([16, 64] as $len) {
             $result = $this->service()->init('demo.mp4', 1048576, str_repeat('a', $len));
-            $this->assertNotSame(40201, $result['code'], "长度 {$len} 应通过标识校验");
+            $this->assertSame(0, $result['code'], "长度 {$len} 应通过标识校验");
         }
 
         // 字符集：大写十六进制、非十六进制字母、含路径分隔符一律拒绝
@@ -260,10 +273,104 @@ class AttachmentChunkUploadTest extends TestCase
 
         // getUploadConfig() 的缓存挂在 AttachmentService 实例上，而容器未将其注册为单例，
         // 每次 service() 都解析出全新实例，因此这里读到的必然是更新后的 0，无需清缓存
-        $result = $this->service()->init('movie.mp4', 500 * 1048576, $this->fakeIdentifier('5'));
+        $identifier = $this->trackSession($this->fakeIdentifier('5'));
+        $chunkSize = $this->service()->calculateChunkSize('video');
 
-        // 40201 在本用例中只可能来自大小超限（标识合法、mp4 在白名单内）
-        $this->assertNotSame(40201, $result['code']);
-        $this->assertStringNotContainsString('文件大小超过限制', $result['message']);
+        // 500MB 远超分片大小 → 会真实创建会话目录，故上方必须 trackSession 登记，
+        // 否则 tearDown 不会清理，残留会落在真实站点目录里
+        $result = $this->service()->init('movie.mp4', 500 * 1048576, $identifier);
+
+        $this->assertSame(0, $result['code']);
+        $this->assertTrue($result['data']['use_chunk']);
+        $this->assertSame((int) ceil(500 * 1048576 / $chunkSize), $result['data']['total_chunks']);
+    }
+
+    public function test_init_大文件创建会话并返回权威片数(): void
+    {
+        $identifier = $this->trackSession($this->fakeIdentifier('7'));
+        $chunkSize = $this->service()->calculateChunkSize('video');
+        $size = $chunkSize * 3 + 12345;   // 3 片整 + 余数 → 4 片
+
+        $result = $this->service()->init('movie.mp4', $size, $identifier);
+
+        $this->assertSame(0, $result['code']);
+        $this->assertTrue($result['data']['use_chunk']);
+        $this->assertSame($identifier, $result['data']['upload_id']);
+        $this->assertSame($chunkSize, $result['data']['chunk_size']);
+        $this->assertSame(4, $result['data']['total_chunks']);
+        $this->assertSame([], $result['data']['uploaded']);
+
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+        $this->assertDirectoryExists($dir);
+
+        $meta = json_decode(File::get($dir.'/meta.json'), true);
+        $this->assertSame('movie.mp4', $meta['name']);
+        $this->assertSame($size, $meta['size']);
+        $this->assertSame('video', $meta['category']);
+        $this->assertSame(4, $meta['total_chunks']);
+        // 日期时间规范：Y-m-d H:i:s，禁止 ISO 8601
+        $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $meta['ts']);
+    }
+
+    public function test_init_重复初始化返回已收分片实现续传(): void
+    {
+        $identifier = $this->trackSession($this->fakeIdentifier('8'));
+        $chunkSize = $this->service()->calculateChunkSize('video');
+        $size = $chunkSize * 4;
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+
+        $this->service()->init('movie.mp4', $size, $identifier);
+        File::put($dir.'/0.part', str_repeat('a', $chunkSize));
+        File::put($dir.'/2.part', str_repeat('c', $chunkSize));
+
+        $result = $this->service()->init('movie.mp4', $size, $identifier);
+
+        $this->assertSame([0, 2], $result['data']['uploaded']);
+        $this->assertSame(4, $result['data']['total_chunks']);
+    }
+
+    public function test_init_同名标识但体积不一致时重建会话(): void
+    {
+        $identifier = $this->trackSession($this->fakeIdentifier('9'));
+        $chunkSize = $this->service()->calculateChunkSize('video');
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+
+        $this->service()->init('movie.mp4', $chunkSize * 4, $identifier);
+        File::put($dir.'/0.part', str_repeat('a', $chunkSize));
+
+        // 换了内容但哈希碰撞出同一 identifier：size 不同 → 必须作废旧分片
+        $result = $this->service()->init('movie.mp4', $chunkSize * 5, $identifier);
+
+        $this->assertSame(5, $result['data']['total_chunks']);
+        $this->assertSame([], $result['data']['uploaded']);
+        $this->assertFileDoesNotExist($dir.'/0.part');
+    }
+
+    public function test_init_清理超过24小时的僵尸会话(): void
+    {
+        $staleId = $this->trackSession($this->fakeIdentifier('a'));
+        $freshId = $this->trackSession($this->fakeIdentifier('b'));
+        $staleDir = storage_path('app/upload-chunks/'.$staleId);
+        $freshDir = storage_path('app/upload-chunks/'.$freshId);
+
+        File::makeDirectory($staleDir, 0755, true, true);
+        File::put($staleDir.'/meta.json', json_encode([
+            'name' => 'old.mp4', 'size' => 100, 'identifier' => $staleId,
+            'total_chunks' => 1, 'chunk_size' => 100, 'category' => 'video',
+            'ts' => now()->subHours(25)->format('Y-m-d H:i:s'),
+        ]));
+
+        File::makeDirectory($freshDir, 0755, true, true);
+        File::put($freshDir.'/meta.json', json_encode([
+            'name' => 'new.mp4', 'size' => 100, 'identifier' => $freshId,
+            'total_chunks' => 1, 'chunk_size' => 100, 'category' => 'video',
+            'ts' => now()->format('Y-m-d H:i:s'),
+        ]));
+
+        // 1KB 图片走 use_chunk=false 分支不建目录，仅用于触发 init 内的僵尸回收
+        $this->service()->init('x.png', 1024, $this->fakeIdentifier('c'));
+
+        $this->assertDirectoryDoesNotExist($staleDir);
+        $this->assertDirectoryExists($freshDir);
     }
 }

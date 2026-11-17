@@ -51,9 +51,6 @@ class ChunkUploadService
      */
     protected const UPLOAD_ID_PATTERN = '/^[a-f0-9]{16,64}$/';
 
-    /** 【任务 3 删除】会话创建尚未实现期间的临时兜底码，任务 3 完工时本常量必须一并删除 */
-    protected const CODE_SESSION_NOT_READY = 50000;
-
     protected AttachmentService $attachmentService;
 
     public function __construct(AttachmentService $attachmentService)
@@ -69,13 +66,12 @@ class ChunkUploadService
      * 保证不留任何残留。
      *
      * @return array ApiResponse 结构；成功时 data 含 use_chunk，
-     *               use_chunk=true 时另含 upload_id / chunk_size / total_chunks / uploaded（任务 3 起生效，
-     *               当前该分支返回 CODE_SESSION_NOT_READY 兜底错误）
+     *               use_chunk=true 时另含 upload_id / chunk_size / total_chunks / uploaded
      */
     public function init(string $name, int $size, string $identifier): array
     {
-        // 僵尸会话回收属会话目录管理职责，任务 3 补齐 cleanupStale() 后恢复此行
-        // $this->cleanupStale();
+        // 僵尸会话回收随每次 init 顺带执行，无需额外定时任务
+        $this->cleanupStale();
 
         if (! $this->isValidUploadId($identifier) || $size <= 0) {
             return ApiResponse::error(40201, '分片初始化参数不合法');
@@ -96,20 +92,14 @@ class ChunkUploadService
             return ApiResponse::success(['use_chunk' => false]);
         }
 
-        // 【任务 3 待恢复】buildMeta() / createSession() 属任务 3 的会话创建职责，
-        // 分步提交期间暂以注释保留，避免 master 上存在调用未定义方法的路径；
-        // 任务 3 恢复时：删掉下方兜底 return，并取消以下注释即可
-        // $base = [
-        //     'name' => $name,
-        //     'size' => $size,
-        //     'identifier' => $identifier,
-        //     'category' => $category,
-        // ];
-        //
-        // return ApiResponse::success($this->createSession($this->buildMeta($base, $chunkSize)));
+        $base = [
+            'name' => $name,
+            'size' => $size,
+            'identifier' => $identifier,
+            'category' => $category,
+        ];
 
-        // 【任务 3 删除】下面这行临时兜底与 CODE_SESSION_NOT_READY 常量一并移除
-        return ApiResponse::error(self::CODE_SESSION_NOT_READY, '分片会话创建功能尚未开放');
+        return ApiResponse::success($this->createSession($this->buildMeta($base, $chunkSize)));
     }
 
     /**
@@ -167,6 +157,142 @@ class ChunkUploadService
     protected function isValidUploadId(string $uploadId): bool
     {
         return (bool) preg_match(self::UPLOAD_ID_PATTERN, $uploadId);
+    }
+
+    /**
+     * 组装 meta.json 内容
+     *
+     * 收 $base（name / size / identifier / category）而非 5 个散参，以满足「参数 ≤ 4 个」规范；
+     * ts 使用 Y-m-d H:i:s（项目日期时间规范，禁止 ISO 8601）。
+     */
+    protected function buildMeta(array $base, int $chunkSize): array
+    {
+        return [
+            'name' => $base['name'],
+            'size' => $base['size'],
+            'identifier' => $base['identifier'],
+            'total_chunks' => (int) ceil($base['size'] / $chunkSize),
+            'chunk_size' => $chunkSize,
+            'category' => $base['category'],
+            'ts' => now()->format('Y-m-d H:i:s'),
+        ];
+    }
+
+    /**
+     * 创建或复用分片会话，返回 init 的 data 载荷
+     *
+     * 元信息（name + size）一致才复用已有分片实现续传；不一致说明标识碰撞或
+     * 文件已变更，作废旧目录重建，避免把别人的分片合并进当前文件。
+     */
+    protected function createSession(array $meta): array
+    {
+        $uploadId = $meta['identifier'];
+        $dir = $this->sessionDir($uploadId);
+        $existing = $this->readMeta($uploadId);
+
+        if ($this->isSameSession($existing, $meta)) {
+            $uploaded = $this->scanUploaded($uploadId);
+        } else {
+            File::deleteDirectory($dir);
+            File::makeDirectory($dir, 0755, true, true);
+            File::put($dir.'/meta.json', json_encode($meta, JSON_UNESCAPED_UNICODE));
+            $uploaded = [];
+        }
+
+        return [
+            'use_chunk' => true,
+            'upload_id' => $uploadId,
+            'chunk_size' => $meta['chunk_size'],
+            'total_chunks' => $meta['total_chunks'],
+            'uploaded' => $uploaded,
+        ];
+    }
+
+    /**
+     * 判断已有元信息是否与本次请求属同一文件
+     */
+    protected function isSameSession(?array $existing, array $meta): bool
+    {
+        return $existing !== null
+            && ($existing['name'] ?? null) === $meta['name']
+            && (int) ($existing['size'] ?? -1) === $meta['size'];
+    }
+
+    /**
+     * 扫描会话目录内已落盘的分片序号（升序）
+     */
+    protected function scanUploaded(string $uploadId): array
+    {
+        $indexes = [];
+        foreach (glob($this->sessionDir($uploadId).'/*.part') ?: [] as $path) {
+            $indexes[] = (int) basename($path, '.part');
+        }
+        sort($indexes);
+
+        return $indexes;
+    }
+
+    /**
+     * 读取会话元信息；会话不存在或 meta.json 损坏时返回 null
+     */
+    protected function readMeta(string $uploadId): ?array
+    {
+        if (! $this->isValidUploadId($uploadId)) {
+            return null;
+        }
+
+        $path = $this->sessionDir($uploadId).'/meta.json';
+        if (! is_file($path)) {
+            return null;
+        }
+
+        $meta = json_decode((string) File::get($path), true);
+
+        return is_array($meta) ? $meta : null;
+    }
+
+    /**
+     * 会话目录绝对路径。调用前必须已通过 isValidUploadId 校验，防止目录穿越。
+     */
+    protected function sessionDir(string $uploadId): string
+    {
+        return storage_path(self::CHUNK_ROOT.'/'.$uploadId);
+    }
+
+    /**
+     * 回收僵尸会话：meta.json.ts 超过 SESSION_TTL 或元信息损坏的目录一律删除
+     *
+     * 在每次 init 时顺带执行，无需额外定时任务。
+     */
+    protected function cleanupStale(): void
+    {
+        $root = storage_path(self::CHUNK_ROOT);
+        if (! is_dir($root)) {
+            return;
+        }
+
+        $deadline = time() - self::SESSION_TTL;
+        foreach (File::directories($root) as $dir) {
+            if ($this->isStaleSession($dir, $deadline)) {
+                File::deleteDirectory($dir);
+            }
+        }
+    }
+
+    /**
+     * 判断单个会话目录是否已过期
+     */
+    protected function isStaleSession(string $dir, int $deadline): bool
+    {
+        $path = $dir.'/meta.json';
+        if (! is_file($path)) {
+            return true;   // 无元信息的孤儿目录直接回收
+        }
+
+        $meta = json_decode((string) File::get($path), true);
+        $ts = is_array($meta) ? strtotime((string) ($meta['ts'] ?? '')) : false;
+
+        return $ts === false || $ts < $deadline;
     }
 
     /**
