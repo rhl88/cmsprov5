@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\AdminUser;
+use App\Models\Attachment;
 use App\Services\AttachmentService;
 use App\Services\ChunkUploadService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -113,8 +114,8 @@ class AttachmentChunkUploadTest extends TestCase
      * 真实磁盘目录的串扰。'0' 同属十六进制字符集，不影响标识合法性。
      *
      * ⚠️ 追加新后缀前必读（后缀空间有限且有隐藏规则）：
-     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 a1 ~ a9、aa ~ ad、ae、af、
-     *   b0 ~ b4、b6 ~ b8（a1 ~ a3 随对应用例删除已释放，但不要复用旧号段）。
+     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 11 ~ 16、a1 ~ a9、aa ~ ad、
+     *   ae、af、b0 ~ b4、b6 ~ b8（a1 ~ a3 随对应用例删除已释放，但不要复用旧号段）。
      *   下一个可用后缀为 b9（b5 亦空闲，按连续号段顺序建议取 b9）。
      * - 后缀**不能以 '0' 开头**：右对齐 0 填充下 'a' 与 '0a'、'a1' 与 '0a1' 会截出
      *   完全相同的标识，等于白占一个后缀还制造串扰。
@@ -800,5 +801,115 @@ class AttachmentChunkUploadTest extends TestCase
         $this->assertSame(40201, $result['code']);
         $this->assertStringContainsString('会话已过期', $result['message']);
         $this->assertFileDoesNotExist($dir.'/0.part');
+    }
+
+    /**
+     * 完整铺满一个会话的所有分片，内容按序号可辨识
+     *
+     * $salt 参与字符偏移，保证不同用例（或同一用例的不同会话）生成的内容互不相同，
+     * 避免 md5 去重把后续用例的入库动作静默短路；需要验证去重的用例两次调用传同一 $salt。
+     */
+    protected function fillChunks(string $identifier, int $totalChunks, int $chunkSize, string $salt = 'a'): string
+    {
+        $expected = '';
+        $offset = ord(substr($salt, 0, 1)) - 97;
+        for ($i = 0; $i < $totalChunks; $i++) {
+            // 末片可能不足一整片，这里统一用整片长度构造，故 size 必须是 chunkSize 整数倍
+            $body = str_repeat(chr(97 + (($offset + $i) % 26)), $chunkSize);
+            $expected .= $body;
+            File::put(storage_path('app/upload-chunks/'.$identifier.'/'.$i.'.part'), $body);
+        }
+
+        return $expected;
+    }
+
+    public function test_complete_缺片时拒绝合并并返回缺失序号(): void
+    {
+        [$identifier, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 3, '11');
+        File::put(storage_path('app/upload-chunks/'.$identifier.'/0.part'), str_repeat('a', $chunkSize));
+
+        $result = $this->service()->complete($identifier, 'movie.mp4', []);
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertSame([1, 2], $result['data']['missing']);
+        // 会话目录保留，供续传
+        $this->assertDirectoryExists(storage_path('app/upload-chunks/'.$identifier));
+    }
+
+    public function test_complete_合并入库并清理临时目录(): void
+    {
+        // 直接调服务绕过了 HTTP 登录态，而 AttachmentService 拒绝「system 且无 app_id」的上传，
+        // 故显式以管理员身份执行，与后台真实上传场景一致
+        $this->actingAs($this->admin, 'admin');
+        [$identifier, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 2, '12');
+        $expected = $this->fillChunks($identifier, 2, $chunkSize, 'b');
+
+        $result = $this->service()->complete($identifier, 'movie.mp4', [
+            'trace' => ['channel' => 'admin', 'ip' => '127.0.0.1', 'user_agent' => 'PHPUnit'],
+        ]);
+
+        $this->assertSame(0, $result['code'], '合并入库失败：'.$result['message']);
+
+        // 响应结构与 /attachments/upload 一致，前端可复用同一套结果处理
+        $this->assertSame(1, $result['data']['success_count']);
+        $this->assertSame(0, $result['data']['failed_count']);
+        $this->assertCount(1, $result['data']['success']);
+
+        $attachment = $result['data']['success'][0];
+        $this->assertSame('movie.mp4', $attachment['name']);
+        $this->assertSame('video', $attachment['category']);
+        $this->assertSame($chunkSize * 2, (int) $attachment['size']);
+        $this->assertSame('PHPUnit', $attachment['user_agent']);
+
+        // 临时目录（含分片与 merged.bin）必须清空
+        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks/'.$identifier));
+
+        // 落盘文件内容与合并结果完全一致：path 不带 /uploads/ 前缀，用 url 定位真实文件
+        $realPath = public_path(ltrim($attachment['url'], '/'));
+        $this->createdFiles[] = $realPath;
+        $this->assertSame($expected, File::get($realPath));
+        $this->assertFileDoesNotExist(storage_path('app/upload-chunks/'.$identifier.'/merged.bin'));
+    }
+
+    public function test_complete_合并后字节数与元信息不符时报错并清理(): void
+    {
+        [$identifier, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 2, '13');
+        // 只写一半内容，制造 size 不一致
+        File::put(storage_path('app/upload-chunks/'.$identifier.'/0.part'), str_repeat('a', $chunkSize));
+        File::put(storage_path('app/upload-chunks/'.$identifier.'/1.part'), str_repeat('b', 1024));
+
+        $result = $this->service()->complete($identifier, 'movie.mp4', []);
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertStringContainsString('校验失败', $result['message']);
+        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks/'.$identifier));
+        $this->assertSame(0, Attachment::count());
+    }
+
+    public function test_complete_拒绝不存在的会话(): void
+    {
+        $result = $this->service()->complete($this->fakeIdentifier('14'), 'movie.mp4', []);
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertStringContainsString('会话已过期', $result['message']);
+    }
+
+    public function test_complete_同内容二次上传命中md5去重不产生重复记录(): void
+    {
+        // 同上：建立管理员登录态，避免被「公共上传必须携带 app_id」拦截
+        $this->actingAs($this->admin, 'admin');
+        [$id1, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 2, '15');
+        $this->fillChunks($id1, 2, $chunkSize);
+        $first = $this->service()->complete($id1, 'movie.mp4', []);
+        $this->assertSame(0, $first['code'], $first['message']);
+        $this->createdFiles[] = public_path(ltrim($first['data']['success'][0]['url'], '/'));
+
+        [$id2] = $this->createSessionFor('movie.mp4', 'video', 2, '16');
+        $this->fillChunks($id2, 2, $chunkSize);
+        $second = $this->service()->complete($id2, 'movie.mp4', []);
+
+        $this->assertSame(0, $second['code'], $second['message']);
+        $this->assertSame(1, Attachment::count());   // 去重命中，未新增记录
+        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks/'.$id2));
     }
 }

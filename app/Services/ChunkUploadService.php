@@ -173,6 +173,179 @@ class ChunkUploadService
     }
 
     /**
+     * 合并全部分片并委托 AttachmentService 入库
+     *
+     * 所有校验与取值一律以 meta.json 为权威，请求参数只在 meta 缺少对应字段时兜底。
+     *
+     * @param  array  $options  可选键：group_id(int)、app_id(string)、trace(array)
+     * @return array 与 /api/admin/attachments/upload 一致的单文件包装结构
+     */
+    public function complete(string $uploadId, string $name, array $options = []): array
+    {
+        $meta = $this->readMeta($uploadId);
+        if ($meta === null) {
+            return ApiResponse::error(40201, '上传会话已过期，请重新开始');
+        }
+
+        $totalChunks = (int) ($meta['total_chunks'] ?? 0);
+        $missing = $this->missingChunks($uploadId, $totalChunks);
+        if ($missing !== []) {
+            // 保留会话目录，前端可凭同一 identifier 续传缺失片
+            return ApiResponse::error(40201, '分片缺失，请续传后重试', ['missing' => $missing]);
+        }
+
+        try {
+            // 逐片校验大小：接收阶段对末片宽松（允许重传任意大小），合并阶段必须严格，
+            // 否则「中间片少 N 字节、末片多 N 字节」的错位文件能通过总大小校验而静默入库
+            if (! $this->chunksMatchMeta($uploadId, $meta)) {
+                return ApiResponse::error(40201, '分片大小校验失败，请重新上传');
+            }
+
+            $mergedPath = $this->mergeChunks($uploadId, $totalChunks);
+
+            if (filesize($mergedPath) !== (int) $meta['size']) {
+                return ApiResponse::error(40201, '合并文件大小校验失败，请重新上传');
+            }
+
+            // name 以 meta 为权威：AttachmentService 用原始文件名决定扩展名与入库 name，
+            // 若采信请求参数，攻击者可用同一 uploadId 把 video 内容按 .jpg 入库。
+            // init 阶段已按 meta 里的 name 校验过扩展名，它是可信来源
+            return $this->storeMergedFile($mergedPath, (string) ($meta['name'] ?? $name), $options);
+        } catch (\Throwable $exception) {
+            // 合并/入库异常一律转业务错误码，不冒泡成 500；finally 仍会清理临时目录
+            report($exception);
+
+            return ApiResponse::error(40201, '分片合并失败，请重新上传');
+        } finally {
+            // 无论成功失败都回收临时目录，防止磁盘堆积
+            File::deleteDirectory($this->sessionDir($uploadId));
+        }
+    }
+
+    /**
+     * 列出尚未落盘的分片序号
+     *
+     * 逐序号 is_file 判断，不用 scanUploaded()：后者用 (int) basename() 强转，目录里若混入
+     * abc.part 会被静默算成 0 号片，导致 0 号缺失漏报、随后合并时 fopen('0.part') 失败。
+     */
+    protected function missingChunks(string $uploadId, int $totalChunks): array
+    {
+        $dir = $this->sessionDir($uploadId);
+        $missing = [];
+
+        for ($index = 0; $index < $totalChunks; $index++) {
+            if (! is_file($dir.'/'.$index.self::PART_EXTENSION)) {
+                $missing[] = $index;
+            }
+        }
+
+        return $missing;
+    }
+
+    /**
+     * 逐片校验已落盘分片的大小是否与 meta 推导值完全一致
+     *
+     * 不能只看合并后的总字节数：「中间片少 N 字节、末片多 N 字节」的错位文件总大小恰好
+     * 相等，能通过总大小校验，且因内容已变化 md5 无法命中已传文件的去重记录，静默入库坏文件。
+     * 末片期望值是余数（size - chunk_size * (total_chunks - 1)），与 saveChunk 的末片豁免
+     * 是分层关系：接收阶段宽松，合并阶段严格。
+     */
+    protected function chunksMatchMeta(string $uploadId, array $meta): bool
+    {
+        $dir = $this->sessionDir($uploadId);
+        $chunkSize = (int) ($meta['chunk_size'] ?? 0);
+        $totalChunks = (int) ($meta['total_chunks'] ?? 0);
+        $lastChunkSize = (int) ($meta['size'] ?? 0) - $chunkSize * ($totalChunks - 1);
+
+        for ($index = 0; $index < $totalChunks; $index++) {
+            $expected = $index === $totalChunks - 1 ? $lastChunkSize : $chunkSize;
+            if (filesize($dir.'/'.$index.self::PART_EXTENSION) !== $expected) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * 按序号顺序流式合并分片，返回合并产物路径
+     *
+     * 用 stream_copy_to_stream 而非 file_get_contents 拼接：单文件可达数百 MB，
+     * 整体读入内存会直接打爆 memory_limit。
+     *
+     * @throws \RuntimeException 目标文件或分片无法打开时
+     */
+    protected function mergeChunks(string $uploadId, int $totalChunks): string
+    {
+        $dir = $this->sessionDir($uploadId);
+        $mergedPath = $dir.'/merged.bin';
+
+        $target = fopen($mergedPath, 'wb');
+        if ($target === false) {
+            throw new \RuntimeException('无法创建合并目标文件');
+        }
+
+        try {
+            for ($index = 0; $index < $totalChunks; $index++) {
+                $source = fopen($dir.'/'.$index.self::PART_EXTENSION, 'rb');
+                if ($source === false) {
+                    throw new \RuntimeException("分片 {$index} 读取失败");
+                }
+
+                stream_copy_to_stream($source, $target);
+                fclose($source);
+            }
+        } finally {
+            fclose($target);
+        }
+
+        return $mergedPath;
+    }
+
+    /**
+     * 以合并产物构造 UploadedFile 并委托 AttachmentService::upload() 入库
+     *
+     * testMode=true：产物已是落在会话目录内的真实文件，没有 HTTP 上传上下文，
+     * 需让后续 move()/storeAs() 走普通文件读写而非 move_uploaded_file。
+     */
+    protected function storeMergedFile(string $mergedPath, string $name, array $options): array
+    {
+        $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($mergedPath) ?: 'application/octet-stream';
+        $file = new UploadedFile($mergedPath, $name, $mime, null, true);
+
+        $result = $this->attachmentService->upload(
+            $file,
+            isset($options['group_id']) ? (int) $options['group_id'] : null,
+            isset($options['app_id']) && $options['app_id'] !== '' ? (string) $options['app_id'] : null,
+            $options['trace'] ?? []
+        );
+
+        if ((int) $result['code'] !== 0) {
+            return $this->wrapSingleResult([], [['name' => $name, 'reason' => $result['message']]]);
+        }
+
+        return $this->wrapSingleResult([$result['data']], []);
+    }
+
+    /**
+     * 包装成与 /api/admin/attachments/upload 一致的单文件结果结构，前端可复用同一套处理
+     */
+    protected function wrapSingleResult(array $success, array $failed): array
+    {
+        return [
+            'code' => $failed === [] ? 0 : 40201,
+            'message' => $failed === [] ? 'success' : ($failed[0]['reason'] ?? '上传失败'),
+            'data' => [
+                'success' => $success,
+                'failed' => $failed,
+                'success_count' => count($success),
+                'failed_count' => count($failed),
+            ],
+            'timestamp' => time(),
+        ];
+    }
+
+    /**
      * 校验分片序号是否落在 meta 记录的总片数内
      *
      * 序号是 saveChunk 新引入的攻击面：init 靠 UPLOAD_ID_PATTERN 挡目录穿越，序号没有
