@@ -517,6 +517,7 @@
         // 每个文件的上传上下文，供进度渲染与暂停/继续复用
         var uploadItems = [];
         var uploadRunning = false;
+        var uploadRunSeq = 0;   // 上传队列运行序号：关闭弹窗即自增，使仍在跑的旧队列失效
 
         function formatBytes(bytes) {
             if (!bytes) return '0B';
@@ -927,6 +928,7 @@
          * 单文件内部已用 3 路并发分片跑满带宽，串行不会明显拖慢整体。
          */
         async function runUploadQueue() {
+            var runId = ++uploadRunSeq;
             var groupId = currentGroupId;   // 本页分组来自左侧分组树，空串表示未分组
             var appId = '';                 // 本页无应用维度
             var pendingItems = uploadItems.filter(function (item) {
@@ -942,6 +944,7 @@
 
             var successList = [], failedList = [];
             for (var i = 0; i < pendingItems.length; i++) {
+                if (runId !== uploadRunSeq) return;
                 var item = pendingItems[i];
                 try {
                     await processItem(item, groupId, appId);
@@ -959,6 +962,7 @@
                 }
             }
 
+            if (runId !== uploadRunSeq) return;
             uploadRunning = false;
             renderFileList();
             finishUpload(successList, failedList);
@@ -987,7 +991,9 @@
                 return;
             }
 
-            var names = failedList.map(function (item) { return item.name; }).join('、');
+            var names = failedList.map(function (item) {
+                return item.name + '（' + item.reason + '）';
+            }).join('；');
             layer.msg('部分文件上传失败：' + names, { icon: 2, time: 4000 });
             $('#submitUpload').removeClass('layui-btn-disabled').prop('disabled', false).text('重试失败项');
             table.reload('att-table');
@@ -1127,7 +1133,9 @@
                         });
                     },
                     end: function () {
-                        // 弹窗关闭即解绑，避免多次打开叠加多个 beforeunload 处理器
+                        // 弹窗关闭即让仍在跑的旧队列失效，避免它关掉下次打开的弹窗
+                        uploadRunSeq++;
+                        uploadRunning = false;
                         $(window).off('beforeunload.attachmentUpload');
                     }
                 });
