@@ -22,8 +22,18 @@ class ChunkUploadService
     /** 临时根目录，相对 storage_path()；storage/app/.gitignore 的 * 规则已将其排除出版本库 */
     protected const CHUNK_ROOT = 'app/upload-chunks';
 
-    /** 分片会话有效期（秒），meta.json.ts 超过该时长视为僵尸目录清理 */
+    /** 分片会话空闲有效期（秒）：meta.json 的文件 mtime 距今超过该时长视为僵尸会话回收 */
     protected const SESSION_TTL = 86400;
+
+    /**
+     * 孤儿目录（有目录、无 meta.json）的回收宽限期（秒）
+     *
+     * createSession 的「建目录」与「写 meta.json」之间存在微秒级窗口，若无条件回收，
+     * 并发的另一次 init 会把这个刚建好的空目录当残骸删掉，受害请求随后写 meta 失败抛异常。
+     * 取 60 秒的依据：Windows NTFS 出于性能考虑最多可能延迟约 15 秒更新目录 mtime，
+     * 60 > 15 留足安全余量；同时不至于让「建目录后进程崩溃」的真残骸长期占用磁盘。
+     */
+    protected const ORPHAN_GRACE_SECONDS = 60;
 
     /** 各类型分片大小上限（MB），平衡片数与单请求开销 */
     protected const CATEGORY_CHUNK_CAP_MB = [
@@ -170,6 +180,11 @@ class ChunkUploadService
      *
      * 收 $base（name / size / identifier / category）而非 5 个散参，以满足「参数 ≤ 4 个」规范；
      * ts 使用 Y-m-d H:i:s（项目日期时间规范，禁止 ISO 8601）。
+     *
+     * ⚠️ ts 只记录会话「创建」时间，仅供人工诊断（运维直接读 meta.json 能看出会话何时建立）。
+     * 僵尸判定一律以 meta.json 的**文件 mtime** 为准，saveChunk 每次落盘都会 touch 刷新它。
+     * 切勿把 ts 改回判据：一次上传若持续超过 SESSION_TTL，期间任何用户的 init 都会顺带
+     * 把这个正在传输的会话当僵尸删掉，已传分片全丢。
      */
     protected function buildMeta(array $base, int $chunkSize): array
     {
@@ -274,9 +289,12 @@ class ChunkUploadService
     }
 
     /**
-     * 回收僵尸会话：meta.json.ts 超过 SESSION_TTL 或元信息损坏的目录一律删除
+     * 回收僵尸会话：meta.json 的 mtime 空闲超过 SESSION_TTL，或无 meta.json 的孤儿目录
+     * 空闲超过 ORPHAN_GRACE_SECONDS 者一律删除
      *
      * 在每次 init 时顺带执行，无需额外定时任务。
+     * 时间源统一用 now()->timestamp 而非 PHP 原生 time()：两者在正常运行时完全等价，
+     * 但前者受 Carbon 测试时钟驱动（travelTo / setTestNow），TTL 时效行为才可被测试覆盖。
      */
     protected function cleanupStale(): void
     {
@@ -285,28 +303,52 @@ class ChunkUploadService
             return;
         }
 
-        $deadline = time() - self::SESSION_TTL;
+        $now = now()->timestamp;
         foreach (File::directories($root) as $dir) {
-            if ($this->isStaleSession($dir, $deadline)) {
+            if ($this->isStaleSession($dir, $now)) {
                 File::deleteDirectory($dir);
             }
         }
     }
 
     /**
-     * 判断单个会话目录是否已过期
+     * 判断单个会话目录是否已过期（判据是「距今多久没有活动」，不是「创建了多久」）
+     *
+     * 一律读文件 mtime，不读 meta.json 里的 ts 字段：ts 是创建时间，长耗时上传
+     * （持续超过 SESSION_TTL）会被误判为僵尸，把正在传的分片全删掉。saveChunk 每次
+     * 落盘都 touch meta.json，活跃会话的 mtime 自然保持新鲜，僵尸只可能是真没人管的。
+     *
+     * @param int $now 当前时间戳，由调用方传入以便测试精确控制时间源
      */
-    protected function isStaleSession(string $dir, int $deadline): bool
+    protected function isStaleSession(string $dir, int $now): bool
     {
-        $path = $dir.'/'.self::META_FILE;
-        if (! is_file($path)) {
-            return true;   // 无元信息的孤儿目录直接回收
+        $metaPath = $dir.'/'.self::META_FILE;
+
+        // 无 meta.json 的孤儿目录：给 ORPHAN_GRACE_SECONDS 宽限，避开 createSession
+        // 「目录已建、meta 尚未写盘」的窗口被并发 init 误删
+        if (! is_file($metaPath)) {
+            $dirMtime = $this->lastModified($dir);
+
+            return $dirMtime === false || ($now - $dirMtime) > self::ORPHAN_GRACE_SECONDS;
         }
 
-        $meta = json_decode((string) File::get($path), true);
-        $ts = is_array($meta) ? strtotime((string) ($meta['ts'] ?? '')) : false;
+        $metaMtime = $this->lastModified($metaPath);
 
-        return $ts === false || $ts < $deadline;
+        return $metaMtime === false || ($now - $metaMtime) > self::SESSION_TTL;
+    }
+
+    /**
+     * 读取路径的 mtime；路径不可读时返回 false
+     *
+     * 返回 false 表示目录/文件刚好被并发删除或权限不足——读不到年龄就只能判定可回收，
+     * 否则这类死目录永远触达不了 TTL 判定，会永久驻留磁盘。故此处主动抑制 PHP warning
+     * 并交由调用方按 false 分支处理（Laravel 会把 warning 升级为 ErrorException）。
+     *
+     * @return int|false Unix 时间戳；不可读返回 false
+     */
+    protected function lastModified(string $path): int|false
+    {
+        return @filemtime($path);
     }
 
     /**

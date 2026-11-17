@@ -57,6 +57,14 @@ class AttachmentChunkUploadTest extends TestCase
             File::delete($path);
         }
 
+        // 根目录「存在且已空」时才顺手删掉：上面按登记清单逐个清理后若已归零，说明本次
+        // 测试没留下任何残骸，抹掉空根目录即可实现零残留、免去手工清理；非空则必然是
+        // 线上正在传输的会话或本测试未登记的目录，一律不动，保持原有保护约定不变
+        $root = storage_path('app/upload-chunks');
+        if (is_dir($root) && $this->chunkRootEntries() === ['.', '..']) {
+            File::deleteDirectory($root);
+        }
+
         parent::tearDown();
     }
 
@@ -102,10 +110,35 @@ class AttachmentChunkUploadTest extends TestCase
      * 用 '0' 右对齐填充而非 str_pad(..., 'a', STR_PAD_LEFT)：后者会让 'a' 与 'aa'、
      * '1' 与 'a1' 生成完全相同的标识，任务不断追加用例后必然出现跨用例共用同一
      * 真实磁盘目录的串扰。'0' 同属十六进制字符集，不影响标识合法性。
+     *
+     * ⚠️ 追加新后缀前必读（后缀空间有限且有隐藏规则）：
+     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 a1 ~ a9、aa ~ ac。
+     *   其中 a1 ~ a3 随对应用例删除已释放，但不要复用旧号段，直接从 ac 之后往后取。
+     * - 后缀**不能以 '0' 开头**：右对齐 0 填充下 'a' 与 '0a'、'a1' 与 '0a1' 会截出
+     *   完全相同的标识，等于白占一个后缀还制造串扰。
+     * - 后缀只能取十六进制字符 [0-9a-f]：出现 g ~ z 会被 UPLOAD_ID_PATTERN 拒绝，
+     *   init 全线返回 40201（历史上 'i'、'j' 都踩过这个坑）。
+     * - 动手前先 grep 一次 `fakeIdentifier(` 的现有调用，确认没撞号。
      */
     protected function fakeIdentifier(string $suffix = '0'): string
     {
         return substr(str_repeat('0', 32).$suffix, -32);
+    }
+
+    /**
+     * 显式设置路径的 mtime，并清除 PHP 的 stat 缓存
+     *
+     * 僵尸判据是文件/目录的 mtime，构造「N 小时前活跃过」的场景只能靠 touch 设定——
+     * travelTo 只改 now()，改不了磁盘上已经写死的真实 mtime。
+     *
+     * touch 后必须 clearstatcache：实测 PHP 会缓存同一进程内的 stat 结果（PHPUnit 全程
+     * 单进程跑完所有用例），不清缓存时被测逻辑里的 filemtime 会读到 touch 之前的旧值，
+     * 用例看着通过、实则根本没走到预期分支。
+     */
+    protected function touchPath(string $path, int $mtime): void
+    {
+        touch($path, $mtime);
+        clearstatcache(true, $path);
     }
 
     /**
@@ -141,19 +174,29 @@ class AttachmentChunkUploadTest extends TestCase
     }
 
     /**
-     * 建目录并写入一份结构合法的会话 meta.json
+     * 建目录并写入一份结构合法的会话 meta.json，可选地把 meta.json 的 mtime 设为指定时刻
      *
-     * 僵尸回收只依据 ts 判定，其余字段对断言无影响，故固定为最小合法值，
-     * 避免每个用例重复十几行 json_encode。$ts 传 null 表示「当前时间」（未过期）。
+     * 僵尸回收只看 meta.json 的文件 mtime（meta 里的 ts 字段仅供人工诊断），故第三个参数
+     * 收 Unix 时间戳，传 null 表示「刚刚写入」。其余字段对断言无影响，固定为最小合法值，
+     * 避免每个用例重复十几行 json_encode。
+     *
+     * ⚠️ 这里写的是最小合法 meta（size=100 / total_chunks=1 / chunk_size=100）。构造
+     * 「已传 N 片」的会话做合并测试时不要直接复用，三个值会与实际分片数不自洽。
      */
-    protected function writeSessionMeta(string $dir, string $identifier, ?string $ts = null): void
+    protected function writeSessionMeta(string $dir, string $identifier, ?int $mtime = null): void
     {
         File::makeDirectory($dir, 0755, true, true);
-        File::put($dir.'/meta.json', json_encode([
+
+        $metaPath = $dir.'/meta.json';
+        File::put($metaPath, json_encode([
             'name' => 'movie.mp4', 'size' => 100, 'identifier' => $identifier,
             'total_chunks' => 1, 'chunk_size' => 100, 'category' => 'video',
-            'ts' => $ts ?? now()->format('Y-m-d H:i:s'),
+            'ts' => now()->format('Y-m-d H:i:s'),
         ]));
+
+        if ($mtime !== null) {
+            $this->touchPath($metaPath, $mtime);
+        }
     }
 
     public function test_chunk_size_按类型上限收敛且为MB整数倍(): void
@@ -371,82 +414,102 @@ class AttachmentChunkUploadTest extends TestCase
         $this->assertFileDoesNotExist($dir.'/0.part');
     }
 
-    public function test_init_清理超过24小时的僵尸会话(): void
+    public function test_init_按meta文件mtime回收超过24小时无活动的会话(): void
     {
         $staleId = $this->trackSession($this->fakeIdentifier('a'));
-        $freshId = $this->trackSession($this->fakeIdentifier('b'));
+        $edgeId = $this->trackSession($this->fakeIdentifier('b'));
+        $freshId = $this->trackSession($this->fakeIdentifier('a9'));
         $staleDir = storage_path('app/upload-chunks/'.$staleId);
+        $edgeDir = storage_path('app/upload-chunks/'.$edgeId);
         $freshDir = storage_path('app/upload-chunks/'.$freshId);
 
-        $this->writeSessionMeta($staleDir, $staleId, now()->subHours(25)->format('Y-m-d H:i:s'));
+        // 判据是 meta.json 的文件 mtime，不是 meta 里的 ts 字段：ts 只记创建时间，
+        // 一次上传若持续超过 SESSION_TTL，按 ts 判定会把正在传的会话当僵尸删掉。
+        // 25 小时前活跃过 → 超过 SESSION_TTL(86400s) 必须回收；
+        // 23 小时前活跃过 → 未超阈值必须保留，这一侧才真正锁死了阈值本身
+        $this->writeSessionMeta($staleDir, $staleId, now()->subHours(25)->timestamp);
+        $this->writeSessionMeta($edgeDir, $edgeId, now()->subHours(23)->timestamp);
         $this->writeSessionMeta($freshDir, $freshId);
 
         // 1KB 图片走 use_chunk=false 分支不建目录，仅用于触发 init 内的僵尸回收
         $this->service()->init('x.png', 1024, $this->fakeIdentifier('c'));
 
         $this->assertDirectoryDoesNotExist($staleDir);
+        $this->assertDirectoryExists($edgeDir, '23 小时前活跃的会话未超 TTL，必须保留');
         $this->assertDirectoryExists($freshDir);
     }
 
-    public function test_init_回收缺少meta的孤儿目录(): void
+    public function test_init_僵尸判定以Carbon时钟为基准而非PHP原生time(): void
     {
-        $orphanId = $this->trackSession($this->fakeIdentifier('d'));
-        $freshId = $this->trackSession($this->fakeIdentifier('e'));
-        $orphanDir = storage_path('app/upload-chunks/'.$orphanId);
+        $staleId = $this->trackSession($this->fakeIdentifier('ab'));
+        $staleDir = storage_path('app/upload-chunks/'.$staleId);
+
+        // 先按真实时间写入 meta.json（mtime = 当下），再时间旅行到 25 小时后：
+        // now()->timestamp 随之推进，会话空闲时长跨过 SESSION_TTL 即被判为僵尸。
+        // cleanupStale 若退回 PHP 原生 time()（不受 Carbon 测试时钟影响），本用例会失败
+        $this->writeSessionMeta($staleDir, $staleId);
+        $this->travelTo(now()->addHours(25));
+
+        $this->service()->init('x.png', 1024, $this->fakeIdentifier('ac'));
+
+        $this->assertDirectoryDoesNotExist($staleDir);
+    }
+
+    public function test_init_孤儿目录超出宽限期才回收(): void
+    {
+        $expiredId = $this->trackSession($this->fakeIdentifier('d'));
+        $graceId = $this->trackSession($this->fakeIdentifier('e'));
+        $freshId = $this->trackSession($this->fakeIdentifier('aa'));
+        $expiredDir = storage_path('app/upload-chunks/'.$expiredId);
+        $graceDir = storage_path('app/upload-chunks/'.$graceId);
         $freshDir = storage_path('app/upload-chunks/'.$freshId);
 
         // 只建目录不写 meta.json：模拟「建目录成功但写 meta 前进程崩溃」留下的残骸。
-        // 没有元信息就无法判断归属与年龄，必须当孤儿回收，否则会永久占用磁盘
-        File::makeDirectory($orphanDir, 0755, true, true);
+        // 目录 mtime 决定去留：2 分钟前 → 超出 ORPHAN_GRACE_SECONDS(60s) 必须回收；
+        // 30 秒前 → 仍在宽限期内必须保留，否则并发的 init 会把「目录刚建好、meta 还没
+        // 写盘」的活跃会话当残骸删掉，受害请求随后写 meta 失败抛异常
+        File::makeDirectory($expiredDir, 0755, true, true);
+        $this->touchPath($expiredDir, now()->subSeconds(120)->timestamp);
+        File::makeDirectory($graceDir, 0755, true, true);
+        $this->touchPath($graceDir, now()->subSeconds(30)->timestamp);
         $this->writeSessionMeta($freshDir, $freshId);
 
         $this->service()->init('x.png', 1024, $this->fakeIdentifier('f'));
 
-        $this->assertDirectoryDoesNotExist($orphanDir);
+        $this->assertDirectoryDoesNotExist($expiredDir, '超出宽限期的孤儿目录必须回收');
+        $this->assertDirectoryExists($graceDir, '宽限期内的孤儿目录必须保留');
         $this->assertDirectoryExists($freshDir);
     }
 
-    public function test_init_回收ts不可解析的会话目录(): void
+    public function test_isStaleSession_取不到mtime时判定为可回收(): void
     {
-        $brokenId = $this->trackSession($this->fakeIdentifier('a1'));
-        $freshId = $this->trackSession($this->fakeIdentifier('a2'));
-        $brokenDir = storage_path('app/upload-chunks/'.$brokenId);
-        $freshDir = storage_path('app/upload-chunks/'.$freshId);
+        $metaId = $this->trackSession($this->fakeIdentifier('a4'));
+        $orphanId = $this->trackSession($this->fakeIdentifier('a5'));
+        $metaDir = storage_path('app/upload-chunks/'.$metaId);
+        $orphanDir = storage_path('app/upload-chunks/'.$orphanId);
 
-        // ts 写成不可解析文本：模拟写盘中断或旧版本遗留的 meta.json。
-        // 读不出年龄就必须回收，否则这类目录永远触达不了 TTL 判定
-        $this->writeSessionMeta($brokenDir, $brokenId, 'garbage');
-        $this->writeSessionMeta($freshDir, $freshId);
+        $this->writeSessionMeta($metaDir, $metaId);
+        File::makeDirectory($orphanDir, 0755, true, true);
 
-        $this->service()->init('x.png', 1024, $this->fakeIdentifier('a3'));
-
-        $this->assertDirectoryDoesNotExist($brokenDir);
-        $this->assertDirectoryExists($freshDir);
-    }
-
-    public function test_isStaleSession_ts不可解析时无条件判定过期(): void
-    {
-        $brokenId = $this->trackSession($this->fakeIdentifier('a4'));
-        $freshId = $this->trackSession($this->fakeIdentifier('a5'));
-        $brokenDir = storage_path('app/upload-chunks/'.$brokenId);
-        $freshDir = storage_path('app/upload-chunks/'.$freshId);
-
-        $this->writeSessionMeta($brokenDir, $brokenId, 'garbage');
-        $this->writeSessionMeta($freshDir, $freshId);
-
-        // isStaleSession 是 protected 且需精确控制 deadline，故用匿名子类直接探测。
-        // deadline 必须为 0：实测 PHP 8.3 松散比较会把 int 转成 bool，
-        // false < 大正数 得 true（与显式守卫结论相同，变异不可见），
-        // 而 false < 0 得 false——此时去掉 `$ts === false ||` 就会漏判为未过期
+        // filemtime 返回 false（路径刚被并发删除 / 权限不足）无法从集成路径稳定构造，
+        // 故用匿名子类覆写 lastModified 这个注入点直接模拟，与 phpLimitBytes 同一套路。
+        // $now 必须传 0：实测 PHP 8.3 下 false 参与算术被当 0，(0 - false) > 60 得 false，
+        // 与显式守卫的结论相反，去掉 `=== false ||` 才会暴露；$now 传真实时间戳时
+        // (1.7e9 - 0) > 60 恒为 true，变异等价不可见
         $probe = new class(app(AttachmentService::class)) extends ChunkUploadService {
-            public function stale(string $dir, int $deadline): bool
+            protected function lastModified(string $path): int|false
             {
-                return $this->isStaleSession($dir, $deadline);
+                return false;
+            }
+
+            public function stale(string $dir, int $now): bool
+            {
+                return $this->isStaleSession($dir, $now);
             }
         };
 
-        $this->assertTrue($probe->stale($brokenDir, 0), 'ts 不可解析必须判定为过期');
-        $this->assertFalse($probe->stale($freshDir, 0), 'ts 有效的目录不得误判为过期');
+        $this->assertTrue($probe->stale($metaDir, 0), '有 meta 但取不到 mtime 必须判定为可回收');
+        $this->assertTrue($probe->stale($orphanDir, 0), '孤儿目录取不到 mtime 必须判定为可回收');
     }
 
     public function test_init_meta损坏的会话在再次初始化时被重建(): void
