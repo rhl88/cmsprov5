@@ -504,6 +504,136 @@
 
         loadUploadConfig(function() {});
 
+        // ===== 大文件分片上传：常量与工具 =====
+        var CHUNK_API_INIT = '/api/admin/attachments/chunk/init';
+        var CHUNK_API_UPLOAD = '/api/admin/attachments/chunk/upload';
+        var CHUNK_API_COMPLETE = '/api/admin/attachments/chunk/complete';
+        var CHUNK_CONCURRENCY = 3;   // 并发分片数：过高会触发浏览器同域连接限制并挤占其他请求
+        var CHUNK_MAX_RETRY = 3;     // 单片失败重试次数，退避 1s / 2s / 4s
+
+        // 每个文件的上传上下文，供进度渲染与暂停/继续复用
+        var uploadItems = [];
+        var uploadRunning = false;
+
+        function formatBytes(bytes) {
+            if (!bytes) return '0B';
+            var units = ['B', 'KB', 'MB', 'GB'];
+            var i = 0, value = bytes;
+            while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
+            return (i === 0 ? value : value.toFixed(1)) + units[i];
+        }
+
+        function formatSpeed(bytesPerSecond) {
+            return bytesPerSecond > 0 ? formatBytes(bytesPerSecond) + '/s' : '-';
+        }
+
+        /**
+         * FNV-1a 32 位哈希（字符串输入）
+         *
+         * 乘法用移位加法实现，避免 JS 数值精度丢失；每步 >>> 0 保持无符号 32 位。
+         */
+        function fnv1aText(text, seed) {
+            var hash = seed >>> 0;
+            for (var i = 0; i < text.length; i++) {
+                hash ^= text.charCodeAt(i);
+                hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
+            }
+            return hash >>> 0;
+        }
+
+        /** FNV-1a 32 位哈希（字节输入），以上一次的 hash 作为种子续算 */
+        function fnv1aBytes(bytes, seed) {
+            var hash = seed >>> 0;
+            for (var i = 0; i < bytes.length; i++) {
+                hash ^= bytes[i];
+                hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
+            }
+            return hash >>> 0;
+        }
+
+        function toHex8(value) {
+            return ('00000000' + value.toString(16)).slice(-8);
+        }
+
+        /**
+         * 计算文件标识（identifier）：32 位十六进制
+         *
+         * 输入 = 文件名 + 字节数 + 首 1MB 内容 + 尾 1MB 内容。只读首尾各 1MB，
+         * 不读全文件——200MB 文件全量哈希在浏览器侧需数十秒，体验不可接受。
+         * 用 4 个不同种子的 FNV-1a 拼成 128 位，碰撞概率对本场景足够低；
+         * 服务端另以 meta.json 的 name + size 二次比对，碰撞时作废旧会话重建。
+         * 输出仅含 [a-f0-9]，正好满足服务端 upload_id 白名单。
+         */
+        async function calcFileIdentifier(file) {
+            var MB = 1048576;
+            var headSize = Math.min(MB, file.size);
+            var tailSize = Math.min(MB, Math.max(0, file.size - headSize));
+            var head = new Uint8Array(await file.slice(0, headSize).arrayBuffer());
+            var tail = tailSize > 0
+                ? new Uint8Array(await file.slice(file.size - tailSize).arrayBuffer())
+                : new Uint8Array(0);
+
+            var prefix = file.name + '|' + file.size + '|';
+            var seeds = [0x811c9dc5, 0x01000193, 0x9e3779b9, 0x85ebca6b];
+            var hex = '';
+            for (var i = 0; i < seeds.length; i++) {
+                var hash = fnv1aText(prefix, seeds[i]);
+                hash = fnv1aBytes(head, hash);
+                hash = fnv1aBytes(tail, hash);
+                hex += toHex8(hash);
+            }
+            return hex;
+        }
+
+        /**
+         * JSON 表单请求（init / complete 用）
+         *
+         * 走 jQuery 以自动继承 $.ajaxSetup 的 X-CSRF-TOKEN；显式声明 dataType: 'json'
+         * 使响应恒为对象，避免调用方到处判空。
+         */
+        function postForm(url, data) {
+            return new Promise(function (resolve, reject) {
+                $.ajax({
+                    url: url, type: 'POST', data: data, dataType: 'json',
+                    success: function (res) { resolve(res); },
+                    error: function (xhr) { reject(new Error('请求失败（HTTP ' + xhr.status + '）')); }
+                });
+            });
+        }
+
+        /**
+         * 原生 XHR 分片上传（带上传进度）
+         *
+         * 必须手动补三个请求头：
+         * - X-CSRF-TOKEN：原生 XHR 不经过 $.ajaxSetup，缺它会被 CSRF 中间件拒绝；
+         * - X-Requested-With / Accept：缺它们时 Laravel 的 expectsJson() 为假，
+         *   参数校验失败会返回 302 重定向而非 JSON，前端拿到空响应无从提示。
+         */
+        function postChunk(url, formData, onProgress) {
+            return new Promise(function (resolve, reject) {
+                var xhr = new XMLHttpRequest();
+                xhr.open('POST', url, true);
+                xhr.setRequestHeader('X-CSRF-TOKEN', window.csrf_token);
+                xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                xhr.setRequestHeader('Accept', 'application/json');
+                xhr.upload.onprogress = function (event) {
+                    if (event.lengthComputable) onProgress(event.loaded);
+                };
+                xhr.onload = function () {
+                    var res = null;
+                    try { res = JSON.parse(xhr.responseText); } catch (err) { res = null; }
+                    if (xhr.status >= 200 && xhr.status < 300 && res && res.code === 0) {
+                        resolve(res);
+                    } else {
+                        reject(new Error((res && res.message) || ('请求失败（HTTP ' + xhr.status + '）')));
+                    }
+                };
+                xhr.onerror = function () { reject(new Error('网络异常，请检查连接后重试')); };
+                xhr.ontimeout = function () { reject(new Error('请求超时')); };
+                xhr.send(formData);
+            });
+        }
+
         function openUploadDialog() {
             loadUploadConfig(function(cfg) {
                 var imgMax = cfg.image_max_size_mb || 5;
