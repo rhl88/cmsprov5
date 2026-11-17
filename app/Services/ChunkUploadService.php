@@ -32,8 +32,9 @@ class ChunkUploadService
      * 并发的另一次 init 会把这个刚建好的空目录当残骸删掉，受害请求随后写 meta 失败抛异常。
      * 取 60 秒的依据：判据比较的是「目录 mtime」与 now()，二者可能来自不同时钟源——
      * 系统时钟被 NTP 校正或人工调整会出现跳变，SMB/NFS 网络盘的 mtime 粒度更粗且服务端
-     * 与本机存在时钟偏差；刚建好的目录 mtime 可能「落在未来」或滞后数秒，需一段宽限期
-     * 吸收这类偏差，同时不至于让「建目录后进程崩溃」的真残骸长期占用磁盘。
+     * 与本机存在时钟偏差。刚建好的目录 mtime 可能滞后数秒，需一段宽限期吸收这类偏差，
+     * 同时不至于让「建目录后进程崩溃」的真残骸长期占用磁盘；反之 mtime「落在未来」时
+     * ($now - $dirMtime) 为负数、恒不大于阈值，直接落入保留分支，该方向并不依赖宽限期。
      *
      * 另注：Windows NTFS 出于性能考虑最多可能延迟约 15 秒刷新目录 mtime，但该惰性刷新
      * 作用于「目录内容变更后其自身 mtime 的更新」；本分支读的是 makeDirectory 刚创建目录
@@ -366,7 +367,7 @@ class ChunkUploadService
      * 同属「真实值可自然构造、异常值才需 seam」的注入点。
      *
      * ⚠️ 部署形态依赖：当前走 php-fpm（.env 无 OCTANE_SERVER、config/octane.php 未发布），
-     * PHP 的 stat 缓存随请求结束清理，无问题；但 composer.json 已含 laravel/octane ^2.18，
+     * PHP 的 stat 缓存随请求结束清理，无问题；但 composer.json 已含 laravel/octane ^2.17（当前锁定 v2.17.5），
      * 若日后改用 Octane 常驻 worker，stat 缓存会跨请求保留，filemtime() 可能读到陈旧值
      * 把活跃会话误判为僵尸，届时必须先在此处 clearstatcache(true, $path)。Octane 当前
      * 未启用，故不加该调用（避免为不可能发生的场景做防御）。

@@ -112,8 +112,9 @@ class AttachmentChunkUploadTest extends TestCase
      * 真实磁盘目录的串扰。'0' 同属十六进制字符集，不影响标识合法性。
      *
      * ⚠️ 追加新后缀前必读（后缀空间有限且有隐藏规则）：
-     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 a1 ~ a9、aa ~ ac。
-     *   其中 a1 ~ a3 随对应用例删除已释放，但不要复用旧号段，直接从 ac 之后往后取。
+     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 a1 ~ a9、aa ~ ad。
+     *   其中 a1 ~ a3 随对应用例删除已释放，但不要复用旧号段，直接从 ad 之后往后取
+     *   （下一个可用为 ae）。
      * - 后缀**不能以 '0' 开头**：右对齐 0 填充下 'a' 与 '0a'、'a1' 与 '0a1' 会截出
      *   完全相同的标识，等于白占一个后缀还制造串扰。
      * - 后缀只能取十六进制字符 [0-9a-f]：出现 g ~ z 会被 UPLOAD_ID_PATTERN 拒绝，
@@ -560,9 +561,11 @@ class AttachmentChunkUploadTest extends TestCase
 
         // 必须直接探测 readMeta：改用 mtime 判据后 isStaleSession 只做 is_file + filemtime、
         // 完全不解析 meta 内容，「meta 损坏但 mtime 新鲜」的目录不再被回收，守卫在集成路径
-        // 上**可达**；但上面的集成用例喂的是 'truncated'，解码为 null 后 `return null` 对
-        // ?array 合法、触不出 TypeError，缺守卫也照样通过。只有喂 '"oops"' / '123' 这类
-        // **合法 JSON 但非数组**的载荷，缺守卫时才会撞上返回类型抛 TypeError，从而锁住守卫
+        // 上**可达**。'truncated' 解码为 null 后 `return null` 对 ?array 合法、触不出
+        // TypeError，缺守卫也照样通过；只有 '"oops"' / '123' 这类**合法 JSON 但非数组**的
+        // 载荷，缺守卫时才会撞上返回类型抛 TypeError。本轮起上方集成用例已追加 '"oops"'
+        // 做端到端覆盖，集成路径并非未设防；本探针保留三种形态，用于失败时直接定位到
+        // readMeta 守卫本身，不必先排查整条 init 链路
         $probe = new class(app(AttachmentService::class)) extends ChunkUploadService {
             public function read(string $uploadId): ?array
             {
