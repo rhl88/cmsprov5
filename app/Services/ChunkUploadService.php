@@ -73,7 +73,8 @@ class ChunkUploadService
     /**
      * upload_id 白名单：仅小写十六进制、16~64 位，杜绝目录穿越
      *
-     * 前端生成 identifier 时必须输出小写（大写会全线 40201）。
+     * HTTP 层（AttachmentController 的 chunkInit/chunkUpload/chunkComplete）已统一 strtolower 归一，
+     * 大写标识亦可正常工作；本 Pattern 只接受小写，直接调用 Service 时必须传小写。
      */
     protected const UPLOAD_ID_PATTERN = '/^[a-f0-9]{16,64}$/';
 

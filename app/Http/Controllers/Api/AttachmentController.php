@@ -133,12 +133,10 @@ class AttachmentController extends Controller
             );
 
             return response()->json($result);
-        } catch (\Throwable $e) {
-            report($e);
-
+        } catch (\Exception $e) {
             return response()->json([
-                'code' => 40201,
-                'message' => '分片初始化失败',
+                'code' => 50001,
+                'message' => '分片初始化失败：'.$e->getMessage(),
                 'data' => null,
                 'timestamp' => time(),
             ]);
@@ -168,12 +166,10 @@ class AttachmentController extends Controller
             );
 
             return response()->json($result);
-        } catch (\Throwable $e) {
-            report($e);
-
+        } catch (\Exception $e) {
             return response()->json([
-                'code' => 40201,
-                'message' => '分片接收失败',
+                'code' => 50001,
+                'message' => '分片接收失败：'.$e->getMessage(),
                 'data' => null,
                 'timestamp' => time(),
             ]);
@@ -204,20 +200,18 @@ class AttachmentController extends Controller
                     'group_id' => $validated['group_id'] ?? null,
                     'app_id' => $validated['app_id'] ?? null,
                     'trace' => [
-                        'channel' => $request->input('channel', 'admin'),
+                        'channel' => (string) $request->input('channel', ''),
                         'ip' => $request->ip(),
-                        'user_agent' => substr((string) $request->userAgent(), 0, 500),
+                        'user_agent' => substr((string) $request->userAgent(), 0, 400),
                     ],
                 ]
             );
 
             return response()->json($result);
-        } catch (\Throwable $e) {
-            report($e);
-
+        } catch (\Exception $e) {
             return response()->json([
-                'code' => 40201,
-                'message' => '分片合并失败',
+                'code' => 50001,
+                'message' => '分片合并失败：'.$e->getMessage(),
                 'data' => null,
                 'timestamp' => time(),
             ]);
