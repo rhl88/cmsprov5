@@ -233,6 +233,9 @@
         var laydate = layui.laydate;
         var layer = layui.layer;
 
+        // 原生 XHR（分片上传）与 jQuery 共用同一份 CSRF token
+        window.csrf_token = '{{ csrf_token() }}';
+
         $.ajaxSetup({
             headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' },
             statusCode: {
