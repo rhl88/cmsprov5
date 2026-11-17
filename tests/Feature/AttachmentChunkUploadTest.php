@@ -114,7 +114,7 @@ class AttachmentChunkUploadTest extends TestCase
      * 真实磁盘目录的串扰。'0' 同属十六进制字符集，不影响标识合法性。
      *
      * ⚠️ 追加新后缀前必读（后缀空间有限且有隐藏规则）：
-     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 11 ~ 16、a1 ~ a9、aa ~ ad、
+     * - 已占用后缀：单字符 0-9、a-f 全部占满；多字符已用到 11 ~ 17、a1 ~ a9、aa ~ ad、
      *   ae、af、b0 ~ b4、b6 ~ b8（a1 ~ a3 随对应用例删除已释放，但不要复用旧号段）。
      *   下一个可用后缀为 b9（b5 亦空闲，按连续号段顺序建议取 b9）。
      * - 后缀**不能以 '0' 开头**：右对齐 0 填充下 'a' 与 '0a'、'a1' 与 '0a1' 会截出
@@ -911,5 +911,23 @@ class AttachmentChunkUploadTest extends TestCase
         $this->assertSame(0, $second['code'], $second['message']);
         $this->assertSame(1, Attachment::count());   // 去重命中，未新增记录
         $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks/'.$id2));
+    }
+
+    public function test_complete_分片错位但总量相等时拒绝合并(): void
+    {
+        [$identifier, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 2, '17');
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+        // 0 号片少 1024 字节、末片多 1024 字节：总量恰好等于 meta.size，
+        // 只看总大小会放行，只有逐片校验能发现错位
+        File::put($dir.'/0.part', str_repeat('a', $chunkSize - 1024));
+        File::put($dir.'/1.part', str_repeat('b', $chunkSize + 1024));
+
+        $result = $this->service()->complete($identifier, 'movie.mp4', []);
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertStringContainsString('校验失败', $result['message']);
+        // 失败后临时目录被回收，且不产生任何附件记录
+        $this->assertDirectoryDoesNotExist($dir);
+        $this->assertSame(0, Attachment::count());
     }
 }
