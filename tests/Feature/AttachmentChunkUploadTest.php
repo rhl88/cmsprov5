@@ -96,10 +96,16 @@ class AttachmentChunkUploadTest extends TestCase
         return app(ChunkUploadService::class);
     }
 
-    /** 32 位十六进制的合法 upload_id 样例 */
+    /**
+     * 32 位十六进制的合法 upload_id 样例
+     *
+     * 用 '0' 右对齐填充而非 str_pad(..., 'a', STR_PAD_LEFT)：后者会让 'a' 与 'aa'、
+     * '1' 与 'a1' 生成完全相同的标识，任务不断追加用例后必然出现跨用例共用同一
+     * 真实磁盘目录的串扰。'0' 同属十六进制字符集，不影响标识合法性。
+     */
     protected function fakeIdentifier(string $suffix = '0'): string
     {
-        return str_pad($suffix, 32, 'a', STR_PAD_LEFT);
+        return substr(str_repeat('0', 32).$suffix, -32);
     }
 
     /**
@@ -132,6 +138,22 @@ class AttachmentChunkUploadTest extends TestCase
         sort($entries);
 
         return $entries;
+    }
+
+    /**
+     * 建目录并写入一份结构合法的会话 meta.json
+     *
+     * 僵尸回收只依据 ts 判定，其余字段对断言无影响，故固定为最小合法值，
+     * 避免每个用例重复十几行 json_encode。$ts 传 null 表示「当前时间」（未过期）。
+     */
+    protected function writeSessionMeta(string $dir, string $identifier, ?string $ts = null): void
+    {
+        File::makeDirectory($dir, 0755, true, true);
+        File::put($dir.'/meta.json', json_encode([
+            'name' => 'movie.mp4', 'size' => 100, 'identifier' => $identifier,
+            'total_chunks' => 1, 'chunk_size' => 100, 'category' => 'video',
+            'ts' => $ts ?? now()->format('Y-m-d H:i:s'),
+        ]));
     }
 
     public function test_chunk_size_按类型上限收敛且为MB整数倍(): void
@@ -316,17 +338,20 @@ class AttachmentChunkUploadTest extends TestCase
     {
         $identifier = $this->trackSession($this->fakeIdentifier('8'));
         $chunkSize = $this->service()->calculateChunkSize('video');
-        $size = $chunkSize * 4;
+        $size = $chunkSize * 12;   // 12 片，才有 10 号片可用于锁死数值序
         $dir = storage_path('app/upload-chunks/'.$identifier);
 
         $this->service()->init('movie.mp4', $size, $identifier);
-        File::put($dir.'/0.part', str_repeat('a', $chunkSize));
-        File::put($dir.'/2.part', str_repeat('c', $chunkSize));
+        // 刻意选 2 与 10：glob 按字符串序返回，'10.part' 排在 '2.part' 之前（已实测），
+        // 去掉 scanUploaded 里的 sort() 就会得到 [10, 2] 而非 [2, 10]。
+        // scanUploaded 只读文件名，故分片内容写 1 字节即可，避免无谓的 MB 级磁盘 I/O
+        File::put($dir.'/10.part', 'x');
+        File::put($dir.'/2.part', 'x');
 
         $result = $this->service()->init('movie.mp4', $size, $identifier);
 
-        $this->assertSame([0, 2], $result['data']['uploaded']);
-        $this->assertSame(4, $result['data']['total_chunks']);
+        $this->assertSame([2, 10], $result['data']['uploaded']);
+        $this->assertSame(12, $result['data']['total_chunks']);
     }
 
     public function test_init_同名标识但体积不一致时重建会话(): void
@@ -353,24 +378,152 @@ class AttachmentChunkUploadTest extends TestCase
         $staleDir = storage_path('app/upload-chunks/'.$staleId);
         $freshDir = storage_path('app/upload-chunks/'.$freshId);
 
-        File::makeDirectory($staleDir, 0755, true, true);
-        File::put($staleDir.'/meta.json', json_encode([
-            'name' => 'old.mp4', 'size' => 100, 'identifier' => $staleId,
-            'total_chunks' => 1, 'chunk_size' => 100, 'category' => 'video',
-            'ts' => now()->subHours(25)->format('Y-m-d H:i:s'),
-        ]));
-
-        File::makeDirectory($freshDir, 0755, true, true);
-        File::put($freshDir.'/meta.json', json_encode([
-            'name' => 'new.mp4', 'size' => 100, 'identifier' => $freshId,
-            'total_chunks' => 1, 'chunk_size' => 100, 'category' => 'video',
-            'ts' => now()->format('Y-m-d H:i:s'),
-        ]));
+        $this->writeSessionMeta($staleDir, $staleId, now()->subHours(25)->format('Y-m-d H:i:s'));
+        $this->writeSessionMeta($freshDir, $freshId);
 
         // 1KB 图片走 use_chunk=false 分支不建目录，仅用于触发 init 内的僵尸回收
         $this->service()->init('x.png', 1024, $this->fakeIdentifier('c'));
 
         $this->assertDirectoryDoesNotExist($staleDir);
         $this->assertDirectoryExists($freshDir);
+    }
+
+    public function test_init_回收缺少meta的孤儿目录(): void
+    {
+        $orphanId = $this->trackSession($this->fakeIdentifier('d'));
+        $freshId = $this->trackSession($this->fakeIdentifier('e'));
+        $orphanDir = storage_path('app/upload-chunks/'.$orphanId);
+        $freshDir = storage_path('app/upload-chunks/'.$freshId);
+
+        // 只建目录不写 meta.json：模拟「建目录成功但写 meta 前进程崩溃」留下的残骸。
+        // 没有元信息就无法判断归属与年龄，必须当孤儿回收，否则会永久占用磁盘
+        File::makeDirectory($orphanDir, 0755, true, true);
+        $this->writeSessionMeta($freshDir, $freshId);
+
+        $this->service()->init('x.png', 1024, $this->fakeIdentifier('f'));
+
+        $this->assertDirectoryDoesNotExist($orphanDir);
+        $this->assertDirectoryExists($freshDir);
+    }
+
+    public function test_init_回收ts不可解析的会话目录(): void
+    {
+        $brokenId = $this->trackSession($this->fakeIdentifier('a1'));
+        $freshId = $this->trackSession($this->fakeIdentifier('a2'));
+        $brokenDir = storage_path('app/upload-chunks/'.$brokenId);
+        $freshDir = storage_path('app/upload-chunks/'.$freshId);
+
+        // ts 写成不可解析文本：模拟写盘中断或旧版本遗留的 meta.json。
+        // 读不出年龄就必须回收，否则这类目录永远触达不了 TTL 判定
+        $this->writeSessionMeta($brokenDir, $brokenId, 'garbage');
+        $this->writeSessionMeta($freshDir, $freshId);
+
+        $this->service()->init('x.png', 1024, $this->fakeIdentifier('a3'));
+
+        $this->assertDirectoryDoesNotExist($brokenDir);
+        $this->assertDirectoryExists($freshDir);
+    }
+
+    public function test_isStaleSession_ts不可解析时无条件判定过期(): void
+    {
+        $brokenId = $this->trackSession($this->fakeIdentifier('a4'));
+        $freshId = $this->trackSession($this->fakeIdentifier('a5'));
+        $brokenDir = storage_path('app/upload-chunks/'.$brokenId);
+        $freshDir = storage_path('app/upload-chunks/'.$freshId);
+
+        $this->writeSessionMeta($brokenDir, $brokenId, 'garbage');
+        $this->writeSessionMeta($freshDir, $freshId);
+
+        // isStaleSession 是 protected 且需精确控制 deadline，故用匿名子类直接探测。
+        // deadline 必须为 0：实测 PHP 8.3 松散比较会把 int 转成 bool，
+        // false < 大正数 得 true（与显式守卫结论相同，变异不可见），
+        // 而 false < 0 得 false——此时去掉 `$ts === false ||` 就会漏判为未过期
+        $probe = new class(app(AttachmentService::class)) extends ChunkUploadService {
+            public function stale(string $dir, int $deadline): bool
+            {
+                return $this->isStaleSession($dir, $deadline);
+            }
+        };
+
+        $this->assertTrue($probe->stale($brokenDir, 0), 'ts 不可解析必须判定为过期');
+        $this->assertFalse($probe->stale($freshDir, 0), 'ts 有效的目录不得误判为过期');
+    }
+
+    public function test_init_meta损坏的会话在再次初始化时被重建(): void
+    {
+        $identifier = $this->trackSession($this->fakeIdentifier('a6'));
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+        $chunkSize = $this->service()->calculateChunkSize('video');
+
+        // meta.json 被写坏成非法 JSON：init 不得因此崩溃，也不得复用目录内的旧分片，
+        // 必须当作全新会话重建并重写 meta.json
+        File::makeDirectory($dir, 0755, true, true);
+        File::put($dir.'/meta.json', 'truncated');
+        File::put($dir.'/0.part', 'x');
+
+        $result = $this->service()->init('movie.mp4', $chunkSize * 2, $identifier);
+
+        $this->assertSame(0, $result['code']);
+        $this->assertSame([], $result['data']['uploaded']);
+        $this->assertFileDoesNotExist($dir.'/0.part');
+
+        $meta = json_decode(File::get($dir.'/meta.json'), true);
+        $this->assertSame('movie.mp4', $meta['name']);
+        $this->assertSame(2, $meta['total_chunks']);
+    }
+
+    public function test_readMeta_meta非数组时返回null(): void
+    {
+        $identifier = $this->trackSession($this->fakeIdentifier('a7'));
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+        File::makeDirectory($dir, 0755, true, true);
+
+        // 必须直接探测 readMeta：init 首行的 cleanupStale 会先把 meta 损坏的目录当僵尸
+        // 删掉，readMeta 随后因文件不存在直接返回 null，is_array 守卫在集成路径上不可达
+        $probe = new class(app(AttachmentService::class)) extends ChunkUploadService {
+            public function read(string $uploadId): ?array
+            {
+                return $this->readMeta($uploadId);
+            }
+        };
+
+        // 非法 JSON 与「合法 JSON 但为标量」两类损坏形态。缺了 is_array 守卫时，
+        // 标量会被原样返回并撞上 ?array 返回类型抛 TypeError（实测 PHP 8.3），
+        // 故本用例可捕获该变异；'[]' 属合法数组，交由 isSameSession 的字段比对兜住
+        foreach (['truncated', '"oops"', '123'] as $corrupted) {
+            File::put($dir.'/meta.json', $corrupted);
+            $this->assertNull($probe->read($identifier), "meta 内容 [{$corrupted}] 应返回 null");
+        }
+    }
+
+    public function test_init_续传时以meta记录的分片参数为权威(): void
+    {
+        $identifier = $this->trackSession($this->fakeIdentifier('a8'));
+        $chunkSize = $this->service()->calculateChunkSize('video');
+        $size = $chunkSize * 4;
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+
+        $this->service()->init('movie.mp4', $size, $identifier);
+
+        // 模拟两次 init 之间运维调小了 PHP 上传限制：post_max_size / upload_max_filesize
+        // 同为 4MB → safeChunkMb = floor(4MB * 0.5 / 1MB) = 2 → video 取 min(2, 4) = 2MB，
+        // 与建会话时的 4MB 不同，用于验证响应不会跟着漂移
+        $shrunk = new class(app(AttachmentService::class)) extends ChunkUploadService {
+            protected function phpLimitBytes(): array
+            {
+                return [4 * 1048576, 4 * 1048576];
+            }
+        };
+
+        $result = $shrunk->init('movie.mp4', $size, $identifier);
+
+        $this->assertSame(0, $result['code']);
+        // 响应必须与 meta.json 一致：saveChunk / complete 一律以 meta.json 为权威，
+        // 若这里返回新算的 2MB，前端按 2MB 切片会与磁盘上已落的 4MB 分片错位，用户白传
+        $meta = json_decode(File::get($dir.'/meta.json'), true);
+        $this->assertSame($chunkSize, $result['data']['chunk_size']);
+        $this->assertSame(4, $result['data']['total_chunks']);
+        $this->assertSame($meta['chunk_size'], $result['data']['chunk_size']);
+        $this->assertSame($meta['total_chunks'], $result['data']['total_chunks']);
     }
 }

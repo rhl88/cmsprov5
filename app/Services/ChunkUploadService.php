@@ -51,6 +51,12 @@ class ChunkUploadService
      */
     protected const UPLOAD_ID_PATTERN = '/^[a-f0-9]{16,64}$/';
 
+    /** 会话元信息文件名，存于会话目录内，是续传与合并的唯一权威数据源 */
+    protected const META_FILE = 'meta.json';
+
+    /** 分片文件扩展名，分片以「序号 + 该扩展名」命名（如 0.part、10.part） */
+    protected const PART_EXTENSION = '.part';
+
     protected AttachmentService $attachmentService;
 
     public function __construct(AttachmentService $attachmentService)
@@ -191,19 +197,26 @@ class ChunkUploadService
         $existing = $this->readMeta($uploadId);
 
         if ($this->isSameSession($existing, $meta)) {
+            // 复用既有会话时必须回传 meta.json 里已落盘的分片参数，而非本次新算的值：
+            // saveChunk / complete 全程以 meta.json 为权威，两次 init 之间运维调整 PHP
+            // 上传限制会让响应与磁盘分叉，前端按新值切片必然错位，已传分片全部作废
+            $chunkSize = (int) ($existing['chunk_size'] ?? $meta['chunk_size']);
+            $totalChunks = (int) ($existing['total_chunks'] ?? $meta['total_chunks']);
             $uploaded = $this->scanUploaded($uploadId);
         } else {
             File::deleteDirectory($dir);
             File::makeDirectory($dir, 0755, true, true);
-            File::put($dir.'/meta.json', json_encode($meta, JSON_UNESCAPED_UNICODE));
+            File::put($dir.'/'.self::META_FILE, json_encode($meta, JSON_UNESCAPED_UNICODE));
+            $chunkSize = $meta['chunk_size'];
+            $totalChunks = $meta['total_chunks'];
             $uploaded = [];
         }
 
         return [
             'use_chunk' => true,
             'upload_id' => $uploadId,
-            'chunk_size' => $meta['chunk_size'],
-            'total_chunks' => $meta['total_chunks'],
+            'chunk_size' => $chunkSize,
+            'total_chunks' => $totalChunks,
             'uploaded' => $uploaded,
         ];
     }
@@ -224,8 +237,9 @@ class ChunkUploadService
     protected function scanUploaded(string $uploadId): array
     {
         $indexes = [];
-        foreach (glob($this->sessionDir($uploadId).'/*.part') ?: [] as $path) {
-            $indexes[] = (int) basename($path, '.part');
+        $pattern = $this->sessionDir($uploadId).'/*'.self::PART_EXTENSION;
+        foreach (glob($pattern) ?: [] as $path) {
+            $indexes[] = (int) basename($path, self::PART_EXTENSION);
         }
         sort($indexes);
 
@@ -241,7 +255,7 @@ class ChunkUploadService
             return null;
         }
 
-        $path = $this->sessionDir($uploadId).'/meta.json';
+        $path = $this->sessionDir($uploadId).'/'.self::META_FILE;
         if (! is_file($path)) {
             return null;
         }
@@ -284,7 +298,7 @@ class ChunkUploadService
      */
     protected function isStaleSession(string $dir, int $deadline): bool
     {
-        $path = $dir.'/meta.json';
+        $path = $dir.'/'.self::META_FILE;
         if (! is_file($path)) {
             return true;   // 无元信息的孤儿目录直接回收
         }
