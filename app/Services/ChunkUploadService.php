@@ -42,6 +42,15 @@ class ChunkUploadService
      */
     protected const ORPHAN_GRACE_SECONDS = 60;
 
+    /**
+     * 会话活跃时间的刷新节流窗口（秒）
+     *
+     * saveChunk 每次落盘都要刷新 meta.json 的 mtime（僵尸判定的唯一判据），但上千片的大文件
+     * 逐片 stat + touch 纯属浪费 syscall，故距上次刷新不足该时长时跳过。
+     * 取值须显著小于 SESSION_TTL（这里是 1 天的 1/1440），避免被误回收。
+     */
+    protected const ACTIVITY_REFRESH_SECONDS = 60;
+
     /** 各类型分片大小上限（MB），平衡片数与单请求开销 */
     protected const CATEGORY_CHUNK_CAP_MB = [
         'image' => 2,
@@ -126,6 +135,101 @@ class ChunkUploadService
     }
 
     /**
+     * 接收并落盘单个分片
+     *
+     * 幂等：同一序号重复上传直接覆盖，不报错、不重复计数——这是断点续传与前端自动重试的
+     * 基础（重试可能发生在上一次已成功但响应丢失时）。
+     *
+     * 所有校验一律以 meta.json 为权威（不按 size / chunk_size 重算，重算受运行期 ini 漂移
+     * 影响），且全部通过后才 move()，越界与超限一律不落盘。
+     * 本方法不调 cleanupStale：僵尸回收只在 init() 时顺带执行。
+     *
+     * @return array ApiResponse 结构；成功时 data 含 received（已落盘分片数）
+     */
+    public function saveChunk(string $uploadId, int $index, UploadedFile $chunk): array
+    {
+        $meta = $this->readMeta($uploadId);
+        if ($meta === null) {
+            // 禁止自动重建 meta：重建会拿到与已落盘分片不一致的 chunk_size，合并必然错位。
+            // 让前端重走 init()，由 init 的 meta 校验决定复用还是作废旧目录
+            return ApiResponse::error(40201, '上传会话已过期，请重新开始');
+        }
+
+        if (! $this->isChunkIndexInRange($index, $meta)) {
+            return ApiResponse::error(40201, '分片序号超出范围');
+        }
+
+        if (! $this->isChunkSizeAllowed($index, $meta, $chunk->getSize())) {
+            return ApiResponse::error(40201, '分片体积超出限制');
+        }
+
+        $dir = $this->sessionDir($uploadId);
+        // 只允许「序号.part」这一种命名：scanUploaded() 用 (int) basename() 强转，
+        // 任何旁支文件名都会被静默算成某个序号的分片
+        $chunk->move($dir, $index.self::PART_EXTENSION);
+        $this->refreshSessionActivity($dir.'/'.self::META_FILE);
+
+        return ApiResponse::success(['received' => count($this->scanUploaded($uploadId))]);
+    }
+
+    /**
+     * 校验分片序号是否落在 meta 记录的总片数内
+     *
+     * 序号是 saveChunk 新引入的攻击面：init 靠 UPLOAD_ID_PATTERN 挡目录穿越，序号没有
+     * 任何格式约束，且直接参与落盘文件名。故先以参数类型强转为整型，再以 meta 的
+     * total_chunks 为权威判定，任何 meta 缺字段/为 0 的情况一律判越界（保守拒绝）。
+     */
+    protected function isChunkIndexInRange(int $index, array $meta): bool
+    {
+        $totalChunks = (int) ($meta['total_chunks'] ?? 0);
+
+        return $index >= 0 && $index < $totalChunks;
+    }
+
+    /**
+     * 校验分片体积不超过 meta 记录的 chunk_size
+     *
+     * 末片豁免：末片承载余数字节，天然小于 chunk_size（前端按 chunk_size 切片，最后一片
+     * 只切到文件尾）。若末片也按 chunk_size 强制要求，最后一传永远失败，用户卡在 99%。
+     */
+    protected function isChunkSizeAllowed(int $index, array $meta, int $size): bool
+    {
+        if ($index === (int) ($meta['total_chunks'] ?? 0) - 1) {
+            return true;
+        }
+
+        return $size <= (int) ($meta['chunk_size'] ?? 0);
+    }
+
+    /**
+     * 刷新会话活跃时间：touch meta.json 并保持其 mtime 新鲜
+     *
+     * 僵尸判定 isStaleSession() 只读 meta.json 的文件 mtime；写 N.part 只刷新**目录**的
+     * mtime，而目录 mtime 仅在「孤儿目录」分支被读。因此不 touch 的话，一次持续超过
+     * SESSION_TTL 的活跃上传，仍会在别的用户 init() 顺带回收时被整体删除。
+     *
+     * 节流：距上次刷新不足 ACTIVITY_REFRESH_SECONDS 时跳过，避免上千分片每片一次 syscall。
+     * 时间源统一用 now()->timestamp（与 cleanupStale 一致），TTL 相关行为才可被测试时钟覆盖。
+     */
+    protected function refreshSessionActivity(string $metaPath): void
+    {
+        $mtime = $this->lastModified($metaPath);
+
+        // 读不到 mtime 说明 meta.json 已被并发删除（或 stat 瞬时失败）：本轮跳过、下次分片
+        // 再试。绝不能对不存在的路径 touch——那会创建 0 字节的 meta.json，把会话变成
+        // 永远无法解析、却因 mtime 新鲜而永不回收的残骸
+        if ($mtime === false || now()->timestamp - $mtime <= self::ACTIVITY_REFRESH_SECONDS) {
+            return;
+        }
+
+        // touch 失败（ACL 拒绝等）不影响本次分片已成功落盘，下次分片会再试，故抑制告警
+        @touch($metaPath);
+
+        // 同进程内后续 filemtime 会命中 stat 缓存里的旧值，必须清缓存
+        clearstatcache(true, $metaPath);
+    }
+
+    /**
      * 由文件名解析类型；扩展名缺失或不在任何白名单内返回 null
      *
      * 复用 AttachmentService::getCategoryByExtension()，确保分片通道与单请求通道
@@ -192,9 +296,8 @@ class ChunkUploadService
      * 僵尸判定一律以 meta.json 的**文件 mtime** 为准，切勿把 ts 改回判据：一次上传若持续
      * 超过 SESSION_TTL，期间任何用户的 init 都会顺带把这个正在传输的会话当僵尸删掉。
      *
-     * 契约（跨任务依赖，本轮未实现）：任务 4 的 saveChunk 每次分片落盘后必须 touch
-     * meta.json 刷新其 mtime，活跃会话才不会随时间推移被判为僵尸。在该 touch 落地前，
-     * 持续超过 SESSION_TTL 的活跃上传仍会被误判回收——这是已知中间状态，不是已修复项。
+     * 契约：saveChunk 每次分片落盘后由 refreshSessionActivity() 按节流 touch meta.json
+     * 刷新其 mtime（已实现），活跃会话才不会随时间推移被判为僵尸。
      */
     protected function buildMeta(array $base, int $chunkSize): array
     {
@@ -325,10 +428,8 @@ class ChunkUploadService
      * 判断单个会话目录是否已过期（判据是「距今多久没有活动」，不是「创建了多久」）
      *
      * 一律读文件 mtime，不读 meta.json 里的 ts 字段：ts 是创建时间，长耗时上传
-     * （持续超过 SESSION_TTL）会被误判为僵尸，把正在传的分片全删掉。改用 mtime 后
-     * 判据本身无需 touch，但「活跃会话的 mtime 保持新鲜」依赖任务 4 的 saveChunk
-     * 每次落盘 touch meta.json（跨任务依赖，本轮未实现）；在其落地前，长耗时上传
-     * 仍可能被误判回收。
+     * （持续超过 SESSION_TTL）会被误判为僵尸，把正在传的分片全删掉。「活跃会话的
+     * mtime 保持新鲜」由 saveChunk → refreshSessionActivity() 负责 touch（已实现）。
      *
      * @param int $now 当前时间戳，由调用方传入以便测试精确控制时间源
      */

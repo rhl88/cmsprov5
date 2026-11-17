@@ -6,6 +6,7 @@ use App\Models\AdminUser;
 use App\Services\AttachmentService;
 use App\Services\ChunkUploadService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
@@ -611,5 +612,177 @@ class AttachmentChunkUploadTest extends TestCase
         $this->assertSame(4, $result['data']['total_chunks']);
         $this->assertSame($meta['chunk_size'], $result['data']['chunk_size']);
         $this->assertSame($meta['total_chunks'], $result['data']['total_chunks']);
+    }
+
+    /**
+     * 构造一个 testMode 的分片文件（模拟真实 HTTP 上传的单个分片）
+     *
+     * 临时文件放 storage/framework/testing/（Laravel 测试常规目录）。testMode=true 让
+     * move() 走 rename 而非 move_uploaded_file，无需真实 HTTP 请求即可覆盖落盘路径。
+     */
+    protected function fakeChunk(int $bytes, string $content = 'x'): UploadedFile
+    {
+        $path = storage_path('framework/testing/chunk-'.uniqid('', true).'.part');
+        File::makeDirectory(dirname($path), 0755, true, true);
+        File::put($path, str_repeat($content, $bytes));
+
+        return new UploadedFile($path, basename($path), 'application/octet-stream', null, true);
+    }
+
+    /**
+     * 真实走 init() 建立一个 total_chunks 片的会话，返回 [identifier, chunkSize]
+     *
+     * 不复用 writeSessionMeta()：它写的是最小合法 meta（1 片 / 100 字节），与多分片场景
+     * 不自洽。本方法会真实建目录，故内部必须 trackSession 登记，否则 tearDown 清不掉。
+     */
+    protected function createSessionFor(string $name, string $category, int $chunks, string $suffix): array
+    {
+        $identifier = $this->trackSession($this->fakeIdentifier($suffix));
+        $chunkSize = $this->service()->calculateChunkSize($category);
+        $this->service()->init($name, $chunkSize * $chunks, $identifier);
+
+        return [$identifier, $chunkSize];
+    }
+
+    public function test_saveChunk_落盘为序号命名的part文件(): void
+    {
+        [$identifier] = $this->createSessionFor('movie.mp4', 'video', 3, 'ae');
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+
+        // 100 字节即可：本用例只验证落盘与命名，不验证字节内容，避免无谓的 MB 级磁盘 I/O
+        $result = $this->service()->saveChunk($identifier, 1, $this->fakeChunk(100));
+
+        $this->assertSame(0, $result['code']);
+        $this->assertSame(1, $result['data']['received']);
+        $this->assertFileExists($dir.'/1.part');
+
+        // 只允许「序号.part」这一种命名：scanUploaded() 用 (int) basename() 强转，
+        // 出现 1.part.bak 之类的旁支文件名同样会被当成 1 号片，必须锁死命名
+        $this->assertSame(
+            ['1'],
+            array_map(fn ($path) => basename($path, '.part'), glob($dir.'/*.part') ?: [])
+        );
+    }
+
+    public function test_saveChunk_重复上传同一序号幂等覆盖(): void
+    {
+        [$identifier, $chunkSize] = $this->createSessionFor('movie.mp4', 'video', 3, 'af');
+
+        $this->service()->saveChunk($identifier, 0, $this->fakeChunk($chunkSize, 'a'));
+        $result = $this->service()->saveChunk($identifier, 0, $this->fakeChunk($chunkSize, 'b'));
+
+        $this->assertSame(0, $result['code']);
+        $this->assertSame(1, $result['data']['received']);   // 仍只算 1 片，未重复计数
+        // 覆盖而非追加：前端重试可能发生在「上一次已成功但响应丢失」时，内容须整片替换
+        $this->assertSame(
+            str_repeat('b', $chunkSize),
+            File::get(storage_path('app/upload-chunks/'.$identifier.'/0.part'))
+        );
+    }
+
+    public function test_saveChunk_拒绝不存在的会话(): void
+    {
+        // 本用例不应建目录，登记仅作防御性清理（trackSession 本身无磁盘副作用）
+        $identifier = $this->trackSession($this->fakeIdentifier('b0'));
+
+        $result = $this->service()->saveChunk($identifier, 0, $this->fakeChunk(1024));
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertStringContainsString('会话已过期', $result['message']);
+        $this->assertDirectoryDoesNotExist(storage_path('app/upload-chunks/'.$identifier));
+    }
+
+    public function test_saveChunk_拒绝越界序号(): void
+    {
+        [$identifier] = $this->createSessionFor('movie.mp4', 'video', 3, 'b1');
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+
+        // 上界 3 与负数各取一侧：只挡上界会放过 -1，而负数/异常序号是路径拼接的攻击面
+        $tooBig = $this->service()->saveChunk($identifier, 3, $this->fakeChunk(100));
+        $negative = $this->service()->saveChunk($identifier, -1, $this->fakeChunk(100));
+
+        $this->assertSame(40201, $tooBig['code']);
+        $this->assertSame(40201, $negative['code']);
+        $this->assertSame([], glob($dir.'/*.part') ?: []);
+    }
+
+    public function test_saveChunk_拒绝超出chunk_size的非末片(): void
+    {
+        // image 档分片 2MB，2 片共 4MB 未超 5MB 限额；用 image 减少构造大文件的 I/O
+        [$identifier, $chunkSize] = $this->createSessionFor('a.png', 'image', 2, 'b2');
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+
+        $result = $this->service()->saveChunk($identifier, 0, $this->fakeChunk($chunkSize + 1));
+
+        $this->assertSame(40201, $result['code']);
+        // 超限必须在校验阶段拒绝、不得落盘：先落盘再删会让恶意分片把磁盘拖爆
+        $this->assertFileDoesNotExist($dir.'/0.part');
+    }
+
+    public function test_saveChunk_末片允许小于chunk_size(): void
+    {
+        [$identifier] = $this->createSessionFor('movie.mp4', 'video', 3, 'b3');
+
+        // 末片承载余数字节，必然小于 chunk_size：若校验写成「必须等于 chunk_size」，
+        // 最后一传永远失败，用户卡在 99% 无法完成
+        $result = $this->service()->saveChunk($identifier, 2, $this->fakeChunk(100));
+
+        $this->assertSame(0, $result['code']);
+        $this->assertFileExists(storage_path('app/upload-chunks/'.$identifier.'/2.part'));
+    }
+
+    public function test_saveChunk_落盘后刷新meta的mtime避免活跃会话被判僵尸(): void
+    {
+        [$identifier] = $this->createSessionFor('movie.mp4', 'video', 3, 'b4');
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+        $metaPath = $dir.'/meta.json';
+
+        // 模拟「该会话已 25 小时没有活动」：只改 mtime 不动内容（touchPath 内部已清 stat 缓存）。
+        // 若不刷新，下一次任意用户的 init 触发 cleanupStale 就会把仍在传输的会话删掉
+        $this->touchPath($metaPath, now()->subHours(25)->timestamp);
+
+        $result = $this->service()->saveChunk($identifier, 0, $this->fakeChunk(100));
+        $this->assertSame(0, $result['code']);
+
+        clearstatcache(true, $metaPath);
+        $this->assertGreaterThan(now()->subMinute()->timestamp, filemtime($metaPath));
+
+        // 行为级验证：随后任一 init 触发的回收必须保留该会话（saveChunk 自身不调 cleanupStale）
+        $this->service()->init('x.png', 1024, $this->fakeIdentifier('b6'));
+        $this->assertDirectoryExists($dir, '刚落盘分片的会话不得被当僵尸回收');
+    }
+
+    public function test_saveChunk_节流窗口内不重复刷新meta的mtime(): void
+    {
+        [$identifier] = $this->createSessionFor('movie.mp4', 'video', 3, 'b7');
+        $metaPath = storage_path('app/upload-chunks/'.$identifier.'/meta.json');
+
+        // 30 秒前刚刷新过：仍在节流窗口内，本次落盘不得再 touch。
+        // 上千片的大文件若每片都 stat + touch，纯属浪费 syscall
+        $recent = now()->subSeconds(30)->timestamp;
+        $this->touchPath($metaPath, $recent);
+
+        $this->service()->saveChunk($identifier, 0, $this->fakeChunk(100));
+
+        clearstatcache(true, $metaPath);
+        $this->assertSame($recent, filemtime($metaPath));
+    }
+
+    public function test_saveChunk_meta损坏时返回业务错误码而非500(): void
+    {
+        $identifier = $this->trackSession($this->fakeIdentifier('b8'));
+        $dir = storage_path('app/upload-chunks/'.$identifier);
+        $metaPath = $dir.'/meta.json';
+
+        // saveChunk 不调 cleanupStale，并发写入可能让 meta.json 停留在非法 JSON / 标量上。
+        // 缺 readMeta 的 is_array 守卫时，标量会撞上 ?array 返回类型抛 TypeError → 500
+        File::makeDirectory($dir, 0755, true, true);
+        File::put($metaPath, '"oops"');
+
+        $result = $this->service()->saveChunk($identifier, 0, $this->fakeChunk(100));
+
+        $this->assertSame(40201, $result['code']);
+        $this->assertStringContainsString('会话已过期', $result['message']);
+        $this->assertFileDoesNotExist($dir.'/0.part');
     }
 }
