@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AdminRole;
 use App\Models\AdminUser;
 use App\Models\Attachment;
 use App\Services\AttachmentService;
@@ -42,6 +43,14 @@ class AttachmentChunkUploadTest extends TestCase
             'name' => '测试管理员',
             'status' => 1,
         ]);
+
+        // 真实后台的超管拥有全部权限；分片接口复用 admin.attachment.upload，
+        // 测试夹具必须提供等价授权，否则三接口会因权限闸门返回 403
+        $this->admin->roles()->attach(AdminRole::create([
+            'name' => '超级管理员',
+            'code' => 'super_admin',
+            'status' => 1,
+        ])->id);
 
         $this->seedUploadConfig();
     }
@@ -940,6 +949,25 @@ class AttachmentChunkUploadTest extends TestCase
         // auth:admin 中间件的 JSON 渲染固定为 401 + 40003，见 bootstrap/app.php
         $response->assertStatus(401);
         $this->assertSame(40003, $response->json('code'));
+    }
+
+    public function test_chunk_接口无上传权限被拒绝(): void
+    {
+        $viewer = AdminUser::create([
+            'username' => 'viewer',
+            'password' => Hash::make('password'),
+            'name' => '只读管理员',
+            'status' => 1,
+        ]);
+
+        $response = $this->actingAs($viewer, 'admin')->postJson('/api/admin/attachments/chunk/init', [
+            'name' => 'movie.mp4', 'size' => 104857600, 'identifier' => $this->fakeIdentifier('26'),
+        ]);
+
+        // 分片接口必须复用既有 admin.attachment.upload 权限，
+        // 不能因中间件按 URI 推导出的权限码未登记在权限表而被放行
+        $response->assertStatus(403);
+        $this->assertSame(40301, $response->json('code'));
     }
 
     public function test_chunk_init_缺参数返回校验错误(): void

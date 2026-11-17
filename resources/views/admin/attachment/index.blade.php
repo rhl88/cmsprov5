@@ -600,7 +600,10 @@
                 $.ajax({
                     url: url, type: 'POST', data: data, dataType: 'json',
                     success: function (res) { resolve(res); },
-                    error: function (xhr) { reject(new Error('请求失败（HTTP ' + xhr.status + '）')); }
+                    error: function (xhr) {
+                        var msg = xhr.responseJSON && xhr.responseJSON.message;
+                        reject(new Error(msg || ('请求失败（HTTP ' + xhr.status + '）')));
+                    }
                 });
             });
         }
@@ -778,8 +781,12 @@
                     formData.append('chunk', blob, 'chunk_' + index + '.part');
 
                     await postChunk(CHUNK_API_UPLOAD, formData, function (loaded) {
-                        // 单片已传字节不得超过该片实际大小，否则总进度会虚高甚至超过 100%
-                        item.loadedMap[index] = Math.min(loaded, chunkBytesOf(item, index));
+                        // 单片已传字节不得超过该片实际大小，否则总进度会虚高甚至超过 100%；
+                        // 取高水位保证重试时总进度只前进不后退（规格要求进度持续递增）
+                        item.loadedMap[index] = Math.max(
+                            item.loadedMap[index] || 0,
+                            Math.min(loaded, chunkBytesOf(item, index))
+                        );
                         item.speed = item.speedMeter(sumLoaded(item));
                         renderProgress(item);
                     });
@@ -790,7 +797,6 @@
                     return;
                 } catch (err) {
                     if (attempt === CHUNK_MAX_RETRY) throw err;
-                    item.loadedMap[index] = 0;
                     renderProgress(item);
                     await new Promise(function (resolve) { setTimeout(resolve, delay); });
                     delay *= 2;
@@ -875,6 +881,9 @@
             item.speed = 0;
             renderProgress(item);
 
+            // 用户在合并前关闭弹窗即视为放弃：不再调用 complete，避免已放弃的文件继续入库
+            if (item.runId !== uploadRunSeq) throw new Error('已取消上传');
+
             var completeRes = await postForm(CHUNK_API_COMPLETE, {
                 _token: window.csrf_token, upload_id: item.uploadId, name: item.file.name,
                 group_id: groupId || '', app_id: appId || ''
@@ -947,6 +956,7 @@
                 if (runId !== uploadRunSeq) return;
                 var item = pendingItems[i];
                 try {
+                    item.runId = runId;
                     await processItem(item, groupId, appId);
                     item.status = '已完成';
                     item.speed = 0;
@@ -984,7 +994,10 @@
             }
 
             if (hasPaused) {
-                // 有可续传的文件：保留弹窗，露出「继续上传」按钮
+                // 有可续传的文件：保留弹窗，露出「继续上传」按钮；
+                // 已成功入库的附件仍要刷新列表，否则需手动刷新才可见
+                table.reload('att-table');
+                loadGroups();
                 $('#resumeUpload').show();
                 $('#submitUpload').removeClass('layui-btn-disabled').prop('disabled', false).text('重试失败项');
                 layer.msg(failedList.length + ' 个文件上传中断，可点击「继续上传」从断点续传', { icon: 2, time: 4000 });

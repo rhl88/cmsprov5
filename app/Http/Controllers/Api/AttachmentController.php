@@ -119,6 +119,10 @@ class AttachmentController extends Controller
      */
     public function chunkInit(Request $request, ChunkUploadService $chunkUploadService): JsonResponse
     {
+        if ($denied = $this->ensureCanUpload($request)) {
+            return $denied;
+        }
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'size' => 'required|integer|min:1',
@@ -152,6 +156,10 @@ class AttachmentController extends Controller
      */
     public function chunkUpload(Request $request, ChunkUploadService $chunkUploadService): JsonResponse
     {
+        if ($denied = $this->ensureCanUpload($request)) {
+            return $denied;
+        }
+
         $validated = $request->validate([
             'upload_id' => 'required|string|max:64',
             'chunk_index' => 'required|integer|min:0',
@@ -185,6 +193,10 @@ class AttachmentController extends Controller
      */
     public function chunkComplete(Request $request, ChunkUploadService $chunkUploadService): JsonResponse
     {
+        if ($denied = $this->ensureCanUpload($request)) {
+            return $denied;
+        }
+
         $validated = $request->validate([
             'upload_id' => 'required|string|max:64',
             'name' => 'required|string|max:255',
@@ -216,6 +228,30 @@ class AttachmentController extends Controller
                 'timestamp' => time(),
             ]);
         }
+    }
+
+    /**
+     * 分片三接口的权限闸门
+     *
+     * CheckPermission 中间件按 URI 推导权限码（admin.attachment.chunk.*），
+     * 该码未登记在 admin_permissions 表中时会被直接放行。这里显式复用既有的
+     * 「上传附件」权限，避免分片接口绕过单请求上传通道的权限控制。
+     *
+     * 注意：不能使用 abort(403)，框架兜底的 Throwable 渲染器会把未被前面
+     * 回调匹配的 HttpException 统一转成 500，必须直接返回统一结构的响应。
+     */
+    private function ensureCanUpload(Request $request): ?JsonResponse
+    {
+        if ($request->user('admin')?->hasPermission('admin.attachment.upload')) {
+            return null;
+        }
+
+        return response()->json([
+            'code' => 40301,
+            'message' => '无附件上传权限',
+            'data' => null,
+            'timestamp' => time(),
+        ], 403);
     }
 
     public function show(int $id): JsonResponse
