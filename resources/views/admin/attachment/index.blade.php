@@ -56,6 +56,33 @@
     .upload-total-bar .total-text { display: flex; justify-content: space-between; }
     .upload-total-bar .progress-bar { height: 8px; background: #dceee0; border-radius: 4px; overflow: hidden; margin-top: 6px; }
     .upload-total-bar .progress-bar .progress-inner { height: 100%; width: 0; background: #16b777; transition: width .2s; }
+    /* 上传弹窗（表格化新样式）：与替换弹窗共用的 .upload-zone/.upload-file-list 旧样式互不影响 */
+    .upload-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .upload-toolbar .toolbar-left { display: flex; align-items: center; }
+    .upload-toolbar .toolbar-left .layui-btn { border-radius: 0; }
+    .upload-toolbar .toolbar-left .layui-btn:first-child { border-radius: 2px 0 0 2px; }
+    .upload-toolbar .toolbar-left .layui-btn:last-child { border-radius: 0 2px 2px 0; padding: 0 8px; }
+    .upload-dropzone { border: 2px dashed #ddd; border-radius: 8px; min-height: 240px; display: flex; align-items: center; justify-content: center; color: #999; font-size: 14px; transition: border-color .2s, background .2s; }
+    .upload-dropzone:hover, .upload-dropzone.dragover { border-color: #16b777; background: #f0faf2; }
+    .upload-list-wrap { display: none; border: 2px dashed #ddd; border-radius: 8px; overflow: hidden; }
+    .upload-list-wrap.dragover { border-color: #16b777; background: #f0faf2; }
+    .upload-list-wrap .list-scroll { max-height: 280px; overflow-y: auto; }
+    .upload-stats { display: none; padding: 8px 12px; background: #f0faf2; color: #16b777; font-size: 13px; }
+    .upload-stats .stat-divider { display: inline-block; width: 1px; height: 12px; background: #b7e3c2; margin: 0 10px; vertical-align: middle; }
+    .upload-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .upload-table th, .upload-table td { padding: 8px 12px; text-align: left; border-bottom: 1px solid #f0f0f0; }
+    .upload-table th { background: #fafafa; color: #666; font-weight: 500; white-space: nowrap; }
+    .upload-table .col-name .file-ico { color: #999; margin-right: 6px; }
+    .upload-table .col-name .name-text { display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+    .upload-table .col-size { color: #999; width: 90px; white-space: nowrap; }
+    .upload-table .col-status { width: 110px; white-space: nowrap; color: #999; }
+    .upload-table .col-status.done { color: #16b777; }
+    .upload-table .col-status.fail { color: #ff5722; }
+    .upload-table .col-op { width: 70px; white-space: nowrap; }
+    .upload-table .col-op .op-link { color: #16b777; cursor: pointer; }
+    .upload-table .row-done td { background: #f0faf2; }
+    .upload-table.all-done .col-op { display: none; }
+    .upload-footer { text-align: right; padding-top: 10px; border-top: 1px solid #f0f0f0; margin-top: 12px; }
     .att-preview { width: 36px; height: 36px; object-fit: cover; border-radius: 4px; border: 1px solid #eee; }
     .att-file-icon { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 4px; background: #f5f5f5; color: #999; font-size: 20px; }
     .att-name { display: flex; align-items: center; gap: 8px; }
@@ -518,6 +545,10 @@
         var uploadItems = [];
         var uploadRunning = false;
         var uploadRunSeq = 0;   // 上传队列运行序号：关闭弹窗即自增，使仍在跑的旧队列失效
+        var uploadCfg = null;   // 上传设置缓存（文件图标按扩展名分类用）
+        var uploadStatsMode = '';   // 统计条模式：'' 隐藏 / 'running' 上传中 / 'done' 完成
+        var uploadStartedAt = 0;    // 本轮上传开始时间戳（毫秒），完成统计的耗时基准
+        var uploadEndedAt = 0;      // 本轮上传结束时间戳（毫秒）
 
         function formatBytes(bytes) {
             if (!bytes) return '0B';
@@ -616,9 +647,10 @@
          * - X-Requested-With / Accept：缺它们时 Laravel 的 expectsJson() 为假，
          *   参数校验失败会返回 302 重定向而非 JSON，前端拿到空响应无从提示。
          */
-        function postChunk(url, formData, onProgress) {
+        function postChunk(url, formData, onProgress, item) {
             return new Promise(function (resolve, reject) {
                 var xhr = new XMLHttpRequest();
+                if (item) item.xhr = xhr;   // 供行级「取消」中断当前分片请求
                 xhr.open('POST', url, true);
                 xhr.setRequestHeader('X-CSRF-TOKEN', window.csrf_token);
                 xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -656,66 +688,166 @@
             return total;
         }
 
-        /** 刷新单个文件的进度行（进度条宽度、已传/总量、速度、百分比、状态） */
-        function renderProgress(item) {
-            var $row = $('#uploadFileList .upload-file-item[data-key="' + item.key + '"]');
-            if (!$row.length) return;
-
-            var loaded = sumLoaded(item);
-            var percent = item.file.size > 0 ? Math.min(100, Math.floor(loaded / item.file.size * 100)) : 0;
-            $row.find('.progress-inner').css('width', percent + '%');
-            $row.find('.progress-text').text(formatBytes(loaded) + ' / ' + formatBytes(item.file.size));
-            $row.find('.percent-text').text(percent + '%');
-            $row.find('.speed-text').text(formatSpeed(item.speed));
-
-            var statusClass = item.status === '已完成' ? 'done'
-                : (item.status === '已暂停' || item.status === '失败' ? 'paused' : '');
-            $row.find('.status-text').attr('class', 'status-text ' + statusClass).text(item.status);
-            $row.find('.resume-btn').toggle(item.status === '已暂停');
-
-            renderTotalProgress();
+        /** 内部状态 → 参考图展示文案的映射（上传中拼百分比） */
+        function statusTextOf(item, percent) {
+            switch (item.status) {
+                case '上传中': return '上传中(' + percent + '%)';
+                case '合并中': return '合并中';
+                case '已完成': return '上传成功';
+                case '已暂停': return '已暂停';
+                case '失败': return '上传失败';
+                default: return '等待上传';   // 等待中、计算校验中
+            }
         }
 
-        /** 顶部总进度：所有文件已传字节 / 所有文件总字节 */
-        function renderTotalProgress() {
-            var loaded = 0, total = 0;
-            uploadItems.forEach(function (item) {
-                total += item.file.size;
-                loaded += item.status === '已完成' ? item.file.size : sumLoaded(item);
-            });
+        /** 状态列配色：成功绿、暂停/失败红、其余灰 */
+        function statusClassOf(item) {
+            if (item.status === '已完成') return 'done';
+            if (item.status === '已暂停' || item.status === '失败') return 'fail';
+            return '';
+        }
 
-            var percent = total > 0 ? Math.min(100, Math.floor(loaded / total * 100)) : 0;
-            $('#uploadTotalBar').toggle(uploadItems.length > 0);
-            $('#totalText').text('总进度：' + formatBytes(loaded) + ' / ' + formatBytes(total));
-            $('#totalPercent').text(percent + '%');
-            $('#totalProgressInner').css('width', percent + '%');
+        /** 操作列：已完成无操作；已暂停可续传；失败可移除；其余可取消 */
+        function renderRowOp($row, item) {
+            var html = '';
+            if (item.status === '已暂停') {
+                html = '<span class="op-link resume-btn" data-key="' + item.key + '">续传</span>';
+            } else if (item.status === '失败') {
+                html = '<span class="op-link file-cancel" data-key="' + item.key + '">移除</span>';
+            } else if (item.status !== '已完成') {
+                html = '<span class="op-link file-cancel" data-key="' + item.key + '">取消</span>';
+            }
+            $row.find('.col-op').html(html);
+        }
+
+        /** 刷新单个文件的表格行（状态文案、行高亮、操作列），并联动统计条 */
+        function renderProgress(item) {
+            var $row = $('#uploadFileList tr[data-key="' + item.key + '"]');
+            if (!$row.length) { renderStatsBar(); return; }
+
+            var loaded = sumLoaded(item);
+            var percent = item.file.size > 0
+                ? Math.min(100, Math.floor(loaded / item.file.size * 100)) : 0;
+
+            $row.find('.col-status')
+                .attr('class', 'col-status ' + statusClassOf(item))
+                .text(statusTextOf(item, percent));
+            $row.toggleClass('row-done', item.status === '已完成');
+            renderRowOp($row, item);
+
+            renderStatsBar();
+        }
+
+        /** 数值展示：最多保留 3 位小数并去掉末尾 0（如 8.124、23.11、4.33） */
+        function trimNum(value) {
+            return String(parseFloat(Number(value).toFixed(3)));
+        }
+
+        function statItem(label, value) {
+            return '<span class="stat-item">' + label + ': ' + value + '</span>';
+        }
+
+        function statDivider() {
+            return '<span class="stat-divider"></span>';
         }
 
         /**
-         * 重绘文件列表（含进度条骨架）
+         * 顶部统计条（参考图3/图4）：
+         * 上传中 → 总进度 | 正在上传 | 上传速度 | 预计耗时；
+         * 完成   → 上传大小 | 共耗时 | 平均上传速度 | 上传成功个数
+         */
+        function renderStatsBar() {
+            var $bar = $('#uploadStatsBar');
+            if (!$bar.length) return;
+            if (!uploadStatsMode) { $bar.hide().empty(); return; }
+
+            var loaded = 0, total = 0, speed = 0, doneCount = 0, doneBytes = 0;
+            uploadItems.forEach(function (item) {
+                total += item.file.size;
+                loaded += item.status === '已完成' ? item.file.size : sumLoaded(item);
+                if (item.status === '已完成') { doneCount++; doneBytes += item.file.size; }
+                speed += item.speed || 0;
+            });
+
+            var html;
+            if (uploadStatsMode === 'running') {
+                var percent = total > 0 ? (loaded / total * 100).toFixed(2) : '0.00';
+                var remain = speed > 0 ? trimNum((total - loaded) / speed) + '秒' : '-';
+                html = statItem('总进度', percent + '%') + statDivider()
+                    + statItem('正在上传', '(' + doneCount + '/' + uploadItems.length + ')') + statDivider()
+                    + statItem('上传速度', trimNum(speed / 1048576) + ' MB/s') + statDivider()
+                    + statItem('预计耗时', remain);
+            } else {
+                var span = (uploadEndedAt - uploadStartedAt) / 1000;
+                var avg = span > 0 ? doneBytes / span : 0;
+                html = statItem('上传大小', (doneBytes / 1048576).toFixed(2) + ' MB') + statDivider()
+                    + statItem('共耗时', trimNum(span) + '秒') + statDivider()
+                    + statItem('平均上传速度', trimNum(avg / 1048576) + ' MB/s') + statDivider()
+                    + statItem('上传成功', doneCount + '个');
+            }
+            $bar.html(html).show();
+        }
+
+        /** 按扩展名归类文件图标：图片 / 视频 / 其他 */
+        function fileIconClass(name) {
+            var ext = (name.split('.').pop() || '').toLowerCase();
+            var cfg = uploadCfg || {};
+            if ((cfg.image_extensions || []).indexOf(ext) !== -1) return 'fa-file-image-o';
+            if ((cfg.video_extensions || []).indexOf(ext) !== -1) return 'fa-file-video-o';
+            return 'fa-file-o';
+        }
+
+        /** 列表是否「全部已完成」（完成态隐藏操作列、footer 只留继续上传） */
+        function isAllDone() {
+            return uploadItems.length > 0 && uploadItems.every(function (item) {
+                return item.status === '已完成';
+            });
+        }
+
+        /**
+         * 底部按钮显隐：
+         * 上传中只显示「取消」；全部完成只显示「继续上传」；
+         * 其余状态显示「开始上传」（有暂停项时文案为「重试失败项」）
+         */
+        function renderFooter() {
+            var hasPaused = uploadItems.some(function (item) { return item.status === '已暂停'; });
+            var allDone = isAllDone();
+
+            $('#cancelUpload').toggle(uploadRunning);
+            $('#resumeUpload').toggle(!uploadRunning && (hasPaused || allDone));
+            $('#submitUpload').toggle(!uploadRunning && !allDone)
+                .text(hasPaused ? '重试失败项' : '开始上传');
+        }
+
+        /**
+         * 重绘上传弹窗主体：空列表显示拖拽区，有文件显示统计条 + 表格
          *
-         * 上传中禁止移除文件，避免正在传的分片写入已删除的上下文。
+         * 上传中禁止清空列表，避免正在传的分片写入已删除的上下文；
+         * 行级「取消」仍可中断单个文件。
          */
         function renderFileList() {
-            var $list = $('#uploadFileList');
-            if (!uploadItems.length) { $list.empty(); renderTotalProgress(); return; }
+            var hasFiles = uploadItems.length > 0;
+            $('#uploadZone').toggle(!hasFiles);
+            $('#uploadListWrap').toggle(hasFiles);
+            $('#clearListBtn').toggleClass('layui-btn-disabled', !hasFiles).prop('disabled', !hasFiles);
+            $('#uploadTable').toggleClass('all-done', isAllDone());
 
             var html = '';
             uploadItems.forEach(function (item) {
-                html += '<div class="upload-file-item" data-key="' + item.key + '">' +
-                    '<span class="file-name" title="' + escapeHtml(item.file.name) + '">' + escapeHtml(item.file.name) + '</span>' +
-                    '<span class="file-progress"><span class="progress-bar"><span class="progress-inner"></span></span></span>' +
-                    '<span class="progress-text">' + formatBytes(0) + ' / ' + formatBytes(item.file.size) + '</span>' +
-                    '<span class="status-text">' + item.status + '</span>' +
-                    '<span class="progress-text speed-text">-</span>' +
-                    '<span class="progress-text percent-text">0%</span>' +
-                    '<span class="resume-btn" style="display:none;">继续上传</span>' +
-                    (uploadRunning ? '' : '<i class="fa fa-times file-remove" data-key="' + item.key + '"></i>') +
-                    '</div>';
+                html += '<tr data-key="' + item.key + '">'
+                    + '<td class="col-name"><i class="fa ' + fileIconClass(item.file.name) + ' file-ico"></i>'
+                    + '<span class="name-text" title="' + escapeHtml(item.file.name) + '">'
+                    + escapeHtml(item.file.name) + '</span></td>'
+                    + '<td class="col-size">' + formatBytes(item.file.size) + '</td>'
+                    + '<td class="col-status">等待上传</td>'
+                    + '<td class="col-op"></td>'
+                    + '</tr>';
             });
-            $list.html(html);
+            $('#uploadFileList').html(html);
 
             uploadItems.forEach(function (item) { renderProgress(item); });
+            if (!hasFiles && uploadStatsMode !== 'running') { uploadStatsMode = ''; renderStatsBar(); }
+            renderFooter();
         }
 
         /**
@@ -773,6 +905,8 @@
             var delay = 1000;
 
             for (var attempt = 1; attempt <= CHUNK_MAX_RETRY; attempt++) {
+                // 行级取消：不再派发/重试该文件的分片，交由队列 catch 统一移除
+                if (item.cancelled) throw new Error('已取消上传');
                 try {
                     var formData = new FormData();
                     formData.append('_token', window.csrf_token);
@@ -789,14 +923,14 @@
                         );
                         item.speed = item.speedMeter(sumLoaded(item));
                         renderProgress(item);
-                    });
+                    }, item);
 
                     item.loadedMap[index] = chunkBytesOf(item, index);
                     item.speed = item.speedMeter(sumLoaded(item));
                     renderProgress(item);
                     return;
                 } catch (err) {
-                    if (attempt === CHUNK_MAX_RETRY) throw err;
+                    if (item.cancelled || attempt === CHUNK_MAX_RETRY) throw err;
                     renderProgress(item);
                     await new Promise(function (resolve) { setTimeout(resolve, delay); });
                     delay *= 2;
@@ -820,6 +954,7 @@
                     processData: false, contentType: false, dataType: 'json',
                     xhr: function () {
                         var xhr = new XMLHttpRequest();
+                        item.xhr = xhr;   // 供行级「取消」中断单请求上传
                         xhr.upload.onprogress = function (event) {
                             if (event.lengthComputable) {
                                 item.loadedMap[0] = event.loaded;
@@ -881,7 +1016,8 @@
             item.speed = 0;
             renderProgress(item);
 
-            // 用户在合并前关闭弹窗即视为放弃：不再调用 complete，避免已放弃的文件继续入库
+            // 用户在合并前关闭弹窗或行级取消即视为放弃：不再调用 complete，避免已放弃的文件继续入库
+            if (item.cancelled) throw new Error('已取消上传');
             if (item.runId !== uploadRunSeq) throw new Error('已取消上传');
 
             var completeRes = await postForm(CHUNK_API_COMPLETE, {
@@ -911,6 +1047,9 @@
             renderProgress(item);
 
             item.identifier = await calcFileIdentifier(item.file);
+
+            // 计算校验期间被行级取消：不再进入 init 与上传阶段
+            if (item.cancelled) throw new Error('已取消上传');
 
             item.status = '等待中';
             renderProgress(item);
@@ -947,14 +1086,16 @@
             if (!pendingItems.length) { layer.msg('没有需要上传的文件', { icon: 0 }); return; }
 
             uploadRunning = true;
+            uploadStartedAt = Date.now();
+            uploadStatsMode = 'running';
             renderFileList();
-            $('#submitUpload').addClass('layui-btn-disabled').prop('disabled', true);
-            $('#resumeUpload').hide();
 
             var successList = [], failedList = [];
             for (var i = 0; i < pendingItems.length; i++) {
                 if (runId !== uploadRunSeq) return;
                 var item = pendingItems[i];
+                // 行级取消或已被移出列表的文件直接跳过
+                if (item.cancelled || uploadItems.indexOf(item) === -1) continue;
                 try {
                     item.runId = runId;
                     await processItem(item, groupId, appId);
@@ -963,6 +1104,12 @@
                     renderProgress(item);
                     successList.push(item.file.name);
                 } catch (err) {
+                    // 行级取消：静默移除该文件，不计入失败
+                    if (item.cancelled) {
+                        uploadItems = uploadItems.filter(function (it) { return it.key !== item.key; });
+                        renderFileList();
+                        continue;
+                    }
                     // 分片通道失败转「已暂停」（可续传）；单请求通道失败即「失败」
                     item.status = item.uploadId ? '已暂停' : '失败';
                     item.speed = 0;
@@ -974,32 +1121,31 @@
 
             if (runId !== uploadRunSeq) return;
             uploadRunning = false;
+            uploadEndedAt = Date.now();
+            // 全部完成切「完成统计」（参考图4）；有暂停/失败则隐藏统计条等待用户处置
+            uploadStatsMode = isAllDone() ? 'done' : '';
             renderFileList();
             finishUpload(successList, failedList);
         }
 
         /**
-         * 收尾：提示结果，全部成功则关窗并刷新列表（与改造前行为一致）
+         * 收尾：全部成功不再自动关窗，保留完成统计与「继续上传」（参考图4）；
+         * 有暂停/失败项时保留弹窗供续传或重试。列表刷新照常执行。
          */
         function finishUpload(successList, failedList) {
-            var hasPaused = uploadItems.some(function (item) { return item.status === '已暂停'; });
+            // 全部被取消时无任何入库变化，不提示
+            if (successList.length === 0 && failedList.length === 0) return;
+
+            table.reload('att-table');
+            loadGroups();
 
             if (failedList.length === 0) {
-                layer.msg('上传成功', { icon: 1, time: 1500 }, function () {
-                    layer.closeAll();
-                    table.reload('att-table');
-                    loadGroups();
-                });
+                layer.msg('上传成功', { icon: 1, time: 1500 });
                 return;
             }
 
+            var hasPaused = uploadItems.some(function (item) { return item.status === '已暂停'; });
             if (hasPaused) {
-                // 有可续传的文件：保留弹窗，露出「继续上传」按钮；
-                // 已成功入库的附件仍要刷新列表，否则需手动刷新才可见
-                table.reload('att-table');
-                loadGroups();
-                $('#resumeUpload').show();
-                $('#submitUpload').removeClass('layui-btn-disabled').prop('disabled', false).text('重试失败项');
                 layer.msg(failedList.length + ' 个文件上传中断，可点击「继续上传」从断点续传', { icon: 2, time: 4000 });
                 return;
             }
@@ -1008,66 +1154,128 @@
                 return item.name + '（' + item.reason + '）';
             }).join('；');
             layer.msg('部分文件上传失败：' + names, { icon: 2, time: 4000 });
-            $('#submitUpload').removeClass('layui-btn-disabled').prop('disabled', false).text('重试失败项');
-            table.reload('att-table');
-            loadGroups();
         }
 
         function openUploadDialog() {
             loadUploadConfig(function(cfg) {
-                var imgMax = cfg.image_max_size_mb || 5;
-                var fileMax = cfg.file_max_size_mb || 20;
-                var videoMax = cfg.video_max_size_mb || 100;
-                var imgExts = (cfg.image_extensions || []).join(', ');
-                var fileExts = (cfg.file_extensions || []).join(', ');
-                var videoExts = (cfg.video_extensions || []).join(', ');
-                var hintParts = [];
-                if (imgExts) hintParts.push('图片最大' + imgMax + 'MB（' + imgExts + '）');
-                if (fileExts) hintParts.push('文件最大' + fileMax + 'MB（' + fileExts + '）');
-                if (videoExts) hintParts.push('视频最大' + videoMax + 'MB（' + videoExts + '）');
-                var hintText = hintParts.length > 0 ? hintParts.join('；') : '支持图片、文档、压缩包等';
-
-                var content = '<div style="padding:20px;">'
-                    + '<div class="upload-zone" id="uploadZone" style="position:relative;">'
-                    + '<input type="file" id="fileInput" multiple style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;cursor:pointer;z-index:1;">'
-                    + '<div style="pointer-events:none;position:relative;z-index:0;">'
-                    + '<i class="layui-icon layui-icon-upload"></i>'
-                    + '<p>将文件拖拽到此处，或点击选择文件</p>'
-                    + '<p class="upload-hint">' + hintText + '</p>'
-                    + '</div></div>'
-                    + '<div class="upload-file-list" id="uploadFileList"></div>'
-                    + '<div class="upload-total-bar" id="uploadTotalBar" style="display:none;">'
-                    + '<div class="total-text"><span id="totalText">总进度：0B / 0B</span><span id="totalPercent">0%</span></div>'
-                    + '<div class="progress-bar"><div class="progress-inner" id="totalProgressInner"></div></div>'
+                // 弹窗结构（参考图1-4）：工具栏（上传文件/上传文件夹/清空列表）
+                // + 空态拖拽区 / 文件表格（统计条 + 列表）+ 底部操作按钮
+                var content = '<div style="padding:16px 20px;">'
+                    + '<div class="upload-toolbar">'
+                    + '<div class="toolbar-left">'
+                    + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="pickFileBtn">上传文件</button>'
+                    + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="pickFolderBtn" title="上传文件夹">'
+                    + '<i class="fa fa-caret-down"></i></button>'
                     + '</div>'
-                    + '<div style="text-align:right; padding-top:10px; border-top:1px solid #f0f0f0;">'
-                    + '<button type="button" class="layui-btn layui-btn-primary layui-btn-sm" id="cancelUpload">取消</button> '
+                    + '<button type="button" class="layui-btn layui-btn-sm layui-btn-primary layui-btn-disabled" id="clearListBtn" disabled>清空列表</button>'
+                    + '</div>'
+                    + '<div class="upload-dropzone" id="uploadZone">请将需要上传的文件/文件夹拖到此处</div>'
+                    + '<div class="upload-list-wrap" id="uploadListWrap">'
+                    + '<div class="upload-stats" id="uploadStatsBar"></div>'
+                    + '<div class="list-scroll">'
+                    + '<table class="upload-table" id="uploadTable">'
+                    + '<thead><tr><th>文件名</th><th class="col-size">文件大小</th>'
+                    + '<th class="col-status">上传状态</th><th class="col-op">操作</th></tr></thead>'
+                    + '<tbody id="uploadFileList"></tbody>'
+                    + '</table></div></div>'
+                    + '<input type="file" id="fileInput" multiple style="display:none;">'
+                    + '<input type="file" id="folderInput" webkitdirectory style="display:none;">'
+                    + '<div class="upload-footer">'
+                    + '<button type="button" class="layui-btn layui-btn-sm layui-btn-primary" id="cancelUpload" style="display:none;">取消</button> '
                     + '<button type="button" class="layui-btn layui-btn-sm" id="resumeUpload" style="display:none;">继续上传</button> '
                     + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="submitUpload">开始上传</button>'
                     + '</div></div>';
 
                 uploadItems = [];
                 uploadRunning = false;
+                uploadCfg = cfg;
+                uploadStatsMode = '';
+                uploadStartedAt = 0;
+                uploadEndedAt = 0;
 
                 layer.open({
                     type: 1, title: '上传附件', area: ['660px', '600px'],
                     content: content,
                     success: function(layero) {
                         var $zone = $('#uploadZone');
+                        var $listWrap = $('#uploadListWrap');
                         var $input = $('#fileInput');
-                        var $list = $('#uploadFileList');
+                        var $folderInput = $('#folderInput');
 
-                        $zone.on('dragover', function(e) { e.preventDefault(); $zone.addClass('dragover'); });
-                        $zone.on('dragleave drop', function(e) { e.preventDefault(); $zone.removeClass('dragover'); });
-                        $zone.on('drop', function(e) {
-                            e.preventDefault();
-                            var files = e.originalEvent.dataTransfer.files;
-                            addFiles(files);
-                        });
+                        // 拖放：空态拖拽区与文件列表容器都接受投放（参考图1/图2），支持文件夹
+                        function bindDrop($el) {
+                            $el.on('dragover', function(e) { e.preventDefault(); $el.addClass('dragover'); });
+                            $el.on('dragleave drop', function(e) { e.preventDefault(); $el.removeClass('dragover'); });
+                            $el.on('drop', function(e) {
+                                e.preventDefault();
+                                collectDroppedFiles(e.originalEvent.dataTransfer, addFiles);
+                            });
+                        }
+                        bindDrop($zone);
+                        bindDrop($listWrap);
+
+                        $('#pickFileBtn').on('click', function() { $input.trigger('click'); });
+                        $('#pickFolderBtn').on('click', function() { $folderInput.trigger('click'); });
                         $input.on('change', function() {
                             addFiles(this.files);
                             this.value = '';
                         });
+                        $folderInput.on('change', function() {
+                            addFiles(this.files);
+                            this.value = '';
+                        });
+
+                        // 清空列表：仅空态可用（有文件且未在上传时），上传中禁止以免破坏在传上下文
+                        $('#clearListBtn').on('click', function () {
+                            if (uploadRunning) { layer.msg('上传进行中，请先取消上传', { icon: 0 }); return; }
+                            if (!uploadItems.length) return;
+                            uploadItems = [];
+                            uploadStatsMode = '';
+                            renderFileList();
+                        });
+
+                        /**
+                         * 读取拖放内容：优先走 DataTransferItem 的目录条目（支持文件夹递归），
+                         * 浏览器不支持时退化为 dataTransfer.files（仅平铺文件）
+                         */
+                        function collectDroppedFiles(dataTransfer, callback) {
+                            var items = dataTransfer.items;
+                            if (!items || !items.length || !items[0].webkitGetAsEntry) {
+                                callback(dataTransfer.files);
+                                return;
+                            }
+                            var entries = [];
+                            for (var i = 0; i < items.length; i++) {
+                                var entry = items[i].webkitGetAsEntry();
+                                if (entry) entries.push(entry);
+                            }
+                            var collected = [];
+                            (async function () {
+                                for (var j = 0; j < entries.length; j++) {
+                                    await collectEntryFiles(entries[j], collected);
+                                }
+                                callback(collected);
+                            })();
+                        }
+
+                        /** 递归读取目录条目，收集其中全部普通文件 */
+                        async function collectEntryFiles(entry, collected) {
+                            if (entry.isFile) {
+                                var file = await new Promise(function (resolve) { entry.file(resolve); });
+                                collected.push(file);
+                                return;
+                            }
+                            if (!entry.isDirectory) return;
+                            var reader = entry.createReader();
+                            // readEntries 单次最多返回 100 条，必须循环读到空数组为止
+                            for (;;) {
+                                var batch = await new Promise(function (resolve) { reader.readEntries(resolve); });
+                                if (!batch.length) break;
+                                for (var k = 0; k < batch.length; k++) {
+                                    await collectEntryFiles(batch[k], collected);
+                                }
+                            }
+                        }
 
                         /**
                          * 收集待传文件，并按当前上传设置做与后端一致的前置体积校验
@@ -1090,7 +1298,9 @@
                                     status: '等待中',
                                     identifier: '', uploadId: '', chunkSize: 0, totalChunks: 0,
                                     loadedMap: {}, speed: 0, error: '',
-                                    speedMeter: createSpeedMeter()
+                                    speedMeter: createSpeedMeter(),
+                                    cancelled: false,   // 行级「取消」标记
+                                    xhr: null           // 当前在途请求，取消时 abort
                                 });
                             }
                             renderFileList();
@@ -1115,9 +1325,16 @@
                             layer.closeAll();
                         });
 
-                        // 继续上传：对「已暂停」的文件重新 init，服务端会返回已收片序号，只补传缺失部分
+                        // 继续上传：完成态（参考图4）清空列表开启新一轮；
+                        // 暂停态对「已暂停」文件重新 init，服务端返回已收片序号，只补传缺失部分
                         $('#resumeUpload').on('click', function () {
                             if (uploadRunning) return;
+                            if (isAllDone()) {
+                                uploadItems = [];
+                                uploadStatsMode = '';
+                                renderFileList();
+                                return;
+                            }
                             runUploadQueue();
                         });
 
@@ -1127,15 +1344,23 @@
                             runUploadQueue();
                         });
 
-                        // 事件委托：未开始上传时允许移除待传文件
-                        $('#uploadFileList').on('click', '.file-remove', function () {
-                            if (uploadRunning) return;
+                        // 事件委托：行级「取消/移除」——上传中中止当前请求并打取消标记
+                        //（由队列 catch 统一移除）；未开始上传的直接从列表移除
+                        $('#uploadFileList').on('click', '.file-cancel', function () {
                             var key = String($(this).data('key'));
-                            uploadItems = uploadItems.filter(function (it) { return it.key !== key; });
-                            renderFileList();
+                            var target = null;
+                            uploadItems.forEach(function (it) { if (it.key === key) target = it; });
+                            if (!target || target.status === '已完成') return;
+                            if (target.status === '上传中' || target.status === '合并中' || target.status === '计算校验中') {
+                                target.cancelled = true;
+                                if (target.xhr) { try { target.xhr.abort(); } catch (err) { /* 忽略 */ } }
+                            } else {
+                                uploadItems = uploadItems.filter(function (it) { return it.key !== key; });
+                                renderFileList();
+                            }
                         });
 
-                        // 事件委托：行内「继续上传」直接续传队列
+                        // 事件委托：行内「续传」直接续传队列
                         $('#uploadFileList').on('click', '.resume-btn', function () {
                             if (!uploadRunning) runUploadQueue();
                         });
