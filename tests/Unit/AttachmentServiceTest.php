@@ -190,4 +190,64 @@ class AttachmentServiceTest extends TestCase
         Storage::disk('public_uploads')->assertExists($adminAttachment->path);
         Storage::disk('public_uploads')->assertExists($userAttachment->path);
     }
+
+    public function test_index_keyword_matches_original_and_stored_filename(): void
+    {
+        // 模拟真实上传后的数据形态：原始名 640.png，存储路径含 40 位随机重命名的存储文件名
+        $path = '2026/11/18/QNjG9VUZYVW81JaMV5eqRuhvw5B1pPJtrVrrIN5d.png';
+        Attachment::create([
+            'name' => '640.png',
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'mime_type' => 'image/png',
+            'extension' => 'png',
+            'size' => 100,
+            'category' => 'image',
+            'status' => 1,
+        ]);
+
+        // 按原始文件名搜索：命中
+        $byOriginal = $this->service->index(['keyword' => '640.png']);
+        $this->assertSame(1, $byOriginal['data']['pagination']['total']);
+
+        // 按上传后重命名的存储文件名搜索：同样命中（本次修复点）
+        $byStored = $this->service->index(['keyword' => 'QNjG9VUZYVW81JaMV5eqRuhvw5B1pPJtrVrrIN5d.png']);
+        $this->assertSame(1, $byStored['data']['pagination']['total']);
+        $this->assertSame('640.png', $byStored['data']['items'][0]->name);
+
+        // 均不匹配时无结果
+        $byMiss = $this->service->index(['keyword' => 'not-exists.png']);
+        $this->assertSame(0, $byMiss['data']['pagination']['total']);
+    }
+
+    public function test_index_keyword_combines_with_category_filter(): void
+    {
+        // 两条记录的存储路径含相同片段但分类不同：验证 keyword 的 OR 闭包不破坏与 category 的 AND 组合
+        Attachment::create([
+            'name' => 'a.png',
+            'path' => '2026/11/18/aaaaQNjG9VUZbbbb.png',
+            'url' => '/uploads/2026/11/18/aaaaQNjG9VUZbbbb.png',
+            'mime_type' => 'image/png',
+            'extension' => 'png',
+            'size' => 100,
+            'category' => 'image',
+            'status' => 1,
+        ]);
+        Attachment::create([
+            'name' => 'b.txt',
+            'path' => '2026/11/18/ccccQNjG9VUZdddd.txt',
+            'url' => '/uploads/2026/11/18/ccccQNjG9VUZdddd.txt',
+            'mime_type' => 'text/plain',
+            'extension' => 'txt',
+            'size' => 50,
+            'category' => 'file',
+            'status' => 1,
+        ]);
+
+        $result = $this->service->index(['keyword' => 'QNjG9VUZ', 'category' => 'file']);
+
+        // 只命中 file 分类那条；若 OR 未用闭包包裹，image 那条也会被带出
+        $this->assertSame(1, $result['data']['pagination']['total']);
+        $this->assertSame('b.txt', $result['data']['items'][0]->name);
+    }
 }

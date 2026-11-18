@@ -89,7 +89,13 @@ class AttachmentService
         $query = Attachment::with(['user:id,username,name', 'frontUser:id,username,nickname', 'attachmentGroup:id,name']);
 
         if (! empty($params['keyword'])) {
-            $query->where('name', 'like', "%{$params['keyword']}%");
+            $keyword = $params['keyword'];
+            // 同时匹配原始文件名（name）与存储路径（path，含上传后重命名的存储文件名），
+            // 用闭包包裹保证 OR 不破坏与其他筛选条件的 AND 组合
+            $query->where(function ($q) use ($keyword) {
+                $q->where('name', 'like', "%{$keyword}%")
+                    ->orWhere('path', 'like', "%{$keyword}%");
+            });
         }
 
         if (! empty($params['category'])) {
