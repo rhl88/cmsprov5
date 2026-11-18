@@ -189,18 +189,43 @@
                     existingKeys[allSortedFields[i].key] = true;
                 }
 
+                // 先按既有 order 整理，保证缺失公共字段插入到默认顺序中相邻字段之后
+                allSortedFields.sort(function(a, b) {
+                    return (a.order == null ? 999 : a.order) - (b.order == null ? 999 : b.order);
+                });
+
                 for (var j = 0; j < defaultMainFields.length; j++) {
-                    if (!existingKeys[defaultMainFields[j].key]) {
-                        allSortedFields.push({
-                            key: defaultMainFields[j].key,
-                            label: defaultMainFields[j].label,
-                            type: 'main',
-                            required: defaultMainFields[j].required,
-                            system: defaultMainFields[j].system,
-                            visible: true,
-                            order: allSortedFields.length
-                        });
+                    if (existingKeys[defaultMainFields[j].key]) continue;
+
+                    // 定位插入位置：默认紧跟其前一个已存在的公共字段（关键词默认在摘要下面）
+                    var insertAt = allSortedFields.length;
+                    for (var p = j - 1; p >= 0; p--) {
+                        var prevIndex = -1;
+                        for (var q = 0; q < allSortedFields.length; q++) {
+                            if (allSortedFields[q].key === defaultMainFields[p].key) {
+                                prevIndex = q;
+                                break;
+                            }
+                        }
+                        if (prevIndex !== -1) {
+                            insertAt = prevIndex + 1;
+                            break;
+                        }
                     }
+
+                    allSortedFields.splice(insertAt, 0, {
+                        key: defaultMainFields[j].key,
+                        label: defaultMainFields[j].label,
+                        type: 'main',
+                        required: defaultMainFields[j].required,
+                        system: defaultMainFields[j].system,
+                        visible: true,
+                        order: insertAt
+                    });
+                }
+
+                for (var r = 0; r < allSortedFields.length; r++) {
+                    allSortedFields[r].order = r;
                 }
 
                 var extFieldMap = {};
