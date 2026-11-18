@@ -495,6 +495,7 @@ CREATE TABLE IF NOT EXISTS `contents` (
     `title` VARCHAR(255) NOT NULL DEFAULT '',
     `content` LONGTEXT DEFAULT NULL,
     `summary` VARCHAR(500) DEFAULT NULL,
+    `keywords` VARCHAR(255) DEFAULT NULL COMMENT '关键词（多个以逗号分隔）',
     `image` VARCHAR(255) DEFAULT NULL,
     `author` VARCHAR(50) DEFAULT NULL,
     `source` VARCHAR(100) DEFAULT NULL,

@@ -21,6 +21,7 @@ class Content extends BaseModel
         'title',
         'content',
         'summary',
+        'keywords',
         'image',
         'author',
         'source',

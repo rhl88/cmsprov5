@@ -509,6 +509,7 @@
             { key: 'category_id', label: '分类' },
             { key: 'title', label: '标题' },
             { key: 'summary', label: '摘要' },
+            { key: 'keywords', label: '关键词' },
             { key: 'cover_image', label: '封面图' },
             { key: 'author', label: '作者' },
             { key: 'source', label: '来源' },

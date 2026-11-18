@@ -154,6 +154,7 @@
             { key: 'category_id', label: '分类', required: true, system: true, type: 'main' },
             { key: 'title', label: '标题', required: true, system: true, type: 'main' },
             { key: 'summary', label: '摘要', required: false, system: false, type: 'main' },
+            { key: 'keywords', label: '关键词', required: false, system: false, type: 'main' },
             { key: 'cover_image', label: '封面图', required: false, system: false, type: 'main' },
             { key: 'author', label: '作者', required: false, system: false, type: 'main' },
             { key: 'source', label: '来源', required: false, system: false, type: 'main' },
@@ -1135,6 +1136,7 @@
                 case 'category_id': return '<select disabled><option value="">请选择分类</option></select>';
                 case 'title': return '<input type="text" class="layui-input" disabled placeholder="请输入标题" style="background:#f5f5f5;">';
                 case 'summary': return '<textarea class="layui-textarea" disabled placeholder="内容摘要（可选）" style="min-height:60px;background:#f5f5f5;"></textarea>';
+                case 'keywords': return '<input type="text" class="layui-input" disabled placeholder="多个关键词用逗号分隔（可选）" style="background:#f5f5f5;">';
                 case 'cover_image': return '<button type="button" class="layui-btn layui-btn-sm layui-btn-disabled" disabled><i class="layui-icon layui-icon-upload"></i> 选择图片</button> <span style="color:#aaa;">未选择图片</span>';
                 case 'author': return '<input type="text" class="layui-input" disabled placeholder="作者（可选）" style="background:#f5f5f5;">';
                 case 'source': return '<input type="text" class="layui-input" disabled placeholder="来源（可选）" style="background:#f5f5f5;">';

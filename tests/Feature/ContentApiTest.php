@@ -67,6 +67,7 @@ class ContentApiTest extends TestCase
             ->postJson('/api/admin/contents', [
                 'category_id' => $this->category->id,
                 'title' => '测试文章',
+                'keywords' => '标签A,标签B',
                 'status' => 0,
             ]);
 
@@ -76,6 +77,32 @@ class ContentApiTest extends TestCase
         $this->assertDatabaseHas('contents', [
             'title' => '测试文章',
             'category_id' => $this->category->id,
+            'keywords' => '标签A,标签B',
+        ]);
+    }
+
+    public function test_can_update_content_keywords(): void
+    {
+        $content = Content::create([
+            'category_id' => $this->category->id,
+            'model_id' => $this->model->id,
+            'title' => '待更新文章',
+            'user_id' => $this->admin->id,
+            'sort' => 0,
+            'status' => 0,
+        ]);
+
+        $response = $this->actingAs($this->admin, 'admin')
+            ->putJson("/api/admin/contents/{$content->id}", [
+                'keywords' => '新关键词1,新关键词2',
+            ]);
+
+        $response->assertStatus(200)
+            ->assertJson(['code' => 0]);
+
+        $this->assertDatabaseHas('contents', [
+            'id' => $content->id,
+            'keywords' => '新关键词1,新关键词2',
         ]);
     }
 

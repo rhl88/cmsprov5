@@ -224,6 +224,7 @@
                 { key: 'source', label: '来源', required: false },
                 { key: 'publish_at', label: '发布时间', required: false },
                 { key: 'summary', label: '摘要', required: false },
+                { key: 'keywords', label: '关键词', required: false },
                 { key: 'image', label: '封面图', required: false },
                 { key: 'content', label: '正文', required: false },
                 { key: 'sort', label: '排序', required: false },
@@ -259,6 +260,10 @@
                         return '<div class="layui-form-item" data-field-key="' + key + '">'
                             + '<label class="layui-form-label">' + label + '</label>'
                             + '<div class="layui-input-block"><textarea id="summary" name="summary" placeholder="内容摘要（可选）" class="layui-textarea" style="min-height:60px;"></textarea></div></div>';
+                    case 'keywords':
+                        return '<div class="layui-form-item" data-field-key="' + key + '">'
+                            + '<label class="layui-form-label">' + label + '</label>'
+                            + '<div class="layui-input-block"><input type="text" id="keywords" name="keywords" placeholder="多个关键词用逗号分隔（可选）" class="layui-input" autocomplete="off"></div></div>';
                     case 'image':
                     case 'cover_image':
                         return '<div class="layui-form-item" data-field-key="' + key + '">'
@@ -309,11 +314,33 @@
                 }
             }
 
+            // 历史模型保存的字段配置可能缺少后加的公共字段（如关键词），缺失时补入并保持可见
+            function ensureKeywordsField(orderedFields) {
+                for (var i = 0; i < orderedFields.length; i++) {
+                    if (orderedFields[i].type === 'main' && orderedFields[i].key === 'keywords') {
+                        return orderedFields;
+                    }
+                }
+
+                var merged = orderedFields.slice();
+                var insertAt = merged.length;
+                for (var j = 0; j < merged.length; j++) {
+                    if (merged[j].type === 'main' && merged[j].key === 'summary') {
+                        insertAt = j + 1;
+                        break;
+                    }
+                }
+                merged.splice(insertAt, 0, { key: 'keywords', label: '关键词', type: 'main', visible: true });
+                return merged;
+            }
+
             function renderFormByFieldConfig(orderedFields) {
                 var html = '';
                 loadedExtFields = [];
                 dynamicDateInstances = [];
                 dynamicEditorInstances = [];
+
+                orderedFields = ensureKeywordsField(orderedFields);
 
                 orderedFields.forEach(function(f) {
                     if (f.type === 'main' && f.visible !== false) {
@@ -518,6 +545,7 @@
 
                 if (d.title) $('#title').val(d.title);
                 if (d.summary) $('#summary').val(d.summary || '');
+                if (d.keywords) $('#keywords').val(d.keywords || '');
                 if (d.author) $('#author').val(d.author || '');
                 if (d.source) $('#source').val(d.source || '');
                 if (d.publish_at) $('#publish_at').val(d.publish_at || '');
