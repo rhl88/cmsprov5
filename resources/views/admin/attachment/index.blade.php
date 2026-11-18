@@ -59,11 +59,9 @@
     /* 上传弹窗（表格化新样式）：与替换弹窗共用的 .upload-zone/.upload-file-list 旧样式互不影响 */
     .upload-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
     .upload-toolbar .toolbar-left { display: flex; align-items: center; }
-    .upload-toolbar .toolbar-left .layui-btn { border-radius: 0; }
-    .upload-toolbar .toolbar-left .layui-btn:first-child { border-radius: 2px 0 0 2px; }
-    .upload-toolbar .toolbar-left .layui-btn:last-child { border-radius: 0 2px 2px 0; padding: 0 8px; }
-    .upload-dropzone { border: 2px dashed #ddd; border-radius: 8px; min-height: 240px; display: flex; align-items: center; justify-content: center; color: #999; font-size: 14px; transition: border-color .2s, background .2s; }
+    .upload-dropzone { border: 2px dashed #ddd; border-radius: 8px; min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #999; font-size: 14px; transition: border-color .2s, background .2s; }
     .upload-dropzone:hover, .upload-dropzone.dragover { border-color: #16b777; background: #f0faf2; }
+    .upload-dropzone .drop-limit { margin-top: 12px; font-size: 12px; color: #bbb; line-height: 22px; text-align: left; }
     .upload-list-wrap { display: none; border: 2px dashed #ddd; border-radius: 8px; overflow: hidden; }
     .upload-list-wrap.dragover { border-color: #16b777; background: #f0faf2; }
     .upload-list-wrap .list-scroll { max-height: 280px; overflow-y: auto; }
@@ -1156,20 +1154,35 @@
             layer.msg('部分文件上传失败：' + names, { icon: 2, time: 4000 });
         }
 
+        /** 拖拽区限制描述：按「系统设置 → 上传设置」动态拼接（图片/文件/视频三行） */
+        function buildDropHint(cfg) {
+            var rows = [
+                { label: '图片', exts: cfg.image_extensions, size: cfg.image_max_size_mb },
+                { label: '文件', exts: cfg.file_extensions, size: cfg.file_max_size_mb },
+                { label: '视频', exts: cfg.video_extensions, size: cfg.video_max_size_mb }
+            ];
+            var html = '';
+            rows.forEach(function (row) {
+                if (!row.exts || !row.exts.length) return;
+                html += '<p>' + row.label + '最大' + (row.size || 0) + 'MB（'
+                    + row.exts.join(', ') + '）</p>';
+            });
+            return html ? '<div class="drop-limit">' + html + '</div>' : '';
+        }
+
         function openUploadDialog() {
             loadUploadConfig(function(cfg) {
-                // 弹窗结构（参考图1-4）：工具栏（上传文件/上传文件夹/清空列表）
+                // 弹窗结构（参考图1-4）：工具栏（上传文件/清空列表）
                 // + 空态拖拽区 / 文件表格（统计条 + 列表）+ 底部操作按钮
                 var content = '<div style="padding:16px 20px;">'
                     + '<div class="upload-toolbar">'
                     + '<div class="toolbar-left">'
                     + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="pickFileBtn">上传文件</button>'
-                    + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="pickFolderBtn" title="上传文件夹">'
-                    + '<i class="fa fa-caret-down"></i></button>'
                     + '</div>'
                     + '<button type="button" class="layui-btn layui-btn-sm layui-btn-primary layui-btn-disabled" id="clearListBtn" disabled>清空列表</button>'
                     + '</div>'
-                    + '<div class="upload-dropzone" id="uploadZone">请将需要上传的文件/文件夹拖到此处</div>'
+                    + '<div class="upload-dropzone" id="uploadZone"><span>请将需要上传的文件/文件夹拖到此处</span>'
+                    + buildDropHint(cfg) + '</div>'
                     + '<div class="upload-list-wrap" id="uploadListWrap">'
                     + '<div class="upload-stats" id="uploadStatsBar"></div>'
                     + '<div class="list-scroll">'
@@ -1179,7 +1192,6 @@
                     + '<tbody id="uploadFileList"></tbody>'
                     + '</table></div></div>'
                     + '<input type="file" id="fileInput" multiple style="display:none;">'
-                    + '<input type="file" id="folderInput" webkitdirectory style="display:none;">'
                     + '<div class="upload-footer">'
                     + '<button type="button" class="layui-btn layui-btn-sm layui-btn-primary" id="cancelUpload" style="display:none;">取消</button> '
                     + '<button type="button" class="layui-btn layui-btn-sm" id="resumeUpload" style="display:none;">继续上传</button> '
@@ -1200,7 +1212,6 @@
                         var $zone = $('#uploadZone');
                         var $listWrap = $('#uploadListWrap');
                         var $input = $('#fileInput');
-                        var $folderInput = $('#folderInput');
 
                         // 拖放：空态拖拽区与文件列表容器都接受投放（参考图1/图2），支持文件夹
                         function bindDrop($el) {
@@ -1215,12 +1226,7 @@
                         bindDrop($listWrap);
 
                         $('#pickFileBtn').on('click', function() { $input.trigger('click'); });
-                        $('#pickFolderBtn').on('click', function() { $folderInput.trigger('click'); });
                         $input.on('change', function() {
-                            addFiles(this.files);
-                            this.value = '';
-                        });
-                        $folderInput.on('change', function() {
                             addFiles(this.files);
                             this.value = '';
                         });
