@@ -35,8 +35,10 @@
         .content-move-tip strong { color: #333; font-weight: 600; }
         .content-move-empty { color: #bbb; }
         /* 左侧内容分类面板：布局参照附件管理页分组面板 */
-        .content-wrap { display: flex; gap: 12px; height: calc(100vh - 60px); }
-        .category-panel { width: 220px; min-width: 220px; background: #fff; border-radius: 6px; display: flex; flex-direction: column; }
+        /* 整屏锁定：页面自身不滚动，左栏固定，仅右侧内容列内部独立滚动 */
+        html, body { height: 100%; overflow: hidden; }
+        .content-wrap { display: flex; gap: 12px; height: calc(100vh - 24px); overflow: hidden; }
+        .category-panel { width: 220px; min-width: 220px; min-height: 0; background: #fff; border-radius: 6px; display: flex; flex-direction: column; }
         .category-panel.collapsed { display: none; }
         .category-panel .panel-header { padding: 12px 15px; border-bottom: 1px solid #f0f0f0; font-weight: 600; font-size: 14px; white-space: nowrap; }
         .category-panel .panel-body { flex: 1; overflow-y: auto; padding: 8px 0; }
@@ -51,7 +53,7 @@
         .cat-children { padding-left: 14px; }
         .category-panel-toggle { margin-left: -12px; width: 16px; min-width: 16px; background: #fff; border-radius: 4px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #999; transition: background .2s; }
         .category-panel-toggle:hover { color: #16b777; }
-        .content-panel { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+        .content-panel { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; overflow-y: auto; }
     </style>
     @include('admin.partials.permission-script')
 </head>
