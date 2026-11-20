@@ -115,6 +115,9 @@ class AppServiceProvider extends ServiceProvider
      */
     protected function registerAppProviders(Collection $apps): void
     {
+        // 记录注册前的启动回调数量，注册结束后清理应用新追加的重复条目
+        $bootedCountBefore = $this->bootedCallbackCount();
+
         foreach ($apps as $app) {
             $manifest = $app->manifest ?? [];
             $providers = $manifest['providers'] ?? [];
@@ -142,6 +145,50 @@ class AppServiceProvider extends ServiceProvider
                     }
                 }
             }
+        }
+
+        $this->trimBootedCallbacks($bootedCountBefore);
+    }
+
+    /**
+     * 读取框架启动回调队列长度
+     */
+    protected function bootedCallbackCount(): int
+    {
+        try {
+            $prop = new ReflectionProperty($this->app, 'bootedCallbacks');
+            $prop->setAccessible(true);
+
+            return count($prop->getValue($this->app));
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    /**
+     * 移除应用注册期间追加、且已被立即执行过的启动回调
+     *
+     * 应用 Provider 在框架启动完成之后注册，其 boot() 中的
+     * $this->app->booted() 会因 Application::booted() 的「已启动则立即执行」
+     * 语义先执行一次，但回调仍被追加进 bootedCallbacks；而 Application::boot()
+     * 末尾的 fireAppCallbacks() 是按引用 while 循环，会把追加的回调再执行一遍，
+     * 导致调度任务重复注册等副作用。此处移除这些已执行过的重复条目。
+     */
+    protected function trimBootedCallbacks(int $before): void
+    {
+        try {
+            $prop = new ReflectionProperty($this->app, 'bootedCallbacks');
+            $prop->setAccessible(true);
+
+            $callbacks = $prop->getValue($this->app);
+
+            if (count($callbacks) <= $before) {
+                return;
+            }
+
+            $prop->setValue($this->app, array_slice($callbacks, 0, $before));
+        } catch (\Throwable) {
+            // 裁剪失败时保持原行为，最坏情况只是回调被重复执行
         }
     }
 
