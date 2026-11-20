@@ -144,7 +144,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 );
             }
 
-            return response()->view('errors.404', [], 200);
+            return response()->view('errors.404', [], 404);
         });
 
         $exceptions->render(function (NotFoundHttpException $e, $request) use ($renderCircuitPage) {
@@ -214,7 +214,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 );
             }
 
-            return response()->view('errors.404', [], 200);
+            return response()->view('errors.404', [], 404);
         });
 
         // CSRF Token 过期或失效（Laravel prepareException 会将 TokenMismatchException 转为 HttpException(419)）
