@@ -199,7 +199,14 @@
         };
 
         window.design = function(obj) {
-            window.open('/admin/content-model/design/' + obj.data.id, '_self');
+            layer.open({
+                type: 2,
+                title: '模型设计：' + obj.data.name,
+                shade: 0.1,
+                area: ['96%', '96%'],
+                maxmin: true,
+                content: '/admin/content-model/design/' + obj.data.id
+            });
         };
 
         window.exportModel = function(obj) {

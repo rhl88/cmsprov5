@@ -70,7 +70,7 @@
             <span id="modelTitle">模型设计器</span>
             <div style="display:flex;gap:6px;">
                 <button class="layui-btn layui-btn-sm layui-btn-primary" id="saveFieldConfigBtn"><i class="layui-icon layui-icon-ok"></i> 保存配置</button>
-                <a class="layui-btn layui-btn-sm" href="/admin/content-model">
+                <a class="layui-btn layui-btn-sm" id="backToListBtn" href="/admin/content-model">
                     <i class="layui-icon layui-icon-return"></i> 返回列表
                 </a>
             </div>
@@ -132,6 +132,11 @@
         var table = layui.table;
         var form = layui.form;
         var $ = layui.jquery;
+
+        // 弹层（iframe）内打开时隐藏「返回列表」，避免弹层内嵌套列表页；独立页面访问时保留
+        if (window.self !== window.top) {
+            $('#backToListBtn').hide();
+        }
 
         $.ajaxSetup({
             headers: {
