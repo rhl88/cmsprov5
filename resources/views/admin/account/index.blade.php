@@ -161,11 +161,8 @@
             return false;
         });
 
-        // 点击头像选择图片
-        $('#avatarWrap').on('click', function() {
-            $('#avatarFile').trigger('click');
-        });
-
+        // 点击头像打开「更换头像」弹窗（预设头像库 + 上传入口，见 partials.avatar-picker-modal）
+        // 上传入口在弹窗图案网格首位，触发下方隐藏文件域，沿用原有上传接口与回显逻辑
         $('#avatarFile').on('change', function() {
             var file = this.files[0];
             this.value = '';
@@ -201,5 +198,11 @@
         });
     });
 </script>
+{{-- 框架内置「更换头像」弹窗：预设头像库 + 上传入口（点击 #avatarWrap 弹出） --}}
+@include('partials.avatar-picker-modal', [
+    'currentAvatar' => auth()->user()->avatar,
+    'uploadInput' => '#avatarFile',
+    'saveUrl' => '/api/admin/account/profile',
+])
 </body>
 </html>

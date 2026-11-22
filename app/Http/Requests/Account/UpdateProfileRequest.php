@@ -20,6 +20,13 @@ class UpdateProfileRequest extends FormRequest
             'name' => 'required|string|max:50',
             'email' => 'nullable|email|max:100|unique:admin_users,email,'.$userId,
             'phone' => 'nullable|string|max:20',
+            // 预设头像仅允许框架内置头像库相对路径（风格名_序号.svg|png），防止注入任意地址
+            'avatar' => [
+                'nullable',
+                'string',
+                'max:255',
+                'regex:#^/CmsProUi/img/avatars/[a-z0-9-]+_\d+\.(svg|png)$#',
+            ],
         ];
     }
 
@@ -29,6 +36,7 @@ class UpdateProfileRequest extends FormRequest
             'name' => '姓名',
             'email' => '邮箱',
             'phone' => '手机号',
+            'avatar' => '头像',
         ];
     }
 

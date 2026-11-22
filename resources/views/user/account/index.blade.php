@@ -206,11 +206,8 @@
             return false;
         });
 
-        // 点击头像选择图片
-        $('#avatarWrap').on('click', function() {
-            $('#avatarFile').trigger('click');
-        });
-
+        // 点击头像打开「更换头像」弹窗（预设头像库 + 上传入口，见 partials.avatar-picker-modal）
+        // 上传入口在弹窗图案网格首位，触发下方隐藏文件域，沿用原有上传接口与回显逻辑
         $('#avatarFile').on('change', function() {
             var file = this.files[0];
             this.value = '';
@@ -246,6 +243,12 @@
         });
     });
 </script>
+{{-- 框架内置「更换头像」弹窗：预设头像库 + 上传入口（点击 #avatarWrap 弹出） --}}
+@include('partials.avatar-picker-modal', [
+    'currentAvatar' => auth('web')->user()->avatar,
+    'uploadInput' => '#avatarFile',
+    'saveUrl' => '/api/user/profile',
+])
 {{-- 应用扩展位：账号页脚本区，供应用注入附加脚本（如统一登录应用的账号绑定中心组件） --}}
 @stack('user_account_scripts')
 </body>

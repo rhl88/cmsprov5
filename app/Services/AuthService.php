@@ -98,11 +98,17 @@ class AuthService
      */
     public function updateProfile(AdminUser $user, array $data): array
     {
-        $user->update([
+        $updateData = [
             'name' => $data['name'],
             'email' => $data['email'] ?? null,
             'phone' => $data['phone'] ?? null,
-        ]);
+        ];
+        // 预设头像相对路径（「更换头像」弹窗随表单字段一并提交，无该字段时保持原值）
+        if (array_key_exists('avatar', $data)) {
+            $updateData['avatar'] = $data['avatar'];
+        }
+
+        $user->update($updateData);
 
         // 资料更新后钩子：用于同步外部系统、变更审计
         $this->hookManager()->doAction('admin.after_profile_updated', $user);
