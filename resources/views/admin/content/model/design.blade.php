@@ -703,7 +703,7 @@
                 var f = fieldList[i];
                 var active = i === vCurrentIdx ? ' active' : '';
                 html += '<div class="vconfig-item' + active + '" data-idx="' + i + '">'
-                    + '<div class="vf-name">' + (f.status == 1 ? '' : '<span style="color:#ff5722;">[禁用]</span> ') + escapeHtml(f.name) + '</div>'
+                    + '<div class="vf-name">' + (f.status == 1 ? '' : '<span style="color:#ff5722;">[禁用]</span> ') + escapeHtml(normalizeFormConfig(f).name || f.name) + '</div>'
                     + '<div class="vf-meta"><code>' + escapeHtml(f.field) + '</code> · ' + escapeHtml(formTypeMap[f.form_type] || f.form_type) + '</div>'
                     + '</div>';
             }
@@ -722,9 +722,15 @@
             var field = fieldList[vCurrentIdx];
             var cfg = normalizeFormConfig(field);
             var formType = field.form_type || 'text';
-            var html = '<div class="vconfig-panel-title">' + escapeHtml(field.name)
+            // 展示名称以可视化配置为准，回退字段记录名称
+            var displayName = cfg.name || field.name || '';
+            var html = '<div class="vconfig-panel-title">' + escapeHtml(displayName)
                 + ' <code style="font-size:12px;color:#999;font-weight:normal;">' + escapeHtml(field.field) + '</code>'
                 + '<span class="layui-badge layui-bg-blue">' + escapeHtml(formTypeMap[formType] || formType) + '</span></div>';
+
+            // 字段名称（保存在可视化配置中，改名仅更新配置，不触发字段结构更新与数据重建）
+            html += '<div class="vconfig-form-item"><label>字段名称<em>显示在内容编辑表单的字段标题</em></label>'
+                + '<input type="text" class="layui-input" id="vconfigName" maxlength="50" value="' + escapeHtml(displayName) + '"></div>';
 
             // 字段说明
             html += '<div class="vconfig-form-item"><label>字段说明<em>显示在字段标题下方的辅助说明</em></label>'
@@ -790,7 +796,8 @@
             var desc = layero.find('#vconfigDesc').val().trim();
             var placeholder = layero.find('#vconfigPlaceholder').val().trim();
             // 默认占位与内容编辑页 renderFieldControl 保持一致
-            var phInput = placeholder || '请输入' + field.name;
+            var previewName = layero.find('#vconfigName').val().trim() || field.name;
+            var phInput = placeholder || '请输入' + previewName;
             var phSelect = placeholder || '请选择';
 
             // 选项行实时收集（label 为空行忽略；value 留空与保存逻辑一致，取 label）
@@ -849,7 +856,7 @@
                     controlHtml = getExtFieldTemplate(formType, field.name);
             }
 
-            var html = '<div class="layui-form-item"><label class="layui-form-label">' + escapeHtml(field.name) + '</label>'
+            var html = '<div class="layui-form-item"><label class="layui-form-label">' + escapeHtml(previewName) + '</label>'
                 + '<div class="layui-input-block">'
                 + (desc ? '<div class="vpreview-desc">' + escapeHtml(desc) + '</div>' : '')
                 + controlHtml
@@ -908,6 +915,14 @@
 
             cfg.description = layero.find('#vconfigDesc').val().trim();
             cfg.placeholder = layero.find('#vconfigPlaceholder').val().trim();
+
+            // 字段名称写入可视化配置；清空时不写入，回退字段记录名称
+            var configName = layero.find('#vconfigName').val().trim();
+            if (configName) {
+                cfg.name = configName;
+            } else {
+                delete cfg.name;
+            }
 
             if (optionFormTypes.indexOf(formType) !== -1) {
                 var options = [];
@@ -981,7 +996,9 @@
 
             var content = '<form class="layui-form" style="padding:20px;" lay-filter="fieldForm">'
                 + '<div class="layui-form-item"><label class="layui-form-label">字段名称</label>'
-                + '<div class="layui-input-block"><input type="text" name="name" value="' + (data ? (data.name || '') : '') + '" class="layui-input" placeholder="字段显示名称" lay-verify="required"></div></div>'
+                + '<div class="layui-input-block"><input type="text" name="name" value="' + (data ? (data.name || '') : '') + '" class="layui-input" placeholder="字段显示名称" lay-verify="required"' + (isEdit ? ' disabled' : '') + '>'
+                + (isEdit ? '<div class="layui-form-mid layui-word-aux" style="padding:6px 0 0;">字段名称请在上方「字段可视化配置」中修改，避免更新字段结构</div>' : '')
+                + '</div></div>'
                 + '<div class="layui-form-item"><label class="layui-form-label">字段标识</label>'
                 + '<div class="layui-input-block"><input type="text" name="field" value="' + (data ? (data.field || '') : '') + '" class="layui-input" placeholder="数据库字段名（英文）" lay-verify="required"' + (isEdit ? ' disabled' : '') + '></div></div>'
                 + '<div class="layui-form-item"><label class="layui-form-label">数据库类型</label>'
@@ -1046,13 +1063,16 @@
                             }
                         }
 
-                        if (!formData.name || !formData.field) {
+                        if (!isEdit && (!formData.name || !formData.field)) {
                             layer.msg('字段名称和字段标识不能为空', { icon: 5 });
                             return;
                         }
 
                         var url, method;
                         if (isEdit) {
+                            // 字段标识创建后不可修改；字段名称改由可视化配置维护，编辑时不提交，避免触发字段结构更新
+                            delete formData.name;
+                            delete formData.field;
                             url = '/api/admin/content-model-fields/' + data.id;
                             method = 'PUT';
                         } else {

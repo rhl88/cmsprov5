@@ -26,9 +26,27 @@ class ContentModelFieldService
         $fields = ContentModelField::where('model_id', $modelId)
             ->orderBy('sort', 'asc')
             ->orderBy('id', 'asc')
-            ->get();
+            ->get()
+            // 展示名称统一取「可视化配置名称」优先，避免前端多处读取不一致
+            ->each(function (ContentModelField $field) {
+                $field->name = $this->displayName($field);
+            });
 
         return ApiResponse::success($fields);
+    }
+
+    /**
+     * 字段展示名称：优先可视化配置（form_config.name），为空时回退字段记录 name
+     */
+    protected function displayName(ContentModelField $field): string
+    {
+        $config = $field->form_config;
+
+        if (is_array($config) && isset($config['name']) && trim((string) $config['name']) !== '') {
+            return (string) $config['name'];
+        }
+
+        return (string) $field->name;
     }
 
     public function store(int $modelId, array $data): array
@@ -86,14 +104,40 @@ class ContentModelFieldService
             'status' => $data['status'] ?? null,
         ], fn ($value) => $value !== null);
 
+        // 仅结构相关字段实际变化时才变更物理列：仅更新可视化配置（含展示名称）、
+        // 排序、状态时不再执行 ALTER TABLE，避免无谓的表重建与数据风险
+        $structuralChanged = $this->isStructuralChanged($field, $updateData);
+
         $field->fill($updateData);
-        $this->changeColumn($field->model->table_name, $field);
+
+        if ($structuralChanged) {
+            $this->changeColumn($field->model->table_name, $field);
+        }
 
         return DB::transaction(function () use ($field, $updateData) {
             $field->update($updateData);
 
             return ApiResponse::success($field, '更新成功');
         });
+    }
+
+    /**
+     * 判断本次更新是否改动物理列结构（类型、长度、小数精度、默认值）
+     * 仅在真正变化时才需要变更表结构，其余属性（名称、表单类型、配置、排序、状态）不影响列定义
+     */
+    protected function isStructuralChanged(ContentModelField $field, array $data): bool
+    {
+        foreach (['type', 'length', 'decimal_precision', 'default_value'] as $key) {
+            if (! array_key_exists($key, $data)) {
+                continue;
+            }
+
+            if ((string) $field->getAttribute($key) !== (string) $data[$key]) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function destroy(int $id): array
