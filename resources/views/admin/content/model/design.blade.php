@@ -964,6 +964,32 @@
                     layer.close(loading);
                     if (res.code === 0) {
                         field.form_config = cfg;
+
+                        // 字段名称调整后立即同步各展示位：字段表格、字段排序面板、可视化字段列表与配置面板，
+                        // 避免关闭面板后仍显示旧名称；内容表单页走同一字段列表接口，重新打开即为最新名称
+                        var latestName = cfg.name || field.name;
+                        field.name = latestName;
+                        for (var si = 0; si < allSortedFields.length; si++) {
+                            if (allSortedFields[si].type === 'extension'
+                                && String(allSortedFields[si].extId) === String(field.id)) {
+                                allSortedFields[si].label = latestName;
+                            }
+                        }
+                        if (inst && typeof inst.reload === 'function') {
+                            inst.reload({ data: fieldList });
+                        }
+                        renderSortList();
+                        renderVFieldList(layero);
+
+                        // 仅就地更新当前面板标题与名称输入，避免整块重建打断已绑定事件
+                        var $panelTitle = layero.find('.vconfig-panel-title');
+                        if ($panelTitle.length) {
+                            $panelTitle.html(escapeHtml(latestName)
+                                + ' <code style="font-size:12px;color:#999;font-weight:normal;">' + escapeHtml(field.field) + '</code>'
+                                + '<span class="layui-badge layui-bg-blue">' + escapeHtml(formTypeMap[field.form_type] || field.form_type) + '</span>');
+                        }
+                        layero.find('#vconfigName').val(latestName);
+
                         layer.msg('配置保存成功', { icon: 1, time: 1200 });
                     } else {
                         layer.alert(escapeHtml(res.message || '保存失败'), { icon: 2, title: '操作失败' });

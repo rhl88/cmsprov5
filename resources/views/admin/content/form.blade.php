@@ -770,8 +770,8 @@
                             + (cfg.max_length ? ' maxlength="' + parseInt(cfg.max_length, 10) + '"' : '') + '>' + escapeHtml(String(value)) + '</textarea>';
                         break;
                     case 'tinymce':
-                        html += '<textarea id="ext_editor_' + field.name + '" name="' + fieldName + '" class="layui-textarea" style="min-height:250px;">' + escapeHtml(String(value)) + '</textarea>';
-                        dynamicEditorInstances.push({ id: 'ext_editor_' + field.name });
+                        html += '<textarea id="ext_editor_' + field.field + '" name="' + fieldName + '" class="layui-textarea" style="min-height:250px;">' + escapeHtml(String(value)) + '</textarea>';
+                        dynamicEditorInstances.push({ id: 'ext_editor_' + field.field });
                         break;
                     case 'select':
                         html += '<select name="' + fieldName + '">';
@@ -818,8 +818,8 @@
                             var dPad = function(n) { return n < 10 ? '0' + n : n; };
                             dValue = dNow.getFullYear() + '-' + dPad(dNow.getMonth() + 1) + '-' + dPad(dNow.getDate());
                         }
-                        html += '<input type="text" id="ext_date_' + field.name + '" name="' + fieldName + '" value="' + escapeHtml(String(dValue)) + '" class="layui-input" placeholder="选择日期" autocomplete="off">';
-                        dynamicDateInstances.push({ id: 'ext_date_' + field.name, type: 'date' });
+                        html += '<input type="text" id="ext_date_' + field.field + '" name="' + fieldName + '" value="' + escapeHtml(String(dValue)) + '" class="layui-input" placeholder="选择日期" autocomplete="off">';
+                        dynamicDateInstances.push({ id: 'ext_date_' + field.field, type: 'date' });
                         break;
                     case 'datetime':
                         var dtValue = value || '';
@@ -829,8 +829,8 @@
                             dtValue = dtNow.getFullYear() + '-' + dtPad(dtNow.getMonth() + 1) + '-' + dtPad(dtNow.getDate())
                                 + ' ' + dtPad(dtNow.getHours()) + ':' + dtPad(dtNow.getMinutes()) + ':' + dtPad(dtNow.getSeconds());
                         }
-                        html += '<input type="text" id="ext_datetime_' + field.name + '" name="' + fieldName + '" value="' + escapeHtml(String(dtValue)) + '" class="layui-input" placeholder="选择日期时间" autocomplete="off">';
-                        dynamicDateInstances.push({ id: 'ext_datetime_' + field.name, type: 'datetime' });
+                        html += '<input type="text" id="ext_datetime_' + field.field + '" name="' + fieldName + '" value="' + escapeHtml(String(dtValue)) + '" class="layui-input" placeholder="选择日期时间" autocomplete="off">';
+                        dynamicDateInstances.push({ id: 'ext_datetime_' + field.field, type: 'datetime' });
                         break;
                     case 'image':
                         // 与封面图同款结构：预览图 + 地址输入框（可手动填写）+ 选择/移除按钮
