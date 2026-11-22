@@ -74,8 +74,8 @@
     .apm-tab { flex-shrink: 0; padding: 4px 10px; border: 1px solid #e6e6e6; border-radius: 999px; background: #fff; font-size: 12px; line-height: 1.5; color: #666; cursor: pointer; }
     .apm-tab:hover { border-color: #16baaa; color: #16baaa; }
     .apm-tab.is-active { background: rgba(22, 186, 170, .1); border-color: #16baaa; color: #16baaa; font-weight: 600; }
-    .apm-arrow { flex-shrink: 0; width: 24px; height: 24px; padding: 0; border: 1px solid #e6e6e6; border-radius: 50%; background: #fff; color: #666; cursor: pointer; display: none; }
-    .apm-arrow .layui-icon { font-size: 12px; }
+    .apm-arrow { flex-shrink: 0; width: 24px; height: 24px; padding: 0; border: 1px solid #e6e6e6; border-radius: 50%; background: #fff; color: #666; cursor: pointer; display: none; align-items: center; justify-content: center; }
+    .apm-arrow .layui-icon { font-size: 12px; line-height: 1; }
     .apm-arrow:hover { border-color: #16baaa; color: #16baaa; }
     .apm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 8px; max-height: 400px; overflow-y: auto; padding: 2px; }
     .apm-cell { width: 100%; aspect-ratio: 1; padding: 0; border: 2px solid transparent; border-radius: 8px; background: #f6f6f6; cursor: pointer; overflow: hidden; }
