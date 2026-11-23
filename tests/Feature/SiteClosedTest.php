@@ -77,7 +77,10 @@ class SiteClosedTest extends TestCase
 
         $response = $this->get('/Admin/css/admin.css');
 
-        $response->assertStatus(200);
+        // 功能测试不经过 Web 服务器的静态文件服务，未匹配路由会返回 404；
+        // 此处验证站点关闭中间件对静态资源放行：不返回 503，也不输出关闭提示页。
+        $this->assertNotSame(503, $response->getStatusCode());
+        $response->assertDontSee('系统关闭升级中……');
     }
 
     public function test_站点未关闭时前端页面正常访问(): void
