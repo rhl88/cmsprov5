@@ -159,6 +159,9 @@
         <button class="layui-btn layui-btn-sm layui-btn-normal" lay-event="refresh">
             <i class="layui-icon layui-icon-refresh"></i> 刷新
         </button>
+        <button class="layui-btn layui-btn-sm layui-btn-danger" lay-event="batchRemove" data-permission="admin.log.destroy">
+            <i class="layui-icon layui-icon-delete"></i> 批量删除
+        </button>
     </script>
 
     <script type="text/html" id="log-bar">
@@ -191,9 +194,9 @@
             }
         });
 
-        // 根据权限隐藏行内操作按钮
+        // 根据权限隐藏行内操作按钮与工具栏按钮
         var hidePermButtons = function() {
-            $('td [data-permission]').each(function() {
+            $('.layui-table-tool [data-permission], td [data-permission]').each(function() {
                 if (!window.hasPermission || !window.hasPermission($(this).data('permission'))) {
                     $(this).hide();
                 }
@@ -217,6 +220,7 @@
             toolbar: '#log-toolbar',
             defaultToolbar: ['filter', 'print', 'exports'],
             cols: [[
+                { type: 'checkbox', fixed: 'left' },
                 { field: 'name', title: '文件名', minWidth: 250 },
                 { field: 'size', title: '大小', width: 100, align: 'center' },
                 { field: 'modified', title: '修改时间', width: 180, align: 'center' },
@@ -240,6 +244,12 @@
             if (obj.event === 'refresh') {
                 table.reload('log-table');
                 loadStats();
+            } else if (obj.event === 'batchRemove') {
+                if (!window.hasPermission || !window.hasPermission('admin.log.destroy')) {
+                    layer.msg('无操作权限', { icon: 2, time: 1000 });
+                    return;
+                }
+                batchRemoveLogs();
             }
         });
 
@@ -494,6 +504,60 @@
                 });
             });
         };
+
+        // 批量删除日志文件：串行调用单文件删除接口，避免并发删除互相干扰
+        window.batchRemoveLogs = function() {
+            var checkData = table.checkStatus('log-table').data || [];
+            if (checkData.length === 0) {
+                layer.msg('请先勾选要删除的日志文件', { icon: 0, time: 1500 });
+                return;
+            }
+
+            var names = checkData.map(function(item) { return item.name; });
+
+            layer.confirm('确定要删除选中的 ' + names.length + ' 个日志文件吗？此操作不可恢复。', {
+                icon: 3,
+                title: '确认批量删除',
+                btn: ['确定', '取消']
+            }, function(index) {
+                layer.close(index);
+                var loadingIdx = layer.load(2);
+                doBatchRemove(names, 0, { success: 0, fail: [], loadingIdx: loadingIdx });
+            });
+        };
+
+        function doBatchRemove(names, i, result) {
+            if (i >= names.length) {
+                layer.close(result.loadingIdx);
+                var msg = '删除完成：成功 ' + result.success + ' 个，失败 ' + result.fail.length + ' 个';
+                if (result.fail.length > 0) {
+                    msg += '<br><span style="font-size:12px;color:#999;">' + result.fail.join('<br>') + '</span>';
+                }
+                layer.msg(msg, { icon: result.fail.length > 0 ? 0 : 1, time: 2500 });
+                table.reload('log-table');
+                loadStats();
+                return;
+            }
+
+            $.ajax({
+                url: '/api/admin/logs/destroy?filename=' + encodeURIComponent(names[i]),
+                type: 'DELETE',
+                dataType: 'json',
+                success: function(res) {
+                    if (res.code === 0) {
+                        result.success++;
+                    } else {
+                        result.fail.push(escapeHtml(names[i]) + '：' + escapeHtml(res.message || '删除失败'));
+                    }
+                },
+                error: function() {
+                    result.fail.push(escapeHtml(names[i]) + '：请求失败');
+                },
+                complete: function() {
+                    doBatchRemove(names, i + 1, result);
+                }
+            });
+        }
 
         window.clearLogFile = function() {
             if (!currentLogFile) return;
