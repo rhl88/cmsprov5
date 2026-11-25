@@ -28,6 +28,8 @@ class Content extends BaseModel
         'publish_at',
         'pv',
         'sort',
+        'channel',
+        'recommend',
         'status',
         'user_id',
     ];

@@ -218,6 +218,10 @@
                 });
             }
 
+            // 渠道、推荐位为多选公共字段，选项以逗号分隔存储；此处集中定义，供渲染与预览共用
+            var channelOptions = ['PC站', '手机站', '微信', 'APP', '小程序'];
+            var recommendOptions = ['首页推荐', '头条', '精选', '置顶'];
+
             var defaultMainFields = [
                 { key: 'title', label: '标题', required: true },
                 { key: 'author', label: '作者', required: false },
@@ -228,6 +232,8 @@
                 { key: 'image', label: '封面图', required: false },
                 { key: 'content', label: '正文', required: false },
                 { key: 'sort', label: '排序', required: false },
+                { key: 'channel', label: '渠道', required: false },
+                { key: 'recommend', label: '推荐位', required: false },
                 { key: 'status', label: '状态', required: false }
             ];
 
@@ -286,6 +292,10 @@
                         return '<div class="layui-form-item" data-field-key="' + key + '">'
                             + '<label class="layui-form-label">' + label + '</label>'
                             + '<div class="layui-input-block"><input type="number" id="sort" name="sort" value="0" placeholder="数字越小越靠前" class="layui-input" autocomplete="off"></div></div>';
+                    case 'channel':
+                        return buildCheckboxGroupHtml(key, label, channelOptions);
+                    case 'recommend':
+                        return buildCheckboxGroupHtml(key, label, recommendOptions);
                     case 'status':
                         return '<div class="layui-form-item" data-field-key="' + key + '">'
                             + '<label class="layui-form-label">' + label + '</label>'
@@ -297,6 +307,18 @@
                     default:
                         return '';
                 }
+            }
+
+            // 多选公共字段（渠道/推荐位）：layui checkbox 组，同名多值提交时按逗号拼接
+            function buildCheckboxGroupHtml(key, label, options) {
+                var html = '<div class="layui-form-item" data-field-key="' + key + '">'
+                    + '<label class="layui-form-label">' + label + '</label>'
+                    + '<div class="layui-input-block">';
+                for (var i = 0; i < options.length; i++) {
+                    html += '<input type="checkbox" name="' + key + '" value="' + options[i] + '" title="' + options[i] + '">';
+                }
+                html += '</div></div>';
+                return html;
             }
 
             function renderDefaultMainFields() {
@@ -314,23 +336,38 @@
                 }
             }
 
-            // 历史模型保存的字段配置可能缺少后加的公共字段（如关键词），缺失时补入并保持可见
-            function ensureKeywordsField(orderedFields) {
-                for (var i = 0; i < orderedFields.length; i++) {
-                    if (orderedFields[i].type === 'main' && orderedFields[i].key === 'keywords') {
-                        return orderedFields;
+            // 历史模型保存的字段配置可能缺少后加的公共字段（关键词、渠道、推荐位），
+            // 缺失时按默认顺序补入并保持可见：关键词在摘要下面，渠道/推荐位在状态上面
+            function ensureLatestMainFields(orderedFields) {
+                var merged = orderedFields.slice();
+
+                function findMainIndex(key) {
+                    for (var i = 0; i < merged.length; i++) {
+                        if (merged[i].type === 'main' && merged[i].key === key) return i;
                     }
+                    return -1;
                 }
 
-                var merged = orderedFields.slice();
-                var insertAt = merged.length;
-                for (var j = 0; j < merged.length; j++) {
-                    if (merged[j].type === 'main' && merged[j].key === 'summary') {
-                        insertAt = j + 1;
-                        break;
-                    }
+                function insertMain(key, label, at) {
+                    merged.splice(at, 0, { key: key, label: label, type: 'main', visible: true });
                 }
-                merged.splice(insertAt, 0, { key: 'keywords', label: '关键词', type: 'main', visible: true });
+
+                // 关键词：摘要之后
+                if (findMainIndex('keywords') === -1) {
+                    var summaryIdx = findMainIndex('summary');
+                    insertMain('keywords', '关键词', summaryIdx === -1 ? merged.length : summaryIdx + 1);
+                }
+                // 渠道：状态之前
+                if (findMainIndex('channel') === -1) {
+                    var statusIdx = findMainIndex('status');
+                    insertMain('channel', '渠道', statusIdx === -1 ? merged.length : statusIdx);
+                }
+                // 推荐位：渠道之后（同样位于状态之前）
+                if (findMainIndex('recommend') === -1) {
+                    var channelIdx = findMainIndex('channel');
+                    insertMain('recommend', '推荐位', channelIdx === -1 ? merged.length : channelIdx + 1);
+                }
+
                 return merged;
             }
 
@@ -340,7 +377,7 @@
                 dynamicDateInstances = [];
                 dynamicEditorInstances = [];
 
-                orderedFields = ensureKeywordsField(orderedFields);
+                orderedFields = ensureLatestMainFields(orderedFields);
 
                 orderedFields.forEach(function(f) {
                     if (f.type === 'main' && f.visible !== false) {
@@ -550,6 +587,17 @@
                 if (d.source) $('#source').val(d.source || '');
                 if (d.publish_at) $('#publish_at').val(d.publish_at || '');
                 if (d.sort !== undefined && d.sort !== null) $('#sort').val(d.sort);
+                // 多选公共字段回显：逗号分隔值逐项勾选（下方 form.render 会同步 layui 样式）
+                ['channel', 'recommend'].forEach(function(key) {
+                    var saved = d[key];
+                    if (!saved) return;
+                    var savedList = String(saved).split(',');
+                    $('input[type="checkbox"][name="' + key + '"]').each(function() {
+                        if (savedList.indexOf(String($(this).val())) !== -1) {
+                            $(this).prop('checked', true);
+                        }
+                    });
+                });
                 if (d.status) {
                     $('input[name="status"][value="' + d.status + '"]').prop('checked', true);
                 }
@@ -938,6 +986,19 @@
 
             form.on('submit(save)', function(data) {
                 var formData = data.field;
+
+                // 多选公共字段（渠道/推荐位）：同名 checkbox 手动收集为逗号分隔，
+                // 避免依赖 layui 对同名多选的默认取值行为，与扩展字段 checkbox 处理一致
+                ['channel', 'recommend'].forEach(function(key) {
+                    if ($('form.layui-form').find('input[type="checkbox"][name="' + key + '"]').length === 0) {
+                        return;
+                    }
+                    var vals = [];
+                    $('form.layui-form').find('input[type="checkbox"][name="' + key + '"]:checked').each(function() {
+                        vals.push($(this).val());
+                    });
+                    formData[key] = vals.join(',');
+                });
 
                 if (editorInstance) {
                     try {

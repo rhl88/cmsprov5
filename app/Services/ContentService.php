@@ -79,6 +79,8 @@ class ContentService
                 'source' => $data['source'] ?? null,
                 'publish_at' => $data['publish_at'] ?? null,
                 'sort' => $data['sort'] ?? 0,
+                'channel' => $data['channel'] ?? null,
+                'recommend' => $data['recommend'] ?? null,
                 'status' => $data['status'] ?? ContentStatus::DRAFT->value,
                 'user_id' => $data['user_id'],
             ]);
@@ -133,6 +135,8 @@ class ContentService
                 'source' => $data['source'] ?? $content->source,
                 'publish_at' => $data['publish_at'] ?? $content->publish_at,
                 'sort' => $data['sort'] ?? $content->sort,
+                'channel' => $data['channel'] ?? $content->channel,
+                'recommend' => $data['recommend'] ?? $content->recommend,
                 'status' => $data['status'] ?? $content->status,
             ]);
 

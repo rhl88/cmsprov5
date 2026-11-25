@@ -166,6 +166,8 @@
             { key: 'published_at', label: '发布时间', required: false, system: false, type: 'main' },
             { key: 'content', label: '正文', required: false, system: true, type: 'main' },
             { key: 'sort', label: '排序', required: false, system: true, type: 'main' },
+            { key: 'channel', label: '渠道', required: false, system: false, type: 'main' },
+            { key: 'recommend', label: '推荐位', required: false, system: false, type: 'main' },
             { key: 'status', label: '状态', required: false, system: true, type: 'main' }
         ];
 
@@ -1219,9 +1221,21 @@
                 case 'published_at': return '<input type="text" class="layui-input" disabled placeholder="选择发布时间" style="background:#f5f5f5;">';
                 case 'content': return '<textarea class="layui-textarea" disabled placeholder="富文本编辑器区域" style="min-height:150px;background:#f5f5f5;"></textarea>';
                 case 'sort': return '<input type="number" class="layui-input" disabled placeholder="数字越小越靠前" value="0" style="background:#f5f5f5;">';
+                case 'channel': return getCheckboxGroupPreview(['PC站', '手机站', '微信', 'APP', '小程序']);
+                case 'recommend': return getCheckboxGroupPreview(['首页推荐', '头条', '精选', '置顶']);
                 case 'status': return '<input type="radio" name="prev_status" title="草稿" checked disabled> <input type="radio" name="prev_status" title="已发布" disabled> <input type="radio" name="prev_status" title="已下架" disabled>';
                 default: return '<input type="text" class="layui-input" disabled style="background:#f5f5f5;">';
             }
+        }
+
+        // 多选公共字段（渠道/推荐位）预览：禁用态 checkbox 组，与内容表单控件形态一致
+        function getCheckboxGroupPreview(options) {
+            var name = 'prev_' + Math.random().toString(36).substr(2, 5);
+            var html = '';
+            for (var i = 0; i < options.length; i++) {
+                html += '<input type="checkbox" name="' + name + '" title="' + escapeHtml(options[i]) + '" disabled> ';
+            }
+            return html;
         }
 
         function getExtFieldTemplate(formType, fieldName) {
