@@ -1677,7 +1677,9 @@
                     contentType: 'application/json', data: JSON.stringify({ ids: [obj.data.id] }),
                     success: function(res) {
                         if (res.code === 0) {
-                            layer.msg('删除成功', { icon: 1, time: 1000 }, function() {
+                            // 服务端口径已区分「只删记录」与「删文件」：仍有其他记录共享该文件时
+                            // 文件会被保留，直接把服务端文案透出，避免用户误以为磁盘已释放
+                            layer.msg(res.message || '删除成功', { icon: 1, time: 1500 }, function() {
                                 table.reload('att-table');
                                 loadGroups();
                             });
@@ -1701,7 +1703,8 @@
                     contentType: 'application/json', data: JSON.stringify({ ids: ids }),
                     success: function(res) {
                         if (res.code === 0) {
-                            layer.msg('删除成功', { icon: 1, time: 1000 }, function() {
+                            // 同 removeFile：批量删除同样可能只删记录而保留共享文件，透出服务端说明
+                            layer.msg(res.message || '删除成功', { icon: 1, time: 1500 }, function() {
                                 table.reload('att-table');
                                 loadGroups();
                             });

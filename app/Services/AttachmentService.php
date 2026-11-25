@@ -150,6 +150,190 @@ class AttachmentService
     }
 
     /**
+     * 判定同内容文件（md5 相同）在上传时该如何处置
+     *
+     * 去重只应省掉「重复存储」，不能吃掉「上传行为本身」。因此按上传者归属区分三态：
+     * - none：库中无同内容记录，正常落盘入库；
+     * - reuse：**同一归属方**已有同内容记录，直接复用该记录（同一个人重复传同一文件不该堆重复行）；
+     * - share：同内容文件由**其他归属方**上传过，本次必须新增一条自己的记录，
+     *          但物理文件共用（path 指向源记录），由引用计数决定何时真正删除文件。
+     *
+     * 归属方 = uploader_type + user_id。系统级上传（未登录/公共入口）user_id 为空，
+     * 此时按 app_id + channel 区分归属，否则两个应用上传同一文件会互相覆盖 app_id，
+     * 破坏按应用维度的附件隔离。
+     *
+     * @return array{action:string, source:Attachment|null}
+     */
+    protected function resolveHashDuplicate(
+        string $hash,
+        string $uploaderType,
+        ?int $userId,
+        ?string $appId = null,
+        ?string $channel = null
+    ): array {
+        $candidates = Attachment::where('hash', $hash)
+            // 头像记录不参与普通上传的去重：头像路径固定为 system/avatars/{类型}_{ID}.{扩展名}
+            // 且每次覆盖写入，若被普通上传复用，附件列表会冒出一条 category=avatar 的记录，
+            // 更糟的是它下次换头像时会被连带清理，刚上传的文件随即消失
+            ->where(function ($query) {
+                $query->whereNull('category')->orWhere('category', '!=', 'avatar');
+            })
+            ->orderBy('id')
+            ->get();
+
+        if ($candidates->isEmpty()) {
+            return ['action' => 'none', 'source' => null];
+        }
+
+        $own = $candidates->first(function (Attachment $item) use ($uploaderType, $userId, $appId, $channel) {
+            if ($item->uploader_type !== $uploaderType) {
+                return false;
+            }
+
+            if ($uploaderType !== 'system') {
+                return (int) $item->user_id === (int) $userId;
+            }
+
+            // 系统级上传没有账号，改用「应用 + 渠道」识别同一来源
+            return (string) $item->app_id === (string) $appId
+                && (string) $item->channel === (string) $channel;
+        });
+
+        if ($own) {
+            // 自己的记录文件已丢失：复用会返回一个打不开的死链，改为正常落盘重建
+            return $this->physicalFileExists($own)
+                ? ['action' => 'reuse', 'source' => $own]
+                : ['action' => 'none', 'source' => null];
+        }
+
+        // 源记录优先取「物理文件仍在」的那条，避免复用一条文件已消失的孤儿记录
+        $source = $candidates->first(fn (Attachment $item) => $this->physicalFileExists($item));
+
+        // 同内容的记录全部指向已丢失的文件：共享无意义（新记录同样打不开），
+        // 退回正常落盘入库，让本次上传产生一份真实可用的文件
+        if (! $source) {
+            return ['action' => 'none', 'source' => null];
+        }
+
+        return ['action' => 'share', 'source' => $source];
+    }
+
+    /**
+     * 为「同内容但不同上传者」的场景新增一条记录，物理文件沿用源记录
+     *
+     * 不重新落盘：文件字节完全一致，复制一份既浪费存储也无法回收（多副本各自为政）。
+     * 新记录的 path / url / disk / hash / size 复制自源记录，与源记录构成同一物理文件的多个引用。
+     *
+     * extension / category 取本次上传的校验结果而非源记录：同内容文件的原始文件名可能不同
+     * （例如同一张图分别叫 photo.png 与 photo.jpg），记录字段必须与自己的 name 自洽，
+     * 否则会出现「名为 .jpg 而扩展名写 png」的分裂状态。访问地址仍保持源路径的扩展名，
+     * 因此浏览器拿到的 Content-Type 与实际字节一致。
+     *
+     * @param  array  $overrides  本次上传者、业务归属与文件类型字段
+     */
+    protected function sharePhysicalFile(Attachment $source, array $overrides): Attachment
+    {
+        $attachment = Attachment::create([
+            'user_id' => $overrides['user_id'],
+            'uploader_type' => $overrides['uploader_type'],
+            'ip' => $overrides['ip'],
+            'channel' => $overrides['channel'],
+            'user_agent' => $overrides['user_agent'],
+            'name' => $overrides['name'],
+            'path' => $source->path,
+            'url' => $source->url,
+            'mime_type' => $source->mime_type,
+            'extension' => $overrides['extension'],
+            'size' => $source->size,
+            'hash' => $source->hash,
+            'disk' => $source->disk,
+            'category' => $overrides['category'],
+            'group_id' => $overrides['group_id'],
+            'app_id' => $overrides['app_id'],
+            'status' => 1,
+        ]);
+
+        $this->hookManager()->doAction('attachment.after_upload', $attachment);
+
+        return $attachment;
+    }
+
+    /**
+     * 统计与给定附件共享同一物理文件的其他记录数（不含自身）
+     *
+     * 判据是 disk + path 完全相同——同内容文件无论由谁上传，物理文件只有一份，
+     * 删除时必须等最后一个引用消失才可删文件。
+     */
+    public function countOtherFileReferences(Attachment $attachment): int
+    {
+        if ((string) $attachment->path === '') {
+            return 0;
+        }
+
+        return $this->samePhysicalFileQuery($attachment->disk, (string) $attachment->path)
+            ->where('id', '!=', $attachment->id)
+            ->count();
+    }
+
+    /**
+     * 按「物理文件身份」查询记录：disk 归一化 + path 精确匹配
+     *
+     * disk 必须归一化后再查，否则会漏掉引用、进而误删文件。三处口径必须一致：
+     * - `fileReferenceKey()` 用 `$disk ?: 'public_uploads'` 归一化后作为分组键；
+     * - 真正删文件时也用 `$disk ?: 'public_uploads'` 决定落在哪个盘；
+     * - 而计数若直接用原始 disk 值，`where('disk', null)` 在 SQL 里恒为假
+     *   （NULL 比较结果是 UNKNOWN），历史记录 disk 为空时会与 disk='public_uploads'
+     *   的同类记录互相「看不见」——双方都以为自己是最后一个引用者，先删的一方
+     *   就把文件删了，另一方随即变成指向空文件的死链。
+     *
+     * 故「未设置 disk」统一折算为 public_uploads（与框架 `upload()` 写入值一致），
+     * 查询时把 NULL 与空串一并纳入同一组。
+     *
+     * @return \Illuminate\Database\Eloquent\Builder<Attachment>
+     */
+    protected function samePhysicalFileQuery(?string $disk, string $path)
+    {
+        $normalized = $disk ?: 'public_uploads';
+
+        $query = Attachment::where('path', $path);
+
+        if ($normalized === 'public_uploads') {
+            return $query->where(function ($sub) {
+                $sub->whereNull('disk')
+                    ->orWhere('disk', '')
+                    ->orWhere('disk', 'public_uploads');
+            });
+        }
+
+        return $query->where('disk', $normalized);
+    }
+
+    /**
+     * 判断附件记录指向的物理文件是否真实存在
+     *
+     * 云存储盘符下 exists 可能触发远端请求，异常时按「存在」处理，
+     * 避免因一次远端抖动把可用记录判成孤儿而放弃复用。
+     */
+    protected function physicalFileExists(Attachment $attachment): bool
+    {
+        try {
+            $disk = $attachment->disk ?: 'public_uploads';
+
+            return Storage::disk($disk)->exists((string) $attachment->path);
+        } catch (\Throwable $e) {
+            return true;
+        }
+    }
+
+    /**
+     * 统一预加载附件展示所需的关联，避免各返回点重复书写
+     */
+    protected function loadAttachmentRelations(Attachment $attachment): Attachment
+    {
+        return $attachment->load(['user:id,username,name', 'frontUser:id,username,nickname', 'attachmentGroup:id,name']);
+    }
+
+    /**
      * 上传附件，并记录完整上传回溯信息（谁/IP/渠道/应用/UA）。
      *
      * @param array $trace 上传上下文：ip、channel、user_agent
@@ -195,14 +379,40 @@ class AttachmentService
         // 附件上传前钩子：允许应用改写上传文件或读取上传配置
         $file = $this->hookManager()->applyFilter('attachment.before_upload', $file, $config);
 
+        $hash = md5_file($file->getRealPath());
+
         if ($config['hash_check']) {
-            $hash = md5_file($file->getRealPath());
-            $existing = Attachment::where('hash', $hash)->first();
-            if ($existing) {
-                return ApiResponse::success($existing, '文件已存在，直接返回');
+            $duplicate = $this->resolveHashDuplicate($hash, $uploaderType, $userId, $appId, $channel);
+
+            // 同一上传者已有同内容记录：直接复用，避免同一人在附件列表里堆出重复行
+            if ($duplicate['action'] === 'reuse') {
+                return ApiResponse::success(
+                    $this->loadAttachmentRelations($duplicate['source']),
+                    '文件已存在，直接返回'
+                );
             }
-        } else {
-            $hash = md5_file($file->getRealPath());
+
+            // 同内容文件已被其他上传者上传过：本次上传必须留下自己的记录，
+            // 但物理文件相同，无需重复落盘，新记录沿用源记录的文件属性
+            if ($duplicate['action'] === 'share') {
+                $shared = $this->sharePhysicalFile($duplicate['source'], [
+                    'user_id' => $userId,
+                    'uploader_type' => $uploaderType,
+                    'ip' => $ip,
+                    'channel' => $channel,
+                    'user_agent' => $userAgent,
+                    'name' => $file->getClientOriginalName(),
+                    'group_id' => $groupId,
+                    'app_id' => $appId,
+                    'extension' => $extension,
+                    'category' => $category,
+                ]);
+
+                return ApiResponse::success(
+                    $this->loadAttachmentRelations($shared),
+                    '文件已存在，已新增本次上传记录'
+                );
+            }
         }
 
         $datePath = date('Y/m/d');
@@ -341,10 +551,14 @@ class AttachmentService
     }
 
     /**
-     * 替换附件文件：保持附件 ID 与 URL 不变，覆盖写入原物理文件。
+     * 替换附件文件：默认保持附件 ID 与 URL 不变，覆盖写入原物理文件。
      *
      * 仅允许同类型替换（图片→图片、文件→文件、视频→视频），避免原 URL 后缀
      * 与实际内容类型不一致，导致浏览器按错误的 Content-Type 打开文件。
+     *
+     * 共享文件例外：若该物理文件还被**其他附件记录**引用（同内容多上传者共享同一份），
+     * 就地覆盖会连带改掉别人的文件内容。此时改为写新文件并让本记录改指向新路径，
+     * 其他引用者内容保持不变——替换语义是「换掉我这条记录的文件」，不是「换掉所有人共用的文件」。
      */
     public function replace(int $id, UploadedFile $file): array
     {
@@ -372,29 +586,83 @@ class AttachmentService
         $file = $this->hookManager()->applyFilter('attachment.before_upload', $file, $this->getUploadConfig());
 
         $disk = $attachment->disk ?: 'public_uploads';
-        $stream = fopen($file->getRealPath(), 'r');
 
-        try {
-            Storage::disk($disk)->put($attachment->path, $stream);
-        } finally {
-            if (is_resource($stream)) {
-                fclose($stream);
-            }
-        }
+        // 共享物理文件时改走写新文件，避免污染其他记录的同一份文件
+        $isShared = $this->countOtherFileReferences($attachment) > 0;
+        $targetPath = $isShared ? $this->buildSiblingPath($attachment) : (string) $attachment->path;
 
-        $attachment->update([
+        $this->writeStreamToDisk($disk, $targetPath, $file);
+
+        $attributes = [
             'name' => $file->getClientOriginalName(),
             'mime_type' => $file->getMimeType(),
             'extension' => $extension,
             'size' => $file->getSize(),
             'hash' => md5_file($file->getRealPath()),
             'status' => 1,
-        ]);
+        ];
+
+        if ($isShared) {
+            $attributes['path'] = $targetPath;
+            $attributes['url'] = $this->buildUrlForPath($attachment, $targetPath);
+        }
+
+        $attachment->update($attributes);
 
         // 附件上传后钩子：替换等同一次覆盖上传，复用现有后置处理
         $this->hookManager()->doAction('attachment.after_upload', $attachment);
 
-        return ApiResponse::success($attachment->load(['user:id,username,name', 'attachmentGroup:id,name']), '替换成功');
+        return ApiResponse::success($this->loadAttachmentRelations($attachment), '替换成功');
+    }
+
+    /**
+     * 为共享文件生成同目录下的新存储路径，保持上传时的目录规则不变
+     */
+    protected function buildSiblingPath(Attachment $attachment): string
+    {
+        $path = (string) $attachment->path;
+        $directory = ltrim(str_contains($path, '/') ? dirname($path) : '', './');
+        $extension = (string) ($attachment->extension ?: pathinfo($path, PATHINFO_EXTENSION));
+        $fileName = Str::random(40).($extension !== '' ? '.'.$extension : '');
+
+        return $directory !== '' && $directory !== '.' ? $directory.'/'.$fileName : $fileName;
+    }
+
+    /**
+     * 按附件原有 url 形态推导新路径对应的访问地址
+     *
+     * 本地附件 url 形如 /uploads/{path}；云存储附件的 url 是绝对地址，
+     * 此时保留原前缀只替换末尾，避免把云地址改成本地路径。
+     */
+    protected function buildUrlForPath(Attachment $attachment, string $path): string
+    {
+        $url = (string) $attachment->url;
+
+        if ($url === '' || str_starts_with($url, '/uploads/')) {
+            return '/uploads/'.$path;
+        }
+
+        $suffix = str_contains($url, '/') ? substr($url, strrpos($url, '/') + 1) : $url;
+
+        return str_ends_with($url, $suffix) && $suffix !== ''
+            ? substr($url, 0, -strlen($suffix)).basename($path)
+            : $url;
+    }
+
+    /**
+     * 以流方式写入磁盘，避免大文件整体读入内存
+     */
+    protected function writeStreamToDisk(string $disk, string $path, UploadedFile $file): void
+    {
+        $stream = fopen($file->getRealPath(), 'r');
+
+        try {
+            Storage::disk($disk)->put($path, $stream);
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
     }
 
     public function show(int $id): array
@@ -408,6 +676,17 @@ class AttachmentService
         return ApiResponse::success($attachment);
     }
 
+    /**
+     * 删除附件记录；物理文件仅在其最后一个引用被删除时才真正删除
+     *
+     * 同内容文件可能被多个上传者共享（见 resolveHashDuplicate 的 share 分支），
+     * 此时多条记录指向同一个 disk + path。若每条记录删除时都删文件，先删的人会
+     * 把后删的人的文件一起弄丢，导致后者的记录变成指向空文件的死链。
+     * 因此按「当前剩余引用数」决策：还有别的记录引用该文件，就只删记录。
+     *
+     * 注意计数必须基于**本次批量删除之后**的剩余引用，故先一次性算出各物理文件
+     * 被删除的条数，再判断删除后是否归零。
+     */
     public function destroy(array $ids): array
     {
         $attachments = Attachment::whereIn('id', $ids)->get();
@@ -416,14 +695,44 @@ class AttachmentService
             return ApiResponse::error(40302, '未找到指定附件');
         }
 
-        DB::transaction(function () use ($attachments) {
+        // 物理文件键：disk|path → [库内总引用数, 本次删除数]
+        $fileRefs = [];
+        foreach ($attachments as $attachment) {
+            $key = $this->fileReferenceKey($attachment);
+            if ($key === null) {
+                continue;
+            }
+
+            if (! isset($fileRefs[$key])) {
+                $fileRefs[$key] = [
+                    'disk' => $attachment->disk ?: 'public_uploads',
+                    'path' => (string) $attachment->path,
+                    // 用归一化查询统计总引用数：disk 为空的记录与 disk=public_uploads
+                    // 的记录指向同一物理文件，漏算会导致误删（详见 samePhysicalFileQuery）
+                    'total' => $this->samePhysicalFileQuery($attachment->disk, (string) $attachment->path)->count(),
+                    'removing' => 0,
+                ];
+            }
+            $fileRefs[$key]['removing']++;
+        }
+
+        DB::transaction(function () use ($attachments, $fileRefs) {
+            $deletedKeys = [];
+
             foreach ($attachments as $attachment) {
                 // 附件删除前钩子：允许应用做关联校验或备份
                 $this->hookManager()->doAction('attachment.before_delete', $attachment);
-                if (Storage::disk($attachment->disk)->exists($attachment->path)) {
-                    Storage::disk($attachment->disk)->delete($attachment->path);
-                }
+
                 $attachment->delete();
+
+                // 物理文件只在「本次删除后已无任何记录引用」时才删，且同一文件只尝试一次
+                $key = $this->fileReferenceKey($attachment);
+                if ($key !== null
+                    && ! isset($deletedKeys[$key])
+                    && $fileRefs[$key]['total'] - $fileRefs[$key]['removing'] <= 0) {
+                    $deletedKeys[$key] = true;
+                    $this->deletePhysicalFile($fileRefs[$key]['disk'], $fileRefs[$key]['path']);
+                }
             }
         });
 
@@ -432,7 +741,43 @@ class AttachmentService
             $this->hookManager()->doAction('attachment.after_delete', $attachment);
         }
 
-        return ApiResponse::success(null, '删除成功');
+        $keptFiles = 0;
+        foreach ($fileRefs as $ref) {
+            if ($ref['total'] - $ref['removing'] > 0) {
+                $keptFiles++;
+            }
+        }
+
+        return ApiResponse::success(null, $keptFiles > 0
+            ? "删除成功，{$keptFiles} 个文件仍被其他附件记录引用，已保留"
+            : '删除成功');
+    }
+
+    /**
+     * 物理文件引用键；路径为空（无效记录）时返回 null，不参与引用计数
+     */
+    protected function fileReferenceKey(Attachment $attachment): ?string
+    {
+        $path = (string) $attachment->path;
+
+        return $path === '' ? null : ($attachment->disk ?: 'public_uploads').'|'.$path;
+    }
+
+    /**
+     * 删除物理文件；文件已不存在时静默跳过
+     *
+     * 删除失败不应阻断记录删除——记录已经不可用，把异常抛出去只会让用户
+     * 反复重试同一批数据；残留文件交由后续清理任务处理。
+     */
+    protected function deletePhysicalFile(string $disk, string $path): void
+    {
+        try {
+            if (Storage::disk($disk)->exists($path)) {
+                Storage::disk($disk)->delete($path);
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     public function moveGroup(array $ids, ?int $groupId = null): array

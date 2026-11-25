@@ -250,4 +250,262 @@ class AttachmentServiceTest extends TestCase
         $this->assertSame(1, $result['data']['pagination']['total']);
         $this->assertSame('b.txt', $result['data']['items'][0]->name);
     }
+
+    /**
+     * 两个不同用户上传同一文件：都必须留下自己的上传记录，但共用同一份物理文件
+     *
+     * 修复前：md5 命中去重后直接返回已有记录，B 的上传行为完全丢失（悖论）。
+     */
+    public function test_不同用户上传同内容文件各自留痕且共用物理文件(): void
+    {
+        $userA = $this->createFrontUser('user_a');
+        $userB = $this->createFrontUser('user_b');
+
+        $this->actingAs($userA, 'web');
+        $first = $this->service->upload($this->fakePngFile());
+        $this->assertEquals(0, $first['code']);
+
+        $this->actingAs($userB, 'web');
+        $second = $this->service->upload($this->fakePngFile());
+        $this->assertEquals(0, $second['code']);
+
+        // 两条记录，各自归属正确
+        $this->assertSame(2, Attachment::count());
+        $recordA = Attachment::find($first['data']['id']);
+        $recordB = Attachment::find($second['data']['id']);
+        $this->assertNotSame($recordA->id, $recordB->id);
+        $this->assertSame($userA->id, $recordA->user_id);
+        $this->assertSame($userB->id, $recordB->user_id);
+
+        // 物理文件只有一份，两条记录指向同一 path（不重复占存储）
+        $this->assertSame($recordA->path, $recordB->path);
+        $this->assertSame($recordA->url, $recordB->url);
+    }
+
+    /**
+     * 同内容但文件名不同：新记录的 name/extension 必须与自己的文件名自洽
+     *
+     * 同一张图 A 存为 photo.png、B 存为 photo.jpg 时，B 的记录不能变成
+     * 「name=photo.jpg 但 extension=png」的分裂状态。
+     */
+    public function test_同内容不同文件名时记录字段与自身文件名自洽(): void
+    {
+        $userA = $this->createFrontUser('ext_a');
+        $userB = $this->createFrontUser('ext_b');
+
+        $this->actingAs($userA, 'web');
+        $first = $this->service->upload(UploadedFile::fake()->create('photo.png', 10));
+
+        $this->actingAs($userB, 'web');
+        $second = $this->service->upload(UploadedFile::fake()->create('photo.jpg', 10));
+
+        $this->assertEquals(0, $first['code']);
+        $this->assertEquals(0, $second['code']);
+        $this->assertSame(2, Attachment::count());
+
+        $recordB = Attachment::find($second['data']['id']);
+        $this->assertSame('photo.jpg', $recordB->name);
+        $this->assertSame('jpg', $recordB->extension);
+        // 访问地址仍指向源物理文件，路径扩展名与源一致，浏览器按真实字节识别类型
+        $this->assertSame(Attachment::find($first['data']['id'])->path, $recordB->path);
+    }
+
+    /**
+     * 同一用户重复上传同一文件：复用自己已有记录，列表不出现重复行
+     */
+    public function test_同一用户重复上传同内容文件复用原记录(): void
+    {
+        $user = $this->createFrontUser('user_same');
+        $this->actingAs($user, 'web');
+
+        $first = $this->service->upload($this->fakePngFile());
+        $second = $this->service->upload($this->fakePngFile());
+
+        $this->assertEquals(0, $first['code']);
+        $this->assertEquals(0, $second['code']);
+        $this->assertSame(1, Attachment::count());
+        $this->assertSame($first['data']['id'], $second['data']['id']);
+    }
+
+    /**
+     * 删除仍有其他引用的记录：只删记录，物理文件保留（否则会弄丢别人的附件）
+     */
+    public function test_删除共享记录时保留仍被引用的物理文件(): void
+    {
+        $userA = $this->createFrontUser('del_a');
+        $userB = $this->createFrontUser('del_b');
+
+        $this->actingAs($userA, 'web');
+        $first = $this->service->upload($this->fakePngFile());
+        $this->actingAs($userB, 'web');
+        $second = $this->service->upload($this->fakePngFile());
+
+        $path = Attachment::find($first['data']['id'])->path;
+        $this->assertTrue(Storage::disk('public_uploads')->exists($path));
+
+        $result = $this->service->destroy([$first['data']['id']]);
+
+        $this->assertEquals(0, $result['code']);
+        $this->assertNull(Attachment::find($first['data']['id']));
+        $this->assertNotNull(Attachment::find($second['data']['id']));
+        // 关键：B 的文件不能被 A 的删除动作带走
+        Storage::disk('public_uploads')->assertExists($path);
+    }
+
+    /**
+     * 删除最后一个引用：记录与物理文件一并删除
+     */
+    public function test_删除最后一个引用时同步删除物理文件(): void
+    {
+        $userA = $this->createFrontUser('last_a');
+        $userB = $this->createFrontUser('last_b');
+
+        $this->actingAs($userA, 'web');
+        $first = $this->service->upload($this->fakePngFile());
+        $this->actingAs($userB, 'web');
+        $second = $this->service->upload($this->fakePngFile());
+
+        $path = Attachment::find($first['data']['id'])->path;
+
+        $this->service->destroy([$first['data']['id']]);
+        $this->service->destroy([$second['data']['id']]);
+
+        $this->assertSame(0, Attachment::count());
+        Storage::disk('public_uploads')->assertMissing($path);
+    }
+
+    /**
+     * 批量删除同一物理文件的多条共享记录：文件被清理一次且彻底消失
+     */
+    public function test_批量删除共享记录时物理文件最终被清理(): void
+    {
+        $userA = $this->createFrontUser('batch_a');
+        $userB = $this->createFrontUser('batch_b');
+
+        $this->actingAs($userA, 'web');
+        $first = $this->service->upload($this->fakePngFile());
+        $this->actingAs($userB, 'web');
+        $second = $this->service->upload($this->fakePngFile());
+
+        $path = Attachment::find($first['data']['id'])->path;
+
+        $result = $this->service->destroy([$first['data']['id'], $second['data']['id']]);
+
+        $this->assertEquals(0, $result['code']);
+        $this->assertSame(0, Attachment::count());
+        Storage::disk('public_uploads')->assertMissing($path);
+    }
+
+    /**
+     * 共享文件被替换时不得就地覆盖，否则会改掉其他引用者看到的内容
+     */
+    public function test_替换共享文件时写入新路径不影响其他引用者(): void
+    {
+        $userA = $this->createFrontUser('rep_a');
+        $userB = $this->createFrontUser('rep_b');
+
+        $this->actingAs($userA, 'web');
+        $first = $this->service->upload($this->fakePngFile());
+        $this->actingAs($userB, 'web');
+        $second = $this->service->upload($this->fakePngFile());
+
+        $sharedPath = Attachment::find($first['data']['id'])->path;
+        Storage::disk('public_uploads')->put($sharedPath, 'original-content');
+
+        $result = $this->service->replace($first['data']['id'], UploadedFile::fake()->create('new.png', 20));
+        $this->assertEquals(0, $result['code']);
+
+        $replaced = Attachment::find($first['data']['id']);
+        $untouched = Attachment::find($second['data']['id']);
+
+        // 被替换的记录改指向新文件
+        $this->assertNotSame($sharedPath, $replaced->path);
+        Storage::disk('public_uploads')->assertExists($replaced->path);
+        // 另一条记录仍指向原文件，且内容未被改写
+        $this->assertSame($sharedPath, $untouched->path);
+        $this->assertSame('original-content', Storage::disk('public_uploads')->get($sharedPath));
+    }
+
+    /**
+     * 两条记录共享同一物理文件时，引用计数应正确排除自身
+     */
+    public function test_引用计数排除自身(): void
+    {
+        $userA = $this->createFrontUser('ref_a');
+        $userB = $this->createFrontUser('ref_b');
+
+        $this->actingAs($userA, 'web');
+        $first = $this->service->upload($this->fakePngFile());
+        $this->actingAs($userB, 'web');
+        $second = $this->service->upload($this->fakePngFile());
+
+        $recordA = Attachment::find($first['data']['id']);
+        $recordB = Attachment::find($second['data']['id']);
+
+        $this->assertSame(1, $this->service->countOtherFileReferences($recordA));
+        $this->assertSame(1, $this->service->countOtherFileReferences($recordB));
+    }
+
+    /**
+     * disk 为空的历史记录必须与 disk=public_uploads 的记录算作同一物理文件
+     *
+     * 这是误删文件的真实成因：`where('disk', null)` 在 SQL 里恒为假（NULL 比较结果为
+     * UNKNOWN），两条记录互相「看不见」，双方都以为自己是最后一个引用者，
+     * 先删的一方就会把文件删掉，另一方随即变成指向空文件的死链。
+     *
+     * 生产库 disk 列有默认值 'local' 且可为 NULL，历史数据两种空值形态都可能存在；
+     * 测试库该列为 NOT NULL，故用空串代表「未设置 disk」，归一化后与 NULL 同组。
+     */
+    public function test_disk为空的记录与public_uploads算同一物理文件(): void
+    {
+        $path = '2026/11/25/legacy_shared.png';
+        Storage::disk('public_uploads')->put($path, 'legacy-content');
+
+        $legacy = Attachment::create([
+            'name' => 'legacy.png',
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'mime_type' => 'image/png',
+            'extension' => 'png',
+            'size' => 100,
+            'hash' => 'legacy-hash',
+            'disk' => '',            // 历史记录：disk 未设置（空串）
+            'category' => 'image',
+            'status' => 1,
+        ]);
+
+        $modern = Attachment::create([
+            'name' => 'modern.png',
+            'path' => $path,
+            'url' => '/uploads/'.$path,
+            'mime_type' => 'image/png',
+            'extension' => 'png',
+            'size' => 100,
+            'hash' => 'modern-hash',
+            'disk' => 'public_uploads',
+            'category' => 'image',
+            'status' => 1,
+        ]);
+
+        // 双方都必须看得见对方
+        $this->assertSame(1, $this->service->countOtherFileReferences($legacy));
+        $this->assertSame(1, $this->service->countOtherFileReferences($modern));
+
+        // 删除历史记录：文件必须保留给另一条记录
+        $this->service->destroy([$legacy->id]);
+        Storage::disk('public_uploads')->assertExists($path);
+
+        // 删除最后一条：文件才被清理
+        $this->service->destroy([$modern->id]);
+        Storage::disk('public_uploads')->assertMissing($path);
+    }
+
+    private function createFrontUser(string $username): User
+    {
+        return User::create([
+            'username' => $username,
+            'password' => Hash::make('secret'),
+            'nickname' => $username,
+        ]);
+    }
 }
