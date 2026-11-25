@@ -313,6 +313,16 @@ class ViewController extends Controller
         return view('admin.content.category.form');
     }
 
+    public function contentTagIndex()
+    {
+        return view('admin.content.tag.index');
+    }
+
+    public function contentTagForm()
+    {
+        return view('admin.content.tag.form');
+    }
+
     public function modelIndex()
     {
         return view('admin.content.model.index');

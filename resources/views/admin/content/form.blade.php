@@ -97,8 +97,28 @@
             var preCategoryId = urlParams.get('category_id');
             var preModelAlias = urlParams.get('model_alias');
 
-            loadCategoryTree();
-            loadFieldConfig();
+            // 渠道/推荐位选项由「渠道推荐」管理页维护，渲染表单前先加载；接口失败时回退内置默认值
+            loadTagOptions(function() {
+                loadCategoryTree();
+                loadFieldConfig();
+            });
+
+            function loadTagOptions(callback) {
+                $.ajax({
+                    url: '/api/admin/content-tags/options',
+                    type: 'GET',
+                    dataType: 'json',
+                    success: function(res) {
+                        if (res.code === 0 && res.data) {
+                            if (Array.isArray(res.data.channel)) channelOptions = res.data.channel;
+                            if (Array.isArray(res.data.recommend)) recommendOptions = res.data.recommend;
+                        }
+                    },
+                    complete: function() {
+                        if (callback) callback();
+                    }
+                });
+            }
 
             function loadCategoryTree() {
                 $.ajax({
@@ -218,7 +238,8 @@
                 });
             }
 
-            // 渠道、推荐位为多选公共字段，选项以逗号分隔存储；此处集中定义，供渲染与预览共用
+            // 渠道、推荐位为多选公共字段，选项以逗号分隔存储；
+            // 正常从 /api/admin/content-tags/options 加载，此处仅为接口异常时的兜底默认值
             var channelOptions = ['PC站', '手机站', '微信', 'APP', '小程序'];
             var recommendOptions = ['首页推荐', '头条', '精选', '置顶'];
 

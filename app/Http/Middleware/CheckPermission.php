@@ -28,6 +28,7 @@ class CheckPermission
         'content-categories' => 'content-category',
         'content-models' => 'content-model',
         'content-model-fields' => 'content-model-field',
+        'content-tags' => 'content-tag',
         'contents' => 'content',
         'database' => 'database',
         'admin-user-ext-fields' => 'admin-user-ext-field',

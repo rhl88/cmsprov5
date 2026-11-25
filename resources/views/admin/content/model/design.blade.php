@@ -174,6 +174,24 @@
         var allSortedFields = [];
         var savedConfig = null;
 
+        // 渠道/推荐位预览选项由「渠道推荐」管理页维护；接口异常时用内置默认值兜底
+        var tagPreviewOptions = {
+            channel: ['PC站', '手机站', '微信', 'APP', '小程序'],
+            recommend: ['首页推荐', '头条', '精选', '置顶']
+        };
+        $.ajax({
+            url: '/api/admin/content-tags/options',
+            type: 'GET',
+            dataType: 'json',
+            async: false,
+            success: function(res) {
+                if (res.code === 0 && res.data) {
+                    if (Array.isArray(res.data.channel)) tagPreviewOptions.channel = res.data.channel;
+                    if (Array.isArray(res.data.recommend)) tagPreviewOptions.recommend = res.data.recommend;
+                }
+            }
+        });
+
         $.ajax({
             url: '/api/admin/content-models/' + modelId,
             type: 'GET',
@@ -1221,8 +1239,8 @@
                 case 'published_at': return '<input type="text" class="layui-input" disabled placeholder="选择发布时间" style="background:#f5f5f5;">';
                 case 'content': return '<textarea class="layui-textarea" disabled placeholder="富文本编辑器区域" style="min-height:150px;background:#f5f5f5;"></textarea>';
                 case 'sort': return '<input type="number" class="layui-input" disabled placeholder="数字越小越靠前" value="0" style="background:#f5f5f5;">';
-                case 'channel': return getCheckboxGroupPreview(['PC站', '手机站', '微信', 'APP', '小程序']);
-                case 'recommend': return getCheckboxGroupPreview(['首页推荐', '头条', '精选', '置顶']);
+                case 'channel': return getCheckboxGroupPreview(tagPreviewOptions.channel);
+                case 'recommend': return getCheckboxGroupPreview(tagPreviewOptions.recommend);
                 case 'status': return '<input type="radio" name="prev_status" title="草稿" checked disabled> <input type="radio" name="prev_status" title="已发布" disabled> <input type="radio" name="prev_status" title="已下架" disabled>';
                 default: return '<input type="text" class="layui-input" disabled style="background:#f5f5f5;">';
             }

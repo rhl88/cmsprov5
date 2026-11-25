@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\ContentCategoryController;
 use App\Http\Controllers\Api\ContentController;
 use App\Http\Controllers\Api\ContentModelController;
 use App\Http\Controllers\Api\ContentModelFieldController;
+use App\Http\Controllers\Api\ContentTagController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\DatabaseController;
 use App\Http\Controllers\Api\ServerInfoController;
@@ -180,6 +181,8 @@ Route::prefix('admin')->middleware(['auth:admin'])->group(function () use ($excl
     // 内容管理
     Route::get('/content-category', [ViewController::class, 'categoryIndex'])->name('admin.content-category.index');
     Route::get('/content-category/form', [ViewController::class, 'categoryForm'])->name('admin.content-category.form');
+    Route::get('/content-tag', [ViewController::class, 'contentTagIndex'])->name('admin.content-tag.index');
+    Route::get('/content-tag/form', [ViewController::class, 'contentTagForm'])->name('admin.content-tag.form');
     Route::get('/content-model', [ViewController::class, 'modelIndex'])->name('admin.content-model.index');
     Route::get('/content-model/form', [ViewController::class, 'modelForm'])->name('admin.content-model.form');
     Route::get('/content-model/design/{id}', [ViewController::class, 'modelDesign'])->name('admin.content-model.design');
@@ -428,6 +431,18 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::put('sort', 'saveSort');
         Route::put('{id}', 'update');
         Route::delete('{id}', 'destroy');
+    });
+
+    // 内容标签（渠道/推荐位可选值）
+    Route::prefix('content-tags')->controller(ContentTagController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::get('options', 'options');
+        Route::post('/', 'store');
+        Route::put('sort', 'saveSort');
+        Route::get('{id}', 'show');
+        Route::put('{id}', 'update');
+        Route::delete('{id}', 'destroy');
+        Route::put('{id}/status', 'updateStatus');
     });
 
     // 内容管理

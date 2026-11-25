@@ -513,6 +513,20 @@ CREATE TABLE IF NOT EXISTS `contents` (
     KEY `contents_create_time_index` (`create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='内容表';
 
+-- 内容标签表（渠道/推荐位可选值，type 区分）
+CREATE TABLE IF NOT EXISTS `content_tags` (
+    `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    `type` VARCHAR(20) NOT NULL COMMENT '标签类型：channel-渠道 recommend-推荐位',
+    `name` VARCHAR(50) NOT NULL COMMENT '标签名称（写入 contents 的值）',
+    `description` VARCHAR(255) DEFAULT NULL COMMENT '说明',
+    `sort` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '排序，越小越靠前',
+    `status` TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '状态：0-禁用 1-启用',
+    `create_time` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY `content_tags_type_name_unique` (`type`, `name`),
+    KEY `content_tags_type_status_index` (`type`, `status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='内容标签表';
+
 -- ==================== 用户模块 ====================
 
 -- 前台用户组表
@@ -632,6 +646,7 @@ INSERT INTO `migrations` (`migration`, `batch`) VALUES
 ('2026_06_01_000001_add_status_to_admin_permissions', 1),
 ('2026_06_16_000001_add_remember_token_to_users_table', 1),
 ('2026_06_18_000001_create_app_backups_table', 1),
+('2026_11_25_000002_create_content_tags_table', 1),
 ('2026_07_25_000002_extend_config_items_code_length', 1),
 ('2026_07_26_000000_add_code_to_admin_menus', 1),
 ('2026_07_26_000001_backfill_admin_menu_code', 1),

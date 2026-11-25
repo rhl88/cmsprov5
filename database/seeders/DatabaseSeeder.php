@@ -21,6 +21,7 @@ class DatabaseSeeder extends Seeder
             ConfigGroupSeeder::class,
             ConfigItemSeeder::class,
             ContentSeeder::class,
+            ContentTagSeeder::class,
         ]);
     }
 }
