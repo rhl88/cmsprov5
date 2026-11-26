@@ -655,15 +655,102 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         loadMarketApps(1);
     });
 
-    // 错误信息弹窗：替代 layer.msg，长错误信息（如路由冲突明细）不会一闪而过
-    function showErrorDialog(message) {
+    // 错误信息弹窗：替代 layer.msg，长错误信息（如路由冲突明细）不会一闪而过。
+    // 依赖失败（code 50004/50017 附带结构化 data.missing_apps / disabled_apps）时在
+    // 「确定」左侧追加「安装依赖」/「启用依赖」按钮：单依赖直接进入其安装/启用链路，
+    // 多依赖弹出列表逐个处理；依赖装完后自动回到原应用继续安装（依赖的依赖按同样规则套娃）
+    var dependencyReturnStack = [];
+
+    // 依赖处理完成后回到原应用安装：延迟避开安装成功提示与启用询问弹层
+    function reopenAfterDependencyResolved(failedApp) {
+        if (!failedApp) return;
+        setTimeout(function() {
+            openParentMenuDialog(failedApp.appId, failedApp.appName);
+        }, 1600);
+    }
+
+    // 打开依赖应用的安装链路（复用市场安装弹层）；push 触发失败的原应用，装完自动回退
+    function openDependencyInstall(item, failedApp) {
+        dependencyReturnStack.push(failedApp);
+        openParentMenuDialog(item.app_id, item.name || item.app_id);
+    }
+
+    // 启用已安装但未启用的依赖应用，成功后回到原应用继续安装
+    function enableDependencyApp(item, failedApp) {
+        var loadIdx = layer.load(2);
+        $.post('/api/admin/apps/' + item.app_id + '/enable', function(res) {
+            layer.close(loadIdx);
+            if (res.code === 0) {
+                layer.msg('依赖应用「' + (item.name || item.app_id) + '」已启用', {icon:1});
+                reopenAfterDependencyResolved(failedApp);
+            } else {
+                showErrorDialog(res.message || '启用失败');
+            }
+        }).fail(function() {
+            layer.close(loadIdx);
+            showErrorDialog('启用失败，请检查网络连接');
+        });
+    }
+
+    // 多依赖列表：逐个安装/启用（依赖的依赖在同一链路内递归处理）
+    function openDependencyListDialog(items, action, failedApp) {
+        var rows = items.map(function(item, index) {
+            return '<div style="display:flex;align-items:center;justify-content:space-between;padding:9px 4px;border-bottom:1px solid #f2f2f2;">'
+                + '<div><div style="font-size:13px;color:#333;">' + (item.name || item.app_id) + '</div>'
+                + '<div style="font-size:12px;color:#999;">' + item.app_id + '</div></div>'
+                + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" data-dep-index="' + index + '">'
+                + (action === 'enable' ? '启用' : '安装') + '</button></div>';
+        }).join('');
+        layer.open({
+            type: 1,
+            title: action === 'enable' ? '选择要启用的依赖应用' : '选择要安装的依赖应用',
+            area: ['480px', 'auto'],
+            content: '<div style="padding:12px 16px;">' + rows + '</div>',
+            success: function(layero) {
+                layero.on('click', '[data-dep-index]', function() {
+                    var item = items[Number(this.getAttribute('data-dep-index'))];
+                    layer.closeAll();
+                    if (action === 'enable') {
+                        enableDependencyApp(item, failedApp);
+                    } else {
+                        openDependencyInstall(item, failedApp);
+                    }
+                });
+            }
+        });
+    }
+
+    function showErrorDialog(message, payload) {
         var content = String(message || '操作失败').replace(/\n/g, '<br>');
+        var data = payload && payload.data ? payload.data : null;
+        var missing = data && Array.isArray(data.missing_apps) ? data.missing_apps : [];
+        var disabled = data && Array.isArray(data.disabled_apps) ? data.disabled_apps : [];
+        var actionType = '';
+        if (payload && Number(payload.code) === 50004 && missing.length) {
+            actionType = 'install';
+        } else if (payload && Number(payload.code) === 50017 && disabled.length) {
+            actionType = 'enable';
+        }
         layer.open({
             type: 1,
             title: '安装失败',
             area: ['560px', 'auto'],
             content: '<div style="padding:20px;max-height:400px;overflow-y:auto;font-size:13px;color:#333;line-height:1.9;word-break:break-all;">' + content + '</div>',
-            btn: ['确定']
+            btn: actionType ? [actionType === 'install' ? '安装依赖' : '启用依赖', '确定'] : ['确定'],
+            yes: function(index) {
+                layer.close(index);
+                if (!actionType || !payload.failedApp) return;
+                var items = actionType === 'install' ? missing : disabled;
+                if (items.length === 1) {
+                    if (actionType === 'install') {
+                        openDependencyInstall(items[0], payload.failedApp);
+                    } else {
+                        enableDependencyApp(items[0], payload.failedApp);
+                    }
+                } else {
+                    openDependencyListDialog(items, actionType, payload.failedApp);
+                }
+            }
         });
     }
 
@@ -910,34 +997,11 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
     // 各终端菜单的中文名称
     var INSTALL_TERMINAL_LABELS = {admin: '后台', user: '用户端', home: '前端'};
 
-    // 预检市场应用（下载应用包并检测菜单终端），再选择菜单安装位置
+    // 打开菜单安装位置选择弹窗：不再预下载应用包（原 prepare 链路在未确认安装前就整包下载，
+    // 取消安装白白浪费流量与等待）；远程应用清单在包内无法预知声明终端，直接展示全部三终端
+    // 选择器，安装时按清单声明生效、未声明终端的挂载自动忽略
     window.openParentMenuDialog = function(appId, appName) {
-        var loadIdx = layer.load(2, {content: '正在获取「'+appName+'」应用信息...', time: 0});
-        $.ajax({
-            url: '/api/admin/market/install/' + appId + '/prepare',
-            type: 'POST',
-            dataType: 'json',
-            success: function(res) {
-                layer.close(loadIdx);
-                if (res.code !== 0 || !res.data) {
-                    showErrorDialog(res.message || '获取应用信息失败');
-                    return;
-                }
-                var terminals = res.data;
-                var activeTerminals = $.grep(['admin', 'user', 'home'], function(t) { return terminals[t]; });
-                if (!activeTerminals.length) {
-                    // 应用未声明任何终端菜单，无需选择安装位置
-                    doInstallApp(appId, appName, {});
-                    return;
-                }
-                openMenuSelectDialog(appId, appName, activeTerminals);
-            },
-            error: function() {
-                layer.close(loadIdx);
-                // 检测失败时兜底仅显示后台菜单选择
-                openMenuSelectDialog(appId, appName, ['admin']);
-            }
-        });
+        openMenuSelectDialog(appId, appName, ['admin', 'user', 'home']);
     };
 
     // 按终端动态构建菜单安装位置选择弹窗
@@ -951,7 +1015,7 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 + '</select>'
                 + '</div>';
         });
-        contentHtml += '<div style="font-size:12px;color:#999;">不选择则安装为独立顶级菜单</div>'
+        contentHtml += '<div style="font-size:12px;color:#999;">不选择则安装为独立顶级菜单；应用实际未声明的终端挂载将被自动忽略</div>'
             + '<div style="text-align:right;margin-top:15px;">'
             + '<button type="button" class="layui-btn layui-btn-primary" id="dlgBtnCancelInstall">取消</button>'
             + '<button type="button" class="layui-btn layui-btn-normal" id="dlgBtnDoInstall">确定安装</button>'
@@ -1020,8 +1084,12 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 });
                 // 若本次为新安装（处于"已安装未启用"状态），询问是否现在启用
                 promptEnableAfterInstall(appId);
+                // 依赖链路闭环：本次安装是作为依赖被发起的，装完后自动回到触发它的原应用继续安装（套娃）
+                if (dependencyReturnStack.length) {
+                    reopenAfterDependencyResolved(dependencyReturnStack.pop());
+                }
             } else {
-                showErrorDialog(res.message || '安装失败');
+                showErrorDialog(res.message || '安装失败', {code: res.code, data: res.data, failedApp: {appId: appId, appName: appName}});
             }
         }).fail(function() {
             layer.close(loadIdx);

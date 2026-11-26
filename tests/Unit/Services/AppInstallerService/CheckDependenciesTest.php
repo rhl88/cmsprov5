@@ -113,6 +113,58 @@ class CheckDependenciesTest extends AppInstallerServiceTestCase
         $this->assertNull($result);
     }
 
+    public function test_single_missing_dependency_keeps_message_and_adds_data(): void
+    {
+        $result = $this->invokeCheckDependencies([
+            'dependencies' => ['app_ids' => ['no.where.to.find']],
+        ]);
+
+        $this->assertSame(50004, $result['code']);
+        $this->assertSame('依赖应用「no.where.to.find」未安装，请到应用市场搜索「no.where.to.find」安装并启用后重试', $result['message']);
+        // 结构化依赖清单：前端错误弹窗据此提供「安装依赖」按钮（2.1.163）
+        $this->assertSame([
+            ['app_id' => 'no.where.to.find', 'name' => 'no.where.to.find'],
+        ], $result['data']['missing_apps']);
+        $this->assertSame([], $result['data']['disabled_apps']);
+    }
+
+    public function test_multiple_missing_dependencies_collected_in_order(): void
+    {
+        $this->createLocalApp('TestResolveMulti', 'test.resolvemulti', '多依赖测试');
+
+        $result = $this->invokeCheckDependencies([
+            'dependencies' => ['app_ids' => ['test.resolvemulti', 'a.dep', 'b.dep']],
+        ]);
+
+        $this->assertSame(50004, $result['code']);
+        $this->assertSame('依赖应用「多依赖测试、a.dep、b.dep」未安装，请到应用市场搜索「多依赖测试、a.dep、b.dep」安装并启用后重试', $result['message']);
+        $this->assertSame([
+            ['app_id' => 'test.resolvemulti', 'name' => '多依赖测试'],
+            ['app_id' => 'a.dep', 'name' => 'a.dep'],
+            ['app_id' => 'b.dep', 'name' => 'b.dep'],
+        ], $result['data']['missing_apps']);
+        $this->assertSame([], $result['data']['disabled_apps']);
+    }
+
+    public function test_disabled_dependency_returns_structured_data(): void
+    {
+        AppModel::create([
+            'app_id' => 'friendlink',
+            'name' => '友情链接',
+            'status' => AppStatus::DISABLED->value,
+        ]);
+
+        $result = $this->invokeCheckDependencies([
+            'dependencies' => ['app_ids' => ['friendlink']],
+        ]);
+
+        $this->assertSame(50017, $result['code']);
+        $this->assertSame([], $result['data']['missing_apps']);
+        $this->assertSame([
+            ['app_id' => 'friendlink', 'name' => '友情链接'],
+        ], $result['data']['disabled_apps']);
+    }
+
     public function test_resolve_display_name_direct(): void
     {
         // 本地 manifest 命中（不区分大小写）

@@ -780,26 +780,42 @@ class AppInstallerService
             return null;
         }
 
+        // 收集全部缺失/未启用依赖（原实现遇到第一个即中断返回，前端无法在错误弹窗
+        // 提供「安装依赖」按钮并弹出完整依赖列表）；错误响应附带结构化 data，
+        // 传统后台只展示 message 不受影响，安装成功路径零改动
+        $missing = [];
+        $disabled = [];
         foreach ($deps as $depAppId) {
             $depApp = AppModel::where('app_id', $depAppId)->first();
 
             if (! $depApp) {
-                $name = $this->resolveAppDisplayName($depAppId);
-
-                return ApiResponse::error(
-                    50004,
-                    "依赖应用「{$name}」未安装，请到应用市场搜索「{$name}」安装并启用后重试"
-                );
+                $missing[] = ['app_id' => $depAppId, 'name' => $this->resolveAppDisplayName($depAppId)];
+                continue;
             }
 
             if ($depApp->status !== AppStatus::ENABLED) {
-                $name = $depApp->name ?: $depAppId;
-
-                return ApiResponse::error(
-                    50017,
-                    "依赖应用「{$name}」已安装但未启用，请先在「应用管理」中启用后重试"
-                );
+                $disabled[] = ['app_id' => $depAppId, 'name' => $depApp->name ?: $depAppId];
             }
+        }
+
+        if (! empty($missing)) {
+            $names = implode('、', array_column($missing, 'name'));
+
+            return ApiResponse::error(
+                50004,
+                "依赖应用「{$names}」未安装，请到应用市场搜索「{$names}」安装并启用后重试",
+                ['missing_apps' => $missing, 'disabled_apps' => $disabled]
+            );
+        }
+
+        if (! empty($disabled)) {
+            $names = implode('、', array_column($disabled, 'name'));
+
+            return ApiResponse::error(
+                50017,
+                "依赖应用「{$names}」已安装但未启用，请先在「应用管理」中启用后重试",
+                ['missing_apps' => [], 'disabled_apps' => $disabled]
+            );
         }
 
         return null;
