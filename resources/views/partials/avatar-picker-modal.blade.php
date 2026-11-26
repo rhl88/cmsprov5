@@ -241,13 +241,13 @@ layui.use(['jquery', 'layer'], function() {
             $('.apm-tabs')[0].scrollLeft += 120 * dir;
         });
 
-        // 上传按钮：触发宿主页隐藏文件域，沿用宿主页上传接口与回显逻辑
-        $('.apm-upload').on('click', function() {
+        // 上传按钮 / 点击图案：事件委托到未被重建的 .apm-grid 容器。
+        // renderGrid() 用 .html() 替换网格内容，切换风格 Tab 会重建全部图案节点；
+        // 若直接绑定在 .apm-cell 上，重建后事件随之丢失，故改用委托保证切换后仍可点击保存。
+        $('.apm-grid').on('click', '.apm-upload', function() {
             $(CFG.uploadInput).trigger('click');
         });
-
-        // 点击图案即时保存
-        $('.apm-cell:not(.apm-upload)').on('click', function() {
+        $('.apm-grid').on('click', '.apm-cell:not(.apm-upload)', function() {
             saveAvatar($(this).data('url'));
         });
 
