@@ -61,7 +61,8 @@
     // 当前头像来源解析：预设库路径（含历史论坛应用路径）→ [风格, 序号]；其余（上传/空）→ 默认风格
     $presetStyle = '';
     $presetSeed = '';
-    if ($currentAvatar && preg_match('#img/avatars/([a-z0-9-]+)_(\d+)\.(svg|png)$#i', (string) $currentAvatar, $apmMatches)) {
+    // 风格名允许下划线（预设库含 qq_hd 高清风格），与后端保存校验规则保持一致
+    if ($currentAvatar && preg_match('#img/avatars/([a-z0-9_-]+)_(\d+)\.(svg|png)$#i', (string) $currentAvatar, $apmMatches)) {
         $presetStyle = $apmMatches[1];
         $presetSeed = $apmMatches[2];
     }

@@ -25,7 +25,8 @@ class UpdateProfileRequest extends FormRequest
                 'nullable',
                 'string',
                 'max:255',
-                'regex:#^/CmsProUi/img/avatars/[a-z0-9-]+_\d+\.(svg|png)$#',
+                // 风格名允许下划线（预设库含 qq_hd 高清风格），仍限定固定前缀与 svg/png 扩展名
+                'regex:#^/CmsProUi/img/avatars/[a-z0-9_-]+_\d+\.(svg|png)$#',
             ],
         ];
     }

@@ -53,6 +53,27 @@ class AdminAccountProfileAvatarTest extends TestCase
         $this->assertSame('/CmsProUi/img/avatars/dylan_31.svg', $user->avatar);
     }
 
+    public function test_profile_persists_hd_preset_avatar_with_underscore_in_style(): void
+    {
+        $user = AdminUser::create([
+            'username' => 'avataradminhd',
+            'password' => Hash::make('123456'),
+            'name' => '高清头像管理员',
+        ]);
+
+        // qq_hd 风格名含下划线，历史正则 [a-z0-9-]+ 会误判为非法，此处验证可正常保存
+        $response = $this->actingAs($user, 'admin')->putJson('/api/admin/account/profile', [
+            'name' => '高清头像管理员',
+            'avatar' => '/CmsProUi/img/avatars/qq_hd_2.png',
+        ]);
+
+        $response->assertOk();
+        $response->assertJson(['code' => 0]);
+
+        $user->refresh();
+        $this->assertSame('/CmsProUi/img/avatars/qq_hd_2.png', $user->avatar);
+    }
+
     public function test_profile_without_avatar_keeps_original_value(): void
     {
         $user = AdminUser::create([
