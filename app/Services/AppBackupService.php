@@ -558,7 +558,10 @@ class AppBackupService
     protected function isExcludedPath(string $relativePath, array $patterns): bool
     {
         // 硬性排除：版本库目录及其内部所有内容
-        if ($relativePath === '.git' || str_starts_with($relativePath, '.git/')) {
+        // 覆盖根层（.git/config）与任意层级嵌套（Sub/.git/HEAD、PythonAsr/.git/objects/xx）
+        if ($relativePath === '.git'
+            || str_starts_with($relativePath, '.git/')
+            || str_contains($relativePath, '/.git/')) {
             return true;
         }
 

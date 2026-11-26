@@ -154,6 +154,27 @@ class AppBackupServiceCodeFilesTest extends TestCase
         $this->assertSame([], array_values($gitFiles), '备份不应夹带 .git/ 下的任何文件');
     }
 
+    /**
+     * 嵌套子目录中的 .git/ 同样不能进备份包
+     *
+     * 与 AppInstallerService::isExcludedFromPackage 保持一致：
+     * 硬性排除必须覆盖任意层级的 .git/，而不只是应用根层。
+     */
+    public function test_备份程序文件时排除嵌套的_git_目录(): void
+    {
+        $appPath = $this->makeAppDir();
+        $this->writeFile($appPath . '/Sub/.git/objects/xx/yy123456', 'z', true);
+
+        $backupDir = $this->root . '/backup';
+        $ok = $this->invoke('backupCodeFiles', [$backupDir, $appPath]);
+        $this->assertTrue($ok, '备份应成功');
+
+        $files = $this->listBackupCode($backupDir);
+
+        $nestedGit = array_filter($files, fn ($p) => str_contains($p, '.git/'));
+        $this->assertSame([], array_values($nestedGit), '备份不应夹带任何层级的 .git/');
+    }
+
     public function test_备份程序文件时排除_exportignore_声明的路径(): void
     {
         $appPath = $this->makeAppDir();

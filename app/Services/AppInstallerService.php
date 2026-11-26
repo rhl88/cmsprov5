@@ -164,19 +164,9 @@ class AppInstallerService
             $relativePath = str_replace('\\', '/', $relativePath);
 
             // 匹配排除配置，跳过不应打包的文件
-            foreach ($excludePatterns as $pattern) {
-                // 目录模式（以 / 结尾）：匹配路径中任意位置的同名目录
-                if (str_ends_with($pattern, '/')) {
-                    $dirName = rtrim($pattern, '/');
-                    if (str_starts_with($relativePath, $dirName . '/') || str_contains($relativePath, '/' . $dirName . '/')) {
-                        continue 2;
-                    }
-                } else {
-                    // 文件模式：匹配精确文件名
-                    if ($relativePath === $pattern || str_ends_with($relativePath, '/' . $pattern)) {
-                        continue 2;
-                    }
-                }
+            // 硬性排除 .git/，不依赖 .exportignore 是否正确（见 isExcludedFromPackage）
+            if ($this->isExcludedFromPackage($relativePath, $excludePatterns)) {
+                continue;
             }
 
             // 添加目录条目，确保 Linux 上 extractTo 能正确创建中间目录
@@ -206,6 +196,47 @@ class AppInstallerService
         }
 
         return $zipFilePath;
+    }
+
+    /**
+     * 判断相对路径是否应从应用包中排除
+     *
+     * 硬性排除 .git/（版本库，及其只读对象；无论 .exportignore 是否声明、写法是否正确）；
+     * 其余按 .exportignore 规则匹配：目录模式（以 / 结尾）匹配任意层级的同名目录，
+     * 文件模式匹配精确文件名。
+     *
+     * 硬性排除的必要性：.exportignore 写成 `.git`、`.git*` 时会从"目录模式"退化为
+     * "文件模式"，一个文件都排不掉且不报错；此兜底确保版本库永不进包
+     * （2026-11-26 三个应用事故根因，见常见问题第 21 章）。
+     *
+     * @param  string[]  $patterns  .exportignore 解析出的模式列表
+     */
+    protected function isExcludedFromPackage(string $relativePath, array $patterns): bool
+    {
+        // 硬性排除：版本库目录及其内部所有内容
+        // 覆盖根层（.git/config）与任意层级嵌套（Sub/.git/HEAD、PythonAsr/.git/objects/xx）
+        if ($relativePath === '.git'
+            || str_starts_with($relativePath, '.git/')
+            || str_contains($relativePath, '/.git/')) {
+            return true;
+        }
+
+        foreach ($patterns as $pattern) {
+            // 目录模式（以 / 结尾）：匹配路径中任意位置的同名目录
+            if (str_ends_with($pattern, '/')) {
+                $dirName = rtrim($pattern, '/');
+                if (str_starts_with($relativePath, $dirName . '/') || str_contains($relativePath, '/' . $dirName . '/')) {
+                    return true;
+                }
+            } else {
+                // 文件模式：匹配精确文件名
+                if ($relativePath === $pattern || str_ends_with($relativePath, '/' . $pattern)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
