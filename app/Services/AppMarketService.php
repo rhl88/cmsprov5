@@ -244,6 +244,117 @@ class AppMarketService
         }
     }
 
+    /**
+     * 流式下载应用包并逐块上报进度（2.1.164 安装进度可视化）
+     *
+     * 与 downloadPackage 同目标（下载 zip 到本地缓存目录并返回路径），区别在于：
+     * 以 stream 模式请求市场下载接口，逐块写入本地文件并通过 $onProgress 回调
+     * 上报真实字节进度，供控制器以流式响应把进度推送给前端进度条。
+     * 原 downloadPackage 保持不变，既有调用方零影响。
+     *
+     * @param  string   $appId      应用 ID
+     * @param  string   $version    版本（latest 或具体版本号）
+     * @param  callable $onProgress function (int $downloaded, int $total): void（total 可能为 0 表示未知）
+     * @return string 下载后的 zip 本地路径
+     */
+    public function downloadPackageStream(string $appId, string $version, ?callable $onProgress = null): string
+    {
+        $packagePath = config('apps.package_path');
+        if (!\Illuminate\Support\Facades\File::isDirectory($packagePath)) {
+            \Illuminate\Support\Facades\File::makeDirectory($packagePath, 0755, true);
+        }
+
+        $zipPath = "{$packagePath}/{$appId}-{$version}.zip";
+
+        try {
+            $apiUrl = $this->getApiUrl() . "/api/market/apps/{$appId}/download";
+
+            $postData = [];
+            if ($version && $version !== 'latest') {
+                $postData['version'] = $version;
+            }
+
+            $response = $this->httpClient()
+                ->withOptions(['stream' => true, 'timeout' => 0, 'connect_timeout' => 15])
+                ->post($apiUrl, $postData);
+
+            if (!$response->successful()) {
+                // 错误响应体较小，整体读取后按业务错误解析（与 downloadPackage 语义一致）
+                $json = json_decode($response->body(), true);
+                $errMsg = $json['message'] ?? $json['msg'] ?? null;
+                throw new \RuntimeException($errMsg ?: "市场接口返回HTTP {$response->status()}");
+            }
+
+            $contentType = $response->header('Content-Type');
+
+            if ($contentType && str_contains($contentType, 'application/zip')) {
+                $this->writeStreamToFile($response, $zipPath, $onProgress);
+                return $zipPath;
+            }
+
+            $json = $response->json();
+
+            if (isset($json['code']) && $json['code'] !== 0) {
+                throw new \RuntimeException($json['message'] ?? '未知错误');
+            }
+
+            $downloadUrl = $json['data']['download_url'] ?? $json['download_url'] ?? null;
+
+            if (!$downloadUrl) {
+                throw new \RuntimeException('市场接口未返回应用包下载地址');
+            }
+
+            $fileResponse = $this->httpClient()
+                ->withOptions(['stream' => true, 'timeout' => 0, 'connect_timeout' => 15])
+                ->get($downloadUrl);
+
+            if (!$fileResponse->successful()) {
+                throw new \RuntimeException('下载链接请求失败：HTTP ' . $fileResponse->status());
+            }
+
+            $this->writeStreamToFile($fileResponse, $zipPath, $onProgress);
+            return $zipPath;
+        } catch (\Throwable $e) {
+            Log::error('应用包流式下载失败', ['app_id' => $appId, 'error' => $e->getMessage()]);
+
+            throw new \RuntimeException('应用下载失败：' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 将流式响应体逐块写入文件并回调进度（64KB/块）
+     */
+    protected function writeStreamToFile($response, string $zipPath, ?callable $onProgress): void
+    {
+        $psrStream = $response->toPsrResponse()->getBody();
+
+        // 流式响应 getSize() 可能为 null：优先 Content-Length 头
+        $total = (int) ($psrStream->getSize() ?: $response->header('Content-Length'));
+
+        $handle = fopen($zipPath, 'wb');
+        if ($handle === false) {
+            throw new \RuntimeException('无法写入应用包缓存文件');
+        }
+
+        $downloaded = 0;
+        try {
+            while (!$psrStream->eof()) {
+                $chunk = $psrStream->read(64 * 1024);
+                if ($chunk === '') {
+                    break;
+                }
+                fwrite($handle, $chunk);
+                $downloaded += strlen($chunk);
+                if ($onProgress) {
+                    ($onProgress)($downloaded, $total);
+                }
+            }
+        } finally {
+            fclose($handle);
+            $psrStream->close();
+        }
+    }
+
     public function checkAppUpdate(string $appId, string $currentVersion): ?array
     {
         if (!config('apps.market.enabled')) {

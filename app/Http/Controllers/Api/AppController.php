@@ -191,11 +191,115 @@ class AppController extends Controller
     }
 
     /**
+     * 市场应用包流式下载（2.1.164 安装进度可视化）
+     *
+     * 以 NDJSON 分行流式响应输出真实下载进度（progress 行携带 downloaded/total 字节），
+     * 前端 fetch reader 逐行解析驱动进度条。响应头 X-Accel-Buffering: no 关闭 nginx
+     * 反代缓冲（无需调整服务器配置）。10 分钟内的预下载缓存直接复用（cached 行跳过
+     * 下载阶段）；下载完成的包落在标准缓存路径，正式安装复用避免二次下载。
+     */
+    public function marketInstallDownloadStream(string $appId)
+    {
+        // 检查付费应用是否已购买（远程校验）；失败返回普通 JSON，前端按错误响应解析
+        $purchaseCheck = $this->checkMarketPurchase($appId);
+        if ($purchaseCheck !== null) {
+            return response()->json($purchaseCheck);
+        }
+
+        $cached = $this->getCachedMarketPackage($appId);
+        if ($cached !== null) {
+            return $this->downloadStreamResponse(function () use ($cached) {
+                $this->sendStreamLine(['type' => 'cached', 'total' => (int) filesize($cached)]);
+                $this->sendStreamLine(['type' => 'done', 'zip_path' => basename($cached)]);
+            });
+        }
+
+        // 进度行节流：按百分比变化发送（最多约 100 行），避免小块高频输出
+        $lastPercent = -1;
+
+        return $this->downloadStreamResponse(function () use ($appId, &$lastPercent) {
+            try {
+                $zipPath = $this->marketService->downloadPackageStream($appId, 'latest', function (int $downloaded, int $total) use (&$lastPercent) {
+                    if ($total <= 0) {
+                        return; // 总大小未知时不逐块发送，前端以不确定进度条展示
+                    }
+                    $percent = (int) floor($downloaded / $total * 100);
+                    if ($percent > $lastPercent || $downloaded >= $total) {
+                        $lastPercent = $percent;
+                        $this->sendStreamLine(['type' => 'progress', 'downloaded' => $downloaded, 'total' => $total]);
+                    }
+                });
+                $this->sendStreamLine(['type' => 'done', 'zip_path' => basename($zipPath)]);
+            } catch (\Throwable $e) {
+                $this->sendStreamLine(['type' => 'error', 'message' => $e->getMessage()]);
+            }
+        });
+    }
+
+    /**
+     * 市场安装依赖预检（2.1.164）：真正安装前独立校验依赖
+     *
+     * 从 10 分钟内的预下载缓存包解析 manifest 并执行依赖检查，返回结构化清单
+     * （missing_apps/disabled_apps），前端据此在「执行安装」阶段前弹出依赖引导。
+     */
+    public function marketInstallCheckDependencies(string $appId)
+    {
+        $purchaseCheck = $this->checkMarketPurchase($appId);
+        if ($purchaseCheck !== null) {
+            return response()->json($purchaseCheck);
+        }
+
+        $zipPath = $this->getCachedMarketPackage($appId);
+        if ($zipPath === null) {
+            return $this->cleanJsonResponse(ApiResponse::error(50013, '应用包尚未下载，请先执行下载阶段'));
+        }
+
+        return $this->cleanJsonResponse($this->installerService->previewDependencies($appId, $zipPath));
+    }
+
+    /**
+     * 本地应用安装依赖预检（2.1.164）：本地应用目录读取 manifest 并执行依赖检查
+     */
+    public function localCheckDependencies(string $appId)
+    {
+        return $this->cleanJsonResponse($this->installerService->previewDependencies($appId));
+    }
+
+    /**
+     * NDJSON 流式响应封装：回调内逐行输出，X-Accel-Buffering: no 关闭反代缓冲
+     */
+    protected function downloadStreamResponse(\Closure $writer)
+    {
+        return response()->stream(function () use ($writer) {
+            // 关闭全部输出缓冲层级，确保进度行即时送达前端
+            while (ob_get_level() > 0) {
+                @ob_end_flush();
+            }
+            $writer();
+        }, 200, [
+            'Content-Type' => 'application/x-ndjson',
+            'Cache-Control' => 'no-store',
+            'X-Accel-Buffering' => 'no',
+        ]);
+    }
+
+    /**
+     * 输出一行 NDJSON 并立即 flush
+     */
+    protected function sendStreamLine(array $payload): void
+    {
+        echo json_encode($payload, JSON_UNESCAPED_UNICODE) . "\n";
+        if (ob_get_level() > 0) {
+            @ob_flush();
+        }
+        flush();
+    }
+
+    /**
      * 校验付费应用是否已购买（远程校验）
      */
     protected function checkMarketPurchase(string $appId): ?array
-    {
-        $appResult = $this->marketService->getAppDetail($appId);
+    {        $appResult = $this->marketService->getAppDetail($appId);
         if (isset($appResult['data']) && (float) ($appResult['data']['price'] ?? 0) > 0) {
             $purchasedResult = $this->marketService->getPurchasedApps();
             $purchasedAppIds = collect($purchasedResult['data'] ?? [])->pluck('app_id')->map(fn ($v) => strtolower($v))->toArray();

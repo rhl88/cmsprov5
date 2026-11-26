@@ -822,6 +822,51 @@ class AppInstallerService
     }
 
     /**
+     * 安装前依赖预检（2.1.164 安装进度可视化）
+     *
+     * 在真正执行安装前独立校验依赖：前端「下载应用包 → 检查依赖应用 → 执行安装」
+     * 分步链路的第二阶段调用本方法，依赖缺失/未启用时提前拿到结构化清单并引导处理，
+     * 避免下载完成后才在安装请求内失败。市场应用传缓存包路径（包内解析 manifest），
+     * 本地应用传 null 按本地应用目录读取。
+     *
+     * @param  string      $appId   应用 ID
+     * @param  string|null $zipPath 市场缓存包路径（null 时走本地应用目录）
+     * @return array ApiResponse（0 通过 / 50004 缺失依赖 / 50017 未启用依赖，附结构化清单）
+     */
+    public function previewDependencies(string $appId, ?string $zipPath = null): array
+    {
+        if ($zipPath !== null) {
+            if (! is_file($zipPath)) {
+                return ApiResponse::error(50013, '应用包缓存不存在，请重新执行下载阶段');
+            }
+
+            $validation = $this->validatePackage($zipPath);
+            if ($validation['code'] !== 0) {
+                return $validation;
+            }
+
+            $manifest = $validation['data']['manifest'];
+        } else {
+            $manifestPath = app_path('Apps') . '/' . app_id_to_class_name($appId) . '/manifest.json';
+            if (! is_file($manifestPath)) {
+                return ApiResponse::error(50002, '应用缺少 manifest.json 文件');
+            }
+
+            $manifest = json_decode((string) file_get_contents($manifestPath), true);
+            if (! is_array($manifest)) {
+                return ApiResponse::error(50002, 'manifest.json 格式错误');
+            }
+        }
+
+        $depCheck = $this->checkDependencies($manifest);
+        if ($depCheck !== null) {
+            return $depCheck;
+        }
+
+        return ApiResponse::success(null, '依赖检查通过');
+    }
+
+    /**
      * 解析依赖应用的展示名称，用于错误提示（如「友情链接」而非 friendlink）。
      *
      * 解析顺序：数据库已安装记录 → 本地应用目录 manifest.json → 应用市场

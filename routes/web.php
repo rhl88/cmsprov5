@@ -477,6 +477,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::post('check-updates', 'checkUpdates');
         Route::post('{appId}/local-install', 'localInstall');
         Route::get('{appId}/menu-terminals', 'menuTerminals');
+        Route::get('{appId}/check-dependencies', 'localCheckDependencies');
         Route::get('{appId}', 'show');
         Route::get('{appId}/export', 'export');
         Route::post('{appId}/install', 'install');
@@ -513,6 +514,9 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('apps/{appId}', 'marketAppDetail');
         Route::post('install/{appId}', 'marketInstall');
         Route::post('install/{appId}/prepare', 'marketInstallPrepare');
+        // 2.1.164 安装进度可视化：流式下载（NDJSON 真实字节进度）与安装前依赖预检
+        Route::get('install/{appId}/download-stream', 'marketInstallDownloadStream');
+        Route::post('install/{appId}/check-dependencies', 'marketInstallCheckDependencies');
         Route::get('categories', 'marketCategories');
         Route::get('home', 'marketHome');
         // 购买相关（系统级 API，远程调用 v5.cmspro.cn）
