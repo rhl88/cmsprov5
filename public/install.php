@@ -2693,7 +2693,11 @@ $composerMissing = !file_exists($vendorAutoload);
 <a href="?step=2" class="btn btn-default">上一步</a>
 </div>
 <?php if ($currentStep === 3): ?>
-<script>(function() { runRewriteCheck(null); })();</script>
+<script>
+// runRewriteCheck 定义于页面后部的主脚本块(跨块不提升),须待 DOMContentLoaded
+// (全部脚本执行完毕)后再触发自动实测
+document.addEventListener('DOMContentLoaded', function() { runRewriteCheck(null); });
+</script>
 <?php endif; ?>
 <?php endif; ?>
 </div>
