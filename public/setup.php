@@ -2572,7 +2572,9 @@ async function downloadChunksLoop(context, version, total, offset, chunkSize) {
             if (r.finished) {
                 // 最后一片的服务端自动收尾响应：文件已校验落位（响应无 downloaded），
                 // 直接完成循环。若此处当无效响应重试，会因 .tmp 已 rename 消失被判
-                // 断点失配而清零全量重下（实测「快完成又从 0」的根因）
+                // 断点失配而清零全量重下（实测「快完成又从 0」的根因）。
+                // 进度条同步到 100%「下载完成」，随后主流程转入解压部署提示
+                renderChunkProgress(context, total, total);
                 return r;
             }
             if (typeof r.downloaded !== 'number' || !isFinite(r.downloaded)) {
