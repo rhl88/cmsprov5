@@ -3151,9 +3151,14 @@ function runRewriteCheck(btn) {
         return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
         .then(function(r2) { return r2.text().then(function(b2) {
             var pass = b2.indexOf('CMS404-PROBE-OK') !== -1;
+            // 404 被站点配置拦截为警告项(不阻碍安装继续),处置提示按当前 Web 服务区分
+            var hint404 = rp.webserver === 'nginx' ? 'Nginx 需注释 error_page 404 xx.html 一类的配置'
+                : (rp.webserver === 'apache' || rp.webserver === 'litespeed') ? 'Apache 需注释 ErrorDocument 404 一类的配置'
+                : rp.webserver === 'iis' ? 'IIS 需注释 web.config 中 httpErrors 的 404 相关配置'
+                : '需注释当前 Web 服务配置中的 404 相关项';
             var rows2 = [{name: '404 响应', require: '展示应用的自定义 404 页', status: pass ? 'success' : 'warning', current: pass
                 ? '正常(PHP 404 响应未被站点配置拦截)'
-                : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors),应用的自定义 404 页将显示为服务器原始错误页。请将站点的自定义 404 页移除或注释掉(Nginx 需注释 error_page 404 xx.html 一类的配置)后点击重新检测'}];
+                : '当前站点有配置独立的 404,需要移除或注释掉(' + hint404 + '),否则应用的自定义 404 页将显示为服务器原始错误页。可点击「进入安装配置」继续,配置修正后可回到本页重新检测'}];
             renderRows(rows2);
             if (pass) {
                 var p3 = new URLSearchParams();
@@ -3163,11 +3168,8 @@ function runRewriteCheck(btn) {
                     unlock();
                 });
             } else {
-                var pf2 = new URLSearchParams();
-                pf2.append('rewrite_check_fail', '1');
-                fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:pf2});
-                showRetryButton();
-                if (manual) { btn.disabled = false; btn.textContent = '重新检测'; }
+                // 警告不阻断:伪静态实测已通过(通过标记保留),直接放行进入安装配置
+                unlock();
             }
         })});
     }
