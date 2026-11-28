@@ -16,7 +16,7 @@ error_reporting(E_ALL);
 ini_set('display_errors', '1');
 
 // 引导器自身版本号（在线版；版本服务器发布更高版本时执行自我升级）
-define('SETUP_VERSION', '1.0.2');
+define('SETUP_VERSION', '1.0.3');
 
 
 if (version_compare(PHP_VERSION, '8.3.0', '<')) {
@@ -2449,44 +2449,51 @@ function renderChunkProgress(context, offset, total) {
 }
 
 /**
- * 分片下载主循环：单片失败自动重试（退避），断点失配（远端包变更被清零）时
- * 自动从头重来，重试始终以服务端返回的实际断点位置继续。
+ * 分片下载主循环（async/await 扁平结构，与后台附件上传的分片重试同风格）：
+ * 单片失败自动重试（退避），断点失配（远端包变更被清零）时自动从头重来，
+ * 重试始终以服务端返回的实际断点位置继续。
+ *
+ * 不用 Promise 递归链：每片嵌套一层 then/catch 后，末次失败会穿透所有层
+ * 逐层拼接错误文案并放大重试次数，while 循环则每轮独立捕获、线性计数。
  */
-function downloadChunksLoop(context, version, total, offset, chunkSize) {
+async function downloadChunksLoop(context, version, total, offset, chunkSize) {
     var retry = 0;
     var delay = 1000;
 
-    function next() {
+    while (true) {
         if (offset >= total) {
             // 断点已在末尾（如收尾曾被中断）：显式触发校验落位
             return postAction('finish_download', {context: context, version: version || '', total: total});
         }
-        return postAction('download_chunk', {
+        try {
+            var r = await postAction('download_chunk', {
                 context: context, version: version || '',
                 offset: offset, length: Math.min(chunkSize, total - offset), total: total
-            })
-        .then(function(r) {
+            });
             if (!r.success) {
                 if (r.resync) {
                     offset = 0;
                     retry = 0;
                     delay = 1000;
                     renderChunkProgress(context, offset, total);
-                    return next();
+                    continue;
                 }
                 // 网络中断留下的部分数据已落盘：以服务端返回的实际断点继续，不浪费已下载字节
-                if (typeof r.downloaded === 'number' && r.downloaded > offset) offset = r.downloaded;
+                if (typeof r.downloaded === 'number' && isFinite(r.downloaded) && r.downloaded > offset) {
+                    offset = r.downloaded;
+                }
                 var err = new Error(r.message || '分片下载失败');
                 if (r.http_code === 429) err.retryDelay = 5000;
                 throw err;
+            }
+            if (typeof r.downloaded !== 'number' || !isFinite(r.downloaded)) {
+                throw new Error('服务端返回的分片位置无效');
             }
             offset = r.downloaded;
             retry = 0;
             delay = 1000;
             renderChunkProgress(context, offset, total);
-            return next();
-        })
-        .catch(function(err) {
+        } catch (err) {
             retry++;
             if (retry > CHUNK_DL_MAX_RETRY) {
                 var percent = total > 0 ? Math.floor(offset / total * 100) : 0;
@@ -2494,10 +2501,10 @@ function downloadChunksLoop(context, version, total, offset, chunkSize) {
                     + '；已下载 ' + percent + '%，点击重试将从断点继续');
             }
             var wait = (err && err.retryDelay) ? err.retryDelay * retry : delay;
-            return sleep(wait).then(function() { delay *= 2; return next(); });
-        });
+            await sleep(wait);
+            delay *= 2;
+        }
     }
-    return next();
 }
 
 /**
@@ -2505,6 +2512,9 @@ function downloadChunksLoop(context, version, total, offset, chunkSize) {
  *   {success:true, reused:true}  本地已有完整包，直接复用
  *   {fallback:true}              下载服务器不支持 Range，调用方回退整体下载通道
  *   {success:true, finished...}  分片下载完成（服务端已校验落位）
+ *
+ * 服务端响应字段统一做数字归一与兜底：字段异常时按 0 / 默认值处理并显式报错，
+ * 不允许 undefined 进入算术产生 NaN 污染整个循环。
  */
 function chunkedDownloadZip(context, version) {
     return postAction('prepare_download', {context: context, version: version || ''})
@@ -2513,10 +2523,17 @@ function chunkedDownloadZip(context, version) {
         if (p.ready) return {success: true, reused: true, message: p.message};
         if (!p.range) return {fallback: true};
 
+        var total = Number(p.total);
+        if (!isFinite(total) || total <= 0) throw new Error('无法获取远端文件大小，请重试');
+        var chunkSize = Number(p.chunk_size);
+        if (!isFinite(chunkSize) || chunkSize <= 0 || chunkSize > 8 * 1048576) chunkSize = 2 * 1048576;
+        var downloaded = Number(p.downloaded);
+        if (!isFinite(downloaded) || downloaded < 0) downloaded = 0;
+        var offset = Math.min(downloaded, total);
+
         // 刷新页面重新进入步骤时：立即渲染断点进度，再从断点字节继续
-        var offset = Math.min(p.downloaded, p.total);
-        renderChunkProgress(context, offset, p.total);
-        return downloadChunksLoop(context, version, p.total, offset, p.chunk_size);
+        renderChunkProgress(context, offset, total);
+        return downloadChunksLoop(context, version, total, offset, chunkSize);
     });
 }
 </script>
