@@ -166,124 +166,6 @@ define('HTACCESS_TEMPLATE', <<<'HTACCESS'
 
 HTACCESS);
 
-/**
- * 项目根作为运行目录时的 Nginx 伪静态规则。
- *
- * 结构与 Rewrite/nginx.txt（public 场景）一致，仅核心 try_files 行不同：
- * 请求先映射到 public/ 下，再回退前端控制器。虚拟主机无法指定运行目录，
- * 站点根即项目根，静态资源须显式映射到 public/ 下。
- * 规则只使用 URI，不包含磁盘绝对路径，Windows / Linux 通用。
- */
-define('ROOT_NGINX_TEMPLATE', <<<'NGINX'
-# CmsPro Nginx 伪静态配置（运行目录为项目根）
-# 将以下内容添加到站点 server 块中
-
-# 核心：Laravel URL 重写规则（与 public 场景相比仅此处不同：候选路径加 /public 前缀）
-location / {
-    try_files /public$uri /index.php?$query_string;
-}
-
-# 禁止访问隐藏文件（.env、.git 等），允许 .well-known
-location ~ /\.(?!well-known).* {
-    deny all;
-}
-
-# 上传目录禁止执行 PHP（安全加固）
-location ~* ^/Uploads/.*\.php$ {
-    deny all;
-}
-
-# 静态资源长期缓存（30 天）
-# 根目录运行时本 location 优先于 location / 命中，必须同样映射到 public/ 才能找到资源
-location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
-    expires 30d;
-    add_header Cache-Control "public, immutable";
-    access_log off;
-    try_files /public$uri =404;
-}
-
-NGINX);
-
-/**
- * 项目根作为运行目录时的 IIS URL Rewrite 规则。
- *
- * 结构与 Rewrite/web.config.txt（public 场景）一致，仅 <rules> 核心区不同：
- * 资源请求先映射到 public\ 下，再回退前端控制器。web.config 位于项目根后由
- * IIS 自动读取；需要主机已安装 URL Rewrite 模块。
- * {APPL_PHYSICAL_PATH} 由 IIS 在运行时解析，不依赖具体盘符或部署目录。
- * 前端控制器不带 IsFile/IsDirectory 条件：项目根下 composer.json、.env 等都是
- * 真实文件，带条件会被 IIS 直接输出造成信息泄露，隐藏文件由 requestFiltering 拦截。
- */
-define('ROOT_IIS_TEMPLATE', <<<'IIS'
-<?xml version="1.0" encoding="UTF-8"?>
-<configuration>
-    <system.webServer>
-        <rewrite>
-            <rules>
-                <!-- 上传目录禁止执行 PHP -->
-                <rule name="CmsPro uploads PHP deny" stopProcessing="true">
-                    <match url="^(public/)?uploads/.*\.php$" ignoreCase="true" />
-                    <action type="CustomResponse" statusCode="403" statusReason="Forbidden" statusDescription="Forbidden" />
-                </rule>
-
-                <!-- 显式请求 /public/ 下的真实文件（安装入口等）时直接交给 IIS -->
-                <rule name="CmsPro public files" stopProcessing="true">
-                    <match url="^public/(.+)$" />
-                    <conditions>
-                        <add input="{REQUEST_FILENAME}" matchType="IsFile" />
-                    </conditions>
-                    <action type="None" />
-                </rule>
-
-                <!-- 根目录资源 URL 映射到 public\ 下；PHP 文件不作为静态资源映射 -->
-                <rule name="CmsPro public assets" stopProcessing="true">
-                    <match url="^(.+)$" />
-                    <conditions logicalGrouping="MatchAll">
-                        <add input="{APPL_PHYSICAL_PATH}public\{R:1}" matchType="IsFile" />
-                        <add input="{R:1}" pattern="\.php$" negate="true" />
-                    </conditions>
-                    <action type="Rewrite" url="public/{R:1}" appendQueryString="true" />
-                </rule>
-
-                <!-- Laravel URL 重写（其余请求转发到 index.php，与 public 场景相比仅少了 IsFile/IsDirectory 条件） -->
-                <rule name="Laravel to index.php" stopProcessing="true">
-                    <match url="^(.*)$" />
-                    <action type="Rewrite" url="index.php" appendQueryString="true" />
-                </rule>
-            </rules>
-        </rewrite>
-
-        <!-- 禁止访问隐藏文件 -->
-        <security>
-            <requestFiltering>
-                <hiddenSegments applyToWebDAV="false">
-                    <add segment=".env" />
-                    <add segment=".git" />
-                    <add segment=".svn" />
-                </hiddenSegments>
-            </requestFiltering>
-        </security>
-
-        <!-- 上传目录禁止执行 PHP -->
-        <location path="Uploads">
-            <system.webServer>
-                <handlers>
-                    <remove name="PHP_via_FastCGI" />
-                    <remove name="PHP7_via_FastCGI" />
-                    <remove name="PHP8_via_FastCGI" />
-                </handlers>
-            </system.webServer>
-        </location>
-
-        <!-- 静态资源缓存（30 天） -->
-        <staticContent>
-            <clientCache cacheControlMode="UseMaxAge" cacheControlMaxAge="30.00:00:00" cacheControlCustom="public, immutable" />
-        </staticContent>
-    </system.webServer>
-</configuration>
-
-IIS);
-
 if (!is_dir(LOG_PATH)) {
     @mkdir(LOG_PATH, 0755, true);
 }
@@ -469,31 +351,19 @@ function ensureRootEntry(array $web): array
     $detail = ['index.php：' . $index['message']];
     $failed = !$index['ok'];
 
-    $rules = [
-        ['file' => '.htaccess', 'template' => HTACCESS_TEMPLATE, 'label' => 'Apache .htaccess'],
-        ['file' => 'web.config', 'template' => ROOT_IIS_TEMPLATE, 'label' => 'IIS web.config'],
-        ['file' => 'nginx.txt', 'template' => ROOT_NGINX_TEMPLATE, 'label' => 'Nginx nginx.txt'],
-    ];
-
-    foreach ($rules as $rule) {
-        $result = writeGeneratedFile(
-            ROOT_PATH . '/' . $rule['file'],
-            $rule['template'],
-            $rule['label']
-        );
-        $detail[] = $rule['file'] . '：' . $result['message'];
-        $failed = $failed || !$result['ok'];
+    // 仅生成根入口转发器(转发 public/index.php,访问路径与部署位置无关);
+    // .htaccess 仅在 Apache/LiteSpeed 环境生成(其它 Web 服务不解析 .htaccess,
+    // 其伪静态规则通过「查看伪静态」读取程序包 Rewrite/ 目录模板配置到面板生效)
+    $htaccess = ['ok' => true, 'message' => '当前 Web 服务不解析 .htaccess,跳过生成'];
+    if ($web['htaccess']) {
+        $htaccess = writeGeneratedFile(ROOT_PATH . '/.htaccess', HTACCESS_TEMPLATE, 'Apache .htaccess');
     }
-
-    if ($web['family'] === 'nginx') {
-        // 拆为两条，前端「当前」列按分号逐条换行显示
-        $detail[] = '当前为 Nginx';
-        $detail[] = '请将根目录 nginx.txt';
-        $detail[] = '内容配置到站点伪静态规则中';
-    } elseif ($web['family'] === 'iis') {
-        $detail[] = '当前为 IIS';
-        $detail[] = '请确认主机已安装 URL Rewrite';
-        $detail[] = '模块以读取 web.config';
+    $detail[] = '.htaccess：' . $htaccess['message'];
+    $failed = $failed || !$htaccess['ok'];
+    if (!$web['htaccess']) {
+        // 非 Apache 系(nginx/IIS 等)不读取 .htaccess,.htaccess 仅作规则参考
+        $detail[] = '当前 Web 服务不解析 .htaccess';
+        $detail[] = '请通过「查看伪静态」获取规则并配置到主机面板';
     }
 
     return ['needed' => true, 'failed' => $failed, 'detail' => implode('；', $detail)];
