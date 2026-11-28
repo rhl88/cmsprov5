@@ -864,7 +864,7 @@ function checkEnvironment()
     } else {
         $items[] = ['name' => 'Web 服务', 'require' => '—', 'current' => $serverSoftware !== '' ? $serverSoftware : '未识别', 'status' => $serverSoftware !== '' ? 'success' : 'warning'];
         if ($serverSoftware !== '') {
-            $warnings[] = '伪静态与 404 响应展示需要在线实测（点击重新检测后由浏览器自动完成），实测通过前无法进入安装配置';
+            $warnings[] = '伪静态与 404 响应展示将在下一步「伪静态检测」中由浏览器在线实测，实测通过后方可进入安装配置';
         }
     }
 
@@ -2345,14 +2345,14 @@ if (file_exists($installMdPath)) {
 $currentStep = 1;
 $rewriteGate = false;
 if ($installResult !== null) {
-    $currentStep = 4;
+    $currentStep = 5;
 } elseif (isset($_GET['step'])) {
-    $currentStep = max(1, min(4, (int)$_GET['step']));
-    // 伪静态与 404 响应实测未通过(或未完成)时,强制停留在环境检测步骤:
+    $currentStep = max(1, min(5, (int)$_GET['step']));
+    // 伪静态与 404 响应实测未通过(或未完成)时,强制停留在伪静态检测步骤:
     // Web 层缺少伪静态或站点配置了 error_page 404 / fastcgi_intercept_errors 时,
     // 安装后所有未知页面的 404 都会显示为服务器原始错误页,必须在安装前修正
-    if ($currentStep >= 3 && !rewriteCheckPassed()) {
-        $currentStep = 2;
+    if ($currentStep >= 4 && !rewriteCheckPassed()) {
+        $currentStep = 3;
         $rewriteGate = true;
     }
 }
@@ -2521,12 +2521,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 
 <div class="panel <?php echo $currentStep === 2 ? 'active' : ''; ?>" id="step2">
 <div class="section-title">环境检测</div>
-<?php if ($rewriteGate): ?>
-<div class="warning-box" style="background:rgba(255,125,0,.06);border-color:rgba(255,125,0,.2);color:#7a4a00">
-<strong>伪静态与 404 响应实测未通过：</strong>Web 层缺少伪静态，或站点配置拦截了应用的 404 响应。修正前无法进入安装配置——请点击「重新检测」查看在线实测结果与处理建议，修正站点配置后重新检测通过即可继续。
-</div>
-<?php endif; ?>
-<div class="section-title">环境检测</div>
 <table class="env-table" id="envCheckTable">
 <thead><tr><th style=" width: 200px;">检测项目</th><th>要求</th><th>当前</th><th>状态</th></tr></thead>
 <tbody>
@@ -2603,6 +2597,37 @@ $composerMissing = !file_exists($vendorAutoload);
 </div>
 
 <div class="panel <?php echo $currentStep === 3 ? 'active' : ''; ?>" id="step3">
+<div class="section-title">伪静态检测</div>
+<?php if ($rewriteGate): ?>
+<div class="warning-box" style="background:rgba(255,125,0,.06);border-color:rgba(255,125,0,.2);color:#7a4a00">
+<strong>伪静态与 404 响应实测未通过：</strong>Web 层缺少伪静态，或站点配置拦截了应用的 404 响应。实测通过前无法进入安装配置——请按下方检测结果修正站点配置(伪静态规则 / 注释 error_page 404),然后点击「重新检测」。
+</div>
+<?php endif; ?>
+<?php if (rewriteCheckPassed()): ?>
+<div class="warning-box" style="background:rgba(0,180,42,.06);border-color:rgba(0,180,42,.2);color:#0a7d43">
+<?php if (webserverType() === 'apache' || webserverType() === 'litespeed'): ?>
+<strong>✓ Apache/LiteSpeed 环境：</strong>自动读取程序包内置 public/.htaccess，伪静态开箱即用，无需手动配置。
+<?php else: ?>
+<strong>✓ 在线实测已通过：</strong>未知请求已正确转交 PHP，应用的 404 页可正常展示。
+<?php endif; ?>
+</div>
+<div class="actions">
+<a href="?step=2" class="btn btn-default">上一步</a>
+<div class="actions-right"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div>
+</div>
+<?php else: ?>
+<div style="font-size:13px;color:#4e5969;line-height:1.8;margin-bottom:14px">
+伪静态缺失将导致站点所有页面无法访问(显示服务器 404 页);站点配置拦截 PHP 的 404 响应(error_page 404 / fastcgi_intercept_errors)会导致应用的自定义 404 页显示为服务器原始错误页。点击下方按钮,由浏览器发起与访客完全一致的请求在线实测。
+</div>
+<button type="button" class="btn btn-primary" onclick="runRewriteCheck(this)">开始在线检测</button>
+<div id="rewriteResult" style="margin-top:14px"></div>
+<div class="actions" style="margin-top:14px">
+<a href="?step=2" class="btn btn-default">上一步</a>
+</div>
+<?php endif; ?>
+</div>
+
+<div class="panel <?php echo $currentStep === 4 ? 'active' : ''; ?>" id="step4">
 <form method="post" action="install.php" id="installForm" onsubmit="return onSubmit()">
 <div class="section-title">安装配置</div>
 
@@ -2717,13 +2742,13 @@ $composerMissing = !file_exists($vendorAutoload);
 </div>
 
 <div class="actions">
-<a href="?step=2" class="btn btn-default">上一步</a>
+<a href="?step=3" class="btn btn-default">上一步(伪静态检测)</a>
 <button type="submit" class="btn btn-primary">开始安装</button>
 </div>
 </form>
 </div>
 
-<div class="panel <?php echo $currentStep === 4 ? 'active' : ''; ?>" id="step4">
+<div class="panel <?php echo $currentStep === 5 ? 'active' : ''; ?>" id="step5">
 <div class="section-title">安装进度</div>
 
 <!-- AJAX 动态进度面板 -->
@@ -2778,7 +2803,7 @@ $composerMissing = !file_exists($vendorAutoload);
 <?php else: ?>
 <div class="warning-box">未获取到安装结果，请返回重新安装。</div>
 <div class="actions">
-<a href="?step=3" class="btn btn-default">返回配置</a>
+<a href="?step=4" class="btn btn-default">返回配置</a>
 <div></div>
 </div>
 <?php endif; ?>
@@ -2972,94 +2997,104 @@ function recheckEnv() {
         if (hasError) {
             actionsDiv.innerHTML = '<button class="btn btn-primary disabled">环境检测未通过</button><button type="button" class="btn btn-default" style="margin-left:8px" onclick="recheckEnv()">重新检测</button>';
         } else {
-            actionsDiv.innerHTML = '<a href="?step=3" class="btn btn-primary">下一步</a>';
-        }
-
-        // ===== 伪静态与 404 响应在线实测 =====
-        // Apache/LiteSpeed 自动生效(后端已判定并在检测表中标注,skip=true),此处跳过;
-        // nginx/IIS/未知环境由浏览器对随机路径发起与访客完全一致的真实请求,行为探测:
-        //   ①未知请求是否被转交 PHP(伪静态生效与否)
-        //   ②PHP 的 404 响应是否被站点配置(error_page 404 / fastcgi_intercept_errors)拦截
-        var rp = d.rewrite_probe;
-        if (rp && !rp.skip) {
-            var baseDir = location.pathname.replace(/[^/]*$/, '');
-
-            function probeAppend(name, require, current, status) {
-                var tbody = document.querySelector('#envCheckTable tbody');
-                var tdClass = status === 'error' ? 'fail' : (status === 'warning' ? 'warn' : 'pass');
-                var statusText = status === 'error' ? '&#10008; 未通过' : (status === 'warning' ? '! 警告' : '&#10004; 通过');
-                var tr = document.createElement('tr');
-                tr.className = 'env-row-' + status;
-                tr.innerHTML = '<td>' + escHtml(name) + '</td><td>' + escHtml(require) + '</td><td>' + escHtml(current) + '</td><td class="' + tdClass + '">' + statusText + '</td>';
-                tbody.appendChild(tr);
-            }
-            function probeBlockActions() {
-                var right = document.querySelector('#step2 .actions .actions-right');
-                if (right) right.innerHTML = '<button class="btn btn-primary disabled">环境检测未通过</button><button type="button" class="btn btn-default" style="margin-left:8px" onclick="recheckEnv()">重新检测</button>';
-            }
-            function showRuleBox(ruleText, iisHint, isNginxPage) {
-                var box = document.createElement('div');
-                box.className = 'warning-box';
-                box.style.cssText = 'background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634';
-                var html = '<strong>未检测到伪静态生效：</strong><div style="margin:6px 0">未知请求未被转交 PHP(返回了服务器原始 404 页),站点将无法正常访问。请在站点伪静态配置中添加以下规则并重载 Web 服务' + (isNginxPage ? '' : '(当前返回的 404 页非典型 nginx 页,请按实际 Web 服务对照配置)') + ':</div>';
-                html += '<pre style="background:rgba(0,0,0,.06);padding:8px 10px;border-radius:4px;white-space:pre-wrap;user-select:all">' + escHtml(ruleText) + '</pre>';
-                if (iisHint) html += '<div style="margin-top:6px">' + escHtml(iisHint) + '</div>';
-                var errBox = document.getElementById('envErrorBox');
-                errBox.parentNode.insertBefore(box, errBox);
-            }
-
-            fetch(baseDir + rp.probe_path, {cache: 'no-store'})
-            .then(function(r) {
-                var powered = r.headers.get('X-Powered-By') || '';
-                return r.text().then(function(body) {
-                    var isNginxPage = body.indexOf('<center>404 Not Found</center>') !== -1;
-                    var reached;
-                    if (powered !== '') { reached = true; }
-                    else if (isNginxPage) { reached = false; }
-                    else { reached = 'unknown'; }
-
-                    if (reached === true) {
-                        probeAppend('伪静态', '已配置(未知请求转交 PHP)', '已生效(当前 Web 服务：' + rp.software + ')', 'success');
-                    } else if (reached === false) {
-                        probeAppend('伪静态', '已配置(未知请求转交 PHP)', '未检测到生效(返回了 Web 服务器原始 404 页)', 'error');
-                        showRuleBox(rp.nginx_rule, rp.webserver === 'iis' ? rp.iis_hint : '', isNginxPage);
-                        probeBlockActions();
-                    } else {
-                        probeAppend('伪静态', '已配置', '无法自动判定(响应非典型),请人工访问一个不存在的页面确认', 'warning');
-                    }
-
-                    // 探测 2:PHP 的 404 响应是否被站点配置(error_page 404 / fastcgi_intercept_errors)拦截
-                    var p2 = new URLSearchParams();
-                    p2.append('probe404', '1');
-                    return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
-                    .then(function(r2) { return r2.text().then(function(b2) {
-                        var pass = b2.indexOf('CMS404-PROBE-OK') !== -1;
-                        if (pass) {
-                            probeAppend('404 响应', '展示应用的自定义 404 页', '正常(PHP 404 响应未被站点配置拦截)', 'success');
-                            // 两项实测均通过:写入通过标记(解锁安装配置步骤)并恢复「下一步」
-                            var p3 = new URLSearchParams();
-                            p3.append('rewrite_check_pass', '1');
-                            fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p3})
-                            .then(function() {
-                                var right = document.querySelector('#step2 .actions .actions-right');
-                                if (right) right.innerHTML = '<a href="?step=3" class="btn btn-primary">下一步</a>';
-                            });
-                            return;
-                        }
-                        probeAppend('404 响应', '展示应用的自定义 404 页', '被站点配置拦截(error_page 404 / fastcgi_intercept_errors)：应用页面的 404 提示将显示为服务器原始 404 页,请注释站点配置中的 error_page 404 后点击重新检测', 'error');
-                        probeBlockActions();
-                    })});
-                });
-            })
-            .catch(function() {
-                probeAppend('伪静态', '已配置', '探测请求失败(网络异常),请人工访问一个不存在的页面确认站点伪静态', 'warning');
-            });
+            actionsDiv.innerHTML = '<a href="?step=3" class="btn btn-primary">下一步(伪静态检测)</a>';
         }
     })
     .catch(function(e){
         btn.disabled = false;
         btn.textContent = '重新检测';
         alert('检测失败：' + e.message);
+    });
+}
+
+// ===== 伪静态检测步骤:浏览器在线实测 =====
+// 探测数据由服务端渲染时注入(env_check 同源生成):随机探测路径、Web 服务识别与规则文本。
+// Apache/LiteSpeed 环境 rewriteProbe.skip=true 且面板直接呈现「自动生效」,不会走到本函数。
+var rewriteProbe = <?php echo json_encode($envCheck['rewrite_probe'] ?? ['skip' => true, 'probe_path' => '', 'nginx_rule' => '', 'software' => '', 'webserver' => 'unknown', 'iis_hint' => '']); ?>;
+
+function runRewriteCheck(btn) {
+    btn.disabled = true;
+    btn.textContent = '检测中...';
+    var rp = rewriteProbe;
+    var baseDir = location.pathname.replace(/[^/]*$/, '');
+    var result = document.getElementById('rewriteResult');
+
+    function renderRows(rows) {
+        var html = '<table class="env-table"><thead><tr><th style="width:200px">检测项目</th><th>要求</th><th>当前</th><th>状态</th></tr></thead><tbody>';
+        rows.forEach(function(row) {
+            var tdClass = row.status === 'error' ? 'fail' : (row.status === 'warning' ? 'warn' : 'pass');
+            var statusText = row.status === 'error' ? '&#10008; 未通过' : (row.status === 'warning' ? '! 警告' : '&#10004; 通过');
+            html += '<tr><td>' + escHtml(row.name) + '</td><td>' + escHtml(row.require) + '</td><td>' + escHtml(row.current) + '</td><td class="' + tdClass + '">' + statusText + '</td></tr>';
+        });
+        html += '</tbody></table>';
+        result.innerHTML = html;
+    }
+    function showRuleBox(ruleText, iisHint, isNginxPage) {
+        var html = '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>未检测到伪静态生效：</strong><div style="margin:6px 0">请在站点伪静态配置中添加以下规则并重载 Web 服务' + (isNginxPage ? '' : '(当前返回的 404 页非典型 nginx 页,请按实际 Web 服务对照配置)') + ':</div><pre style="background:rgba(0,0,0,.06);padding:8px 10px;border-radius:4px;white-space:pre-wrap;user-select:all">' + escHtml(ruleText) + '</pre>' + (iisHint ? '<div style="margin-top:6px">' + escHtml(iisHint) + '</div>' : '') + '</div>';
+        result.insertAdjacentHTML('beforeend', html);
+    }
+    function unlock() {
+        result.insertAdjacentHTML('beforeend', '<div class="actions"><a href="?step=2" class="btn btn-default">上一步</a><div class="actions-right"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div></div>');
+    }
+
+    // 探测 1:伪静态。随机路径若被转交 PHP,响应必带 X-Powered-By(fastcgi 输出);
+    // 返回 nginx 签名的原始 404 页则说明伪静态未生效。
+    fetch(baseDir + rp.probe_path, {cache: 'no-store'})
+    .then(function(r) {
+        var powered = r.headers.get('X-Powered-By') || '';
+        return r.text().then(function(body) {
+            var isNginxPage = body.indexOf('<center>404 Not Found</center>') !== -1;
+            var rows = [];
+            var ok1;
+            if (powered !== '') {
+                ok1 = true;
+                rows.push({name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已生效(当前 Web 服务：' + rp.software + ')', status: 'success'});
+            } else if (isNginxPage) {
+                ok1 = false;
+                rows.push({name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '未检测到生效(返回了 Web 服务器原始 404 页)', status: 'error'});
+            } else {
+                ok1 = false;
+                rows.push({name: '伪静态', require: '已配置', current: '无法自动判定(响应非典型),请人工确认', status: 'error'});
+            }
+            renderRows(rows);
+            if (!ok1) {
+                showRuleBox(rp.nginx_rule, rp.webserver === 'iis' ? rp.iis_hint : '', isNginxPage);
+                btn.disabled = false;
+                btn.textContent = '重新检测';
+                return;
+            }
+
+            // 探测 2:PHP 返回确定的 404 状态与标记内容,若标记被服务器替换即识别
+            // error_page 404 / fastcgi_intercept_errors 的拦截配置
+            var p2 = new URLSearchParams();
+            p2.append('probe404', '1');
+            fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
+            .then(function(r2) { return r2.text().then(function(b2) {
+                var pass = b2.indexOf('CMS404-PROBE-OK') !== -1;
+                var rows2 = [{name: '404 响应', require: '展示应用的自定义 404 页', status: pass ? 'success' : 'error', current: pass
+                    ? '正常(PHP 404 响应未被站点配置拦截)'
+                    : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors),应用的自定义 404 页将显示为服务器原始错误页。请注释站点配置中的 error_page 404 后重新检测'}];
+                renderRows(rows2);
+                if (!pass) {
+                    btn.disabled = false;
+                    btn.textContent = '重新检测';
+                    return;
+                }
+                // 两项实测均通过:写入通过标记(服务端据此解锁安装配置步骤)
+                var p3 = new URLSearchParams();
+                p3.append('rewrite_check_pass', '1');
+                fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p3})
+                .then(function() {
+                    btn.textContent = '检测通过';
+                    unlock();
+                });
+            })});
+        });
+    })
+    .catch(function() {
+        renderRows([{name: '伪静态', require: '已配置', current: '探测请求失败(网络异常),请人工确认', status: 'warning'}]);
+        btn.disabled = false;
+        btn.textContent = '重新检测';
     });
 }
 
