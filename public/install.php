@@ -2498,10 +2498,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 <div class="step-num">2</div><div class="step-label">环境检测</div>
 </div>
 <div class="step-item <?php echo $currentStep >= 3 ? ($currentStep > 3 ? 'done' : 'active') : ''; ?>">
-<div class="step-num">3</div><div class="step-label">安装配置</div>
+<div class="step-num">3</div><div class="step-label">伪静态检测</div>
 </div>
-<div class="step-item <?php echo $currentStep >= 4 ? 'done active' : ''; ?>">
-<div class="step-num">4</div><div class="step-label">安装进度</div>
+<div class="step-item <?php echo $currentStep >= 4 ? ($currentStep > 4 ? 'done' : 'active') : ''; ?>">
+<div class="step-num">4</div><div class="step-label">安装配置</div>
+</div>
+<div class="step-item <?php echo $currentStep >= 5 ? 'done active' : ''; ?>">
+<div class="step-num">5</div><div class="step-label">安装进度</div>
 </div>
 </div>
 
