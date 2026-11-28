@@ -1627,17 +1627,27 @@ function readRewriteRules(): array
     $web = detectWebServer();
     $family = $web['family'];
 
+    // 候选顺序:程序包自带 Rewrite/ 目录的规则模板(nginx.txt/web.config.txt 需用户
+    // 粘贴到面板生效)优先于站点根裸文件;Apache/LiteSpeed 自动读取 public/.htaccess
     $candidates = match ($family) {
-        'nginx' => [[ROOT_PATH . '/nginx.txt', 'nginx.txt']],
+        'nginx' => [
+            [ROOT_PATH . '/Rewrite/nginx.txt', 'Rewrite/nginx.txt'],
+            [ROOT_PATH . '/nginx.txt', 'nginx.txt'],
+        ],
         'apache', 'litespeed' => [
             [ROOT_PATH . '/public/.htaccess', 'public/.htaccess'],
             [ROOT_PATH . '/.htaccess', '.htaccess'],
+            [ROOT_PATH . '/Rewrite/.htaccess', 'Rewrite/.htaccess'],
         ],
         'iis' => [
             [ROOT_PATH . '/web.config', 'web.config'],
             [ROOT_PATH . '/public/web.config', 'public/web.config'],
+            [ROOT_PATH . '/Rewrite/web.config.txt', 'Rewrite/web.config.txt'],
         ],
-        default => [[ROOT_PATH . '/nginx.txt', 'nginx.txt']],
+        default => [
+            [ROOT_PATH . '/Rewrite/nginx.txt', 'Rewrite/nginx.txt'],
+            [ROOT_PATH . '/nginx.txt', 'nginx.txt'],
+        ],
     };
 
     foreach ($candidates as [$path, $label]) {
