@@ -2691,6 +2691,7 @@ $composerMissing = !file_exists($vendorAutoload);
 <div id="rewriteResult"><div style="font-size:13px;color:#86909c">正在在线检测伪静态与 404 响应展示…(由浏览器自动执行,与访客路径一致)</div></div>
 <div class="actions" style="margin-top:14px">
 <a href="?step=2" class="btn btn-default">上一步</a>
+<div class="actions-right"><button type="button" class="btn btn-default" id="rewriteRetryBtn" onclick="runRewriteCheck(this)">重新检测</button></div>
 </div>
 <?php if ($currentStep === 3): ?>
 <script>
@@ -3111,7 +3112,8 @@ function runRewriteCheck(btn) {
         result.insertAdjacentHTML('beforeend', html);
     }
     function showRetryButton() {
-        result.insertAdjacentHTML('beforeend', '<div style="margin-top:10px"><button type="button" class="btn btn-primary" onclick="runRewriteCheck(null)">重新检测</button></div>');
+        // 「重新检测」常驻于面板底部 actions 行右侧,此处仅恢复其可点状态
+        if (retryBtn) { retryBtn.disabled = false; retryBtn.textContent = '重新检测'; }
     }
     function unlock() {
         result.insertAdjacentHTML('beforeend', '<div class="actions" style="margin-top:14px"><a href="?step=2" class="btn btn-default">上一步</a><div class="actions-right"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div></div>');
