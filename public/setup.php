@@ -683,24 +683,39 @@ function selfUpgradeCheck(): void
         return; // 包内容异常：跳过本次升级
     }
 
-    // 写临时文件后替换自身（覆盖失败时放弃升级，保留原文件可用）
     $tmpFile = __FILE__ . '.new';
+    // 直接覆盖写入当前文件（PHP 已将脚本读入内存，覆盖自身不影响本次请求，
+    // 下次访问即运行新版本）。此前的「先删自己再 rename」方案在 Windows 上
+    // rename 二次失败时会把 setup.php 删成 404（站点直接失联），已废弃。
+    // 覆盖失败（文件被杀毒等瞬时锁定）时退回「rename 重试」链，
+    // 重试期间保留原文件可用，重试仍失败则放弃本次升级（不删自己）。
+    if (@file_put_contents(__FILE__, $newCode) !== false) {
+        @unlink($tmpFile);
+        selfUpgradeFinish($latestVersion);
+    }
     if (@file_put_contents($tmpFile, $newCode) === false) {
         return;
     }
-    if (!@rename($tmpFile, __FILE__)) {
-        @unlink(__FILE__);
-        if (!@rename($tmpFile, __FILE__)) {
-            @unlink($tmpFile);
-            return;
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+        if (@rename($tmpFile, __FILE__)) {
+            selfUpgradeFinish($latestVersion);
         }
+        sleep(1);
     }
+    // rename 重试仍失败:保留原文件与临时文件,放弃本次升级(不删自己)
+    @unlink($tmpFile);
+}
+
+/**
+ * 自升级完成:失效 OPcache 并输出提示页(浏览器自动刷新后即运行新版本)。
+ */
+function selfUpgradeFinish(string $newVersion): void
+{
     if (function_exists('opcache_invalidate')) {
         @opcache_invalidate(__FILE__, true);
     }
 
-    // 升级完成：输出提示页并自动刷新（浏览器重新请求时即运行新版本）
-    $newVersionEscaped = htmlspecialchars($latestVersion, ENT_QUOTES, 'UTF-8');
+    $newVersionEscaped = htmlspecialchars($newVersion, ENT_QUOTES, 'UTF-8');
     header('Content-Type: text/html; charset=utf-8');
     echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">'
         . '<meta http-equiv="refresh" content="2">'
