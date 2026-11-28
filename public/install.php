@@ -3151,9 +3151,9 @@ function runRewriteCheck(btn) {
         return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
         .then(function(r2) { return r2.text().then(function(b2) {
             var pass = b2.indexOf('CMS404-PROBE-OK') !== -1;
-            var rows2 = [{name: '404 响应', require: '展示应用的自定义 404 页', status: pass ? 'success' : 'error', current: pass
+            var rows2 = [{name: '404 响应', require: '展示应用的自定义 404 页', status: pass ? 'success' : 'warning', current: pass
                 ? '正常(PHP 404 响应未被站点配置拦截)'
-                : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors),应用的自定义 404 页将显示为服务器原始错误页。请注释站点配置中的 error_page 404 后点击重新检测'}];
+                : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors),应用的自定义 404 页将显示为服务器原始错误页。请将站点的自定义 404 页移除或注释掉(Nginx 需注释 error_page 404 xx.html 一类的配置)后点击重新检测'}];
             renderRows(rows2);
             if (pass) {
                 var p3 = new URLSearchParams();
