@@ -3094,6 +3094,8 @@ var rewriteProbe = <?php echo json_encode($envCheck['rewrite_probe'] ?? ['skip' 
 
 function runRewriteCheck(btn) {
     var retryBtn = document.getElementById('rewriteRetryBtn');
+    var manual = !!btn;
+    if (manual) { btn.disabled = true; btn.textContent = '检测中...'; }
     if (retryBtn) { retryBtn.disabled = true; retryBtn.textContent = '检测中...'; }
     var rp = rewriteProbe;
     var baseDir = location.pathname.replace(/[^/]*$/, '');
