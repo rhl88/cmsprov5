@@ -3248,6 +3248,9 @@ function runRewriteCheck(btn) {
                 }
                 if (isNginxPage) {
                     showRuleBox(rp.nginx_rule, '', true);
+                    // 程序包自带的 public/.htaccess 是 Laravel 默认伪静态(Apache 使用),
+                    // nginx 不读取该文件,提示用户可删除
+                    result.insertAdjacentHTML('beforeend', '<div style="font-size:12px;color:#86909c;margin-top:6px">另:程序包自带的 public/.htaccess 为 Laravel 默认伪静态(Apache 使用),nginx 不读取该文件,可删除。</div>');
                 } else {
                     showRuleBox(rp.nginx_rule, rp.webserver === 'iis' ? rp.iis_hint : '', isNginxPage);
                 }
