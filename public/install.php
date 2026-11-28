@@ -3490,20 +3490,21 @@ function startAjaxInstall() {
     for (var i = 0; i < panels.length; i++) {
         panels[i].classList.remove('active');
     }
-    document.getElementById('step4').classList.add('active');
-    document.querySelector('.container').className = 'container step-4';
+    document.getElementById('step5').classList.add('active');
+    document.querySelector('.container').className = 'container step-5';
 
     // 更新步骤导航指示器为 step4 高亮
     var stepItems = document.querySelectorAll('.step-item');
     for (var i = 0; i < stepItems.length; i++) {
         stepItems[i].classList.remove('active', 'done');
     }
-    // step1~3 = done, step4 = active
-    if (stepItems.length >= 4) {
+    // step1~4 = done, step5 = active
+    if (stepItems.length >= 5) {
         stepItems[0].classList.add('done');
         stepItems[1].classList.add('done');
         stepItems[2].classList.add('done');
-        stepItems[3].classList.add('done', 'active');
+        stepItems[3].classList.add('done');
+        stepItems[4].classList.add('done', 'active');
     }
 
     // 快照表单数据：分片模式下每个步骤请求都重新提交同一份数据，
