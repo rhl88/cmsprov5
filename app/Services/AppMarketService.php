@@ -355,6 +355,356 @@ class AppMarketService
         }
     }
 
+    // ==================== Range 分步下载（断点续传） ====================
+    //
+    // 整体下载（downloadPackage / downloadPackageStream）是单次长请求，超时中断后
+    // 从头重下且残缺包可能被当作有效缓存。分步下载由前端循环驱动：prepare 探测
+    // 断点 → download-chunk 单片 Range 追加写盘 → finish 校验落位，单片数秒完成，
+    // 任意环节超时只损失当前分片；落位前一律使用 .tmp 文件名，残缺数据永不占用
+    // 正式缓存名（同时消除 10 分钟 TTL 误复用残缺包的问题）。
+    //
+    // 前置条件：市场端 download 端点需注册 GET 路由（Symfony BinaryFileResponse
+    // 仅对 GET 请求处理 Range 头返回 206）。旧版市场端对 GET 返回错误时 prepare
+    // 返回 range=false，前端回退整体下载通道，行为与改造前一致。
+
+    /**
+     * 分步下载的应用包缓存路径（与 downloadPackage 命名约定一致）。
+     */
+    public function packageZipPath(string $appId, string $version): string
+    {
+        $packagePath = config('apps.package_path');
+        if (!\Illuminate\Support\Facades\File::isDirectory($packagePath)) {
+            \Illuminate\Support\Facades\File::makeDirectory($packagePath, 0755, true);
+        }
+
+        return "{$packagePath}/{$appId}-{$version}.zip";
+    }
+
+    /**
+     * 按 PHP 环境智能决定分片大小：默认 2MB（单片数秒完成，稳压网关超时），
+     * max_execution_time 受限或 set_time_limit 被禁用时降为 1MB。
+     */
+    public function calcChunkSize(): int
+    {
+        $size = 2 * 1048576;
+        $disabled = array_map('trim', explode(',', (string) ini_get('disable_functions')));
+        $setTimeLimitUsable = function_exists('set_time_limit') && !in_array('set_time_limit', $disabled, true);
+        $maxExec = (int) ini_get('max_execution_time');
+        if (!$setTimeLimitUsable || ($maxExec > 0 && $maxExec <= 60)) {
+            $size = 1048576;
+        }
+
+        return $size;
+    }
+
+    /**
+     * 校验本地已有包是否为有效 ZIP（存在 + 一致性检查 + 可选大小匹配）。
+     */
+    public function hasValidCachedPackage(string $path, ?int $expectedTotal = null): bool
+    {
+        if (!is_file($path)) {
+            return false;
+        }
+        if ($expectedTotal !== null && (int) filesize($path) !== $expectedTotal) {
+            return false;
+        }
+        $zip = new \ZipArchive();
+        if ($zip->open($path, \ZipArchive::CHECKCONS) !== true) {
+            return false;
+        }
+        $zip->close();
+
+        return true;
+    }
+
+    /**
+     * 分步下载初始化：探测远端包元信息与本地断点。
+     *
+     * @return array{success: bool, ready?: bool, range?: bool, total?: int,
+     *               downloaded?: int, chunk_size?: int, message?: string}
+     *         ready=true 表示本地已有有效完整包可直接复用；range=false 表示市场端
+     *         不支持断点续传，调用方应回退整体下载通道
+     */
+    public function preparePackageDownload(string $appId, string $version): array
+    {
+        $zipPath = $this->packageZipPath($appId, $version);
+        if ($this->hasValidCachedPackage($zipPath)) {
+            return ['success' => true, 'ready' => true, 'message' => '应用包已缓存，直接复用'];
+        }
+
+        $meta = $this->probeRemotePackage($appId, $version);
+        if (!$meta['success']) {
+            Log::error('应用包分步下载初始化失败', ['app_id' => $appId, 'version' => $version, 'error' => $meta['message'] ?? '']);
+
+            return $meta;
+        }
+
+        $resume = $this->resolveResumeState($appId, $version, $zipPath . '.tmp', $meta);
+        if ($resume['cleared']) {
+            Log::info('应用包断点缓存已清除（指纹变化或无有效记录）', ['app_id' => $appId, 'version' => $version]);
+        }
+
+        return [
+            'success' => true,
+            'ready' => false,
+            'range' => $meta['range'],
+            'total' => $meta['total'],
+            'downloaded' => $resume['downloaded'],
+            'chunk_size' => $this->calcChunkSize(),
+        ];
+    }
+
+    /**
+     * 探测远端包元信息：GET + Range: bytes=0-0（HEAD 在部分网关会被误判，GET 才是真实结论）。
+     *
+     * @return array{success: bool, range?: bool, total?: int, fingerprint?: string, message?: string}
+     */
+    protected function probeRemotePackage(string $appId, string $version): array
+    {
+        try {
+            $response = $this->httpClient()
+                ->withHeaders(['Range' => 'bytes=0-0'])
+                ->timeout(30)
+                ->get($this->marketDownloadUrl($appId), $this->marketDownloadParams($version));
+
+            $status = $response->status();
+            if ($status !== 206 && $status !== 200) {
+                // 404/405/500 等：旧版市场端无 GET 路由（POST-only）。标记不支持断点续传,
+                // 前端据此回退 download-stream 原通道,行为与改造前完全一致
+                return ['success' => true, 'range' => false, 'total' => 0, 'fingerprint' => '',
+                    'message' => "市场端不支持 GET 分步下载（HTTP {$status}），将回退整体下载通道"];
+            }
+
+            $psr = $response->toPsrResponse();
+            $rangeSupported = $status === 206;
+            $total = 0;
+            if ($rangeSupported) {
+                // Content-Range: bytes 0-0/5914592 → 取斜杠后的总大小
+                if (preg_match('#/\s*(\d+)\s*$#', $psr->getHeaderLine('Content-Range'), $m)) {
+                    $total = (int) $m[1];
+                }
+            } else {
+                $total = (int) $psr->getHeaderLine('Content-Length');
+            }
+            if ($total <= 0) {
+                return ['success' => false, 'message' => '无法获取应用包大小'];
+            }
+
+            return [
+                'success' => true,
+                'range' => $rangeSupported,
+                'total' => $total,
+                'fingerprint' => $psr->getHeaderLine('ETag') . '|' . $psr->getHeaderLine('Last-Modified'),
+            ];
+        } catch (\Throwable $e) {
+            return ['success' => false, 'message' => '连接市场服务器失败：' . $e->getMessage()];
+        }
+    }
+
+    /**
+     * 下载单个 Range 分片并追加写入 .tmp 文件。
+     *
+     * .tmp 内容恒为「已收到的有效 206 数据」的连续前缀：非 206 响应体（错误
+     * JSON 等）一律不落盘；网络中断时 sink 中已收到的部分字节仍有效，合并后
+     * 以实际位置作为新断点返回。允许 offset 落后于本地实际大小（上次中断残留），
+     * 此时自动从实际位置继续。
+     *
+     * @return array{success: bool, downloaded?: int, total?: int, resync?: bool, http_code?: int, message?: string}
+     */
+    public function downloadPackageChunk(string $appId, string $version, int $offset, int $length, int $total): array
+    {
+        $zipPath = $this->packageZipPath($appId, $version);
+        $tmpPath = $zipPath . '.tmp';
+
+        clearstatcache(true, $tmpPath);
+        $localSize = is_file($tmpPath) ? (int) filesize($tmpPath) : 0;
+        if ($localSize < $offset) {
+            return ['success' => false, 'resync' => true, 'downloaded' => $localSize,
+                'message' => '本地断点落后于请求位置，已请求从头重下'];
+        }
+        if ($localSize > $offset) {
+            $offset = $localSize;
+        }
+
+        // 分片文件名带最终 offset 唯一化（必须在断点超前修正之后构造）：Windows 下
+        // sink 句柄延迟释放会锁住同名文件，复用固定名偶发 Permission denied，唯一名彻底规避
+        $chunkPath = $tmpPath . '.' . $offset . '.chunk';
+        @unlink($chunkPath);
+
+        $expected = min($length, $total - $offset);
+        $statusCode = 0;
+        $interrupted = false;
+        $errorMessage = '';
+        try {
+            $response = $this->httpClient()
+                ->withHeaders(['Range' => 'bytes=' . $offset . '-' . ($offset + $length - 1)])
+                ->timeout(60)
+                ->withOptions(['sink' => $chunkPath])
+                ->get($this->marketDownloadUrl($appId), $this->marketDownloadParams($version));
+            $statusCode = $response->status();
+        } catch (\Throwable $e) {
+            $interrupted = true;
+            $errorMessage = $e->getMessage();
+        }
+
+        // 非 206 响应（限流 429、服务端错误等）：chunk 内容不可信，丢弃并保持断点不动
+        $chunkSize = is_file($chunkPath) ? (int) filesize($chunkPath) : 0;
+        if (!$interrupted && $statusCode !== 206) {
+            @unlink($chunkPath);
+            if ($statusCode === 200) {
+                return ['success' => false, 'downloaded' => $offset,
+                    'message' => '市场端未按 Range 返回分片，请确认市场端已升级到支持断点续传的版本'];
+            }
+
+            return ['success' => false, 'downloaded' => $offset, 'http_code' => $statusCode,
+                'message' => "分片下载返回 HTTP {$statusCode}" . ($statusCode === 429 ? '（触发限流，将自动退避重试）' : '')];
+        }
+
+        // 合并有效分片（网络中断时 chunk 中已收到的部分数据同样有效，保留为新断点）
+        if ($chunkSize > 0) {
+            $this->appendFile($chunkPath, $tmpPath);
+        }
+        @unlink($chunkPath);
+
+        $downloaded = $offset + $chunkSize;
+        if ($interrupted) {
+            return ['success' => false, 'downloaded' => $downloaded,
+                'message' => '网络中断：' . $errorMessage . '（已保留 ' . $chunkSize . ' 字节，重试将从断点继续）'];
+        }
+        if ($chunkSize !== $expected) {
+            return ['success' => false, 'downloaded' => $downloaded,
+                'message' => "分片数据不完整（收到 {$chunkSize} / 预期 {$expected} 字节）"];
+        }
+
+        return ['success' => true, 'downloaded' => $downloaded, 'total' => $total];
+    }
+
+    /**
+     * 分步下载收尾：大小校验 + ZIP 一致性检查后把 .tmp 落位为正式缓存包。
+     *
+     * 失败不删除 .tmp（保留断点供修复后继续），仅在 ZIP 结构性损坏（续传已无意义）
+     * 时清除缓存请求从头重下。总大小从断点指纹记录读取，避免信任客户端参数。
+     */
+    public function finishPackageDownload(string $appId, string $version): array
+    {
+        $zipPath = $this->packageZipPath($appId, $version);
+        $tmpPath = $zipPath . '.tmp';
+        $metaPath = $this->chunkMetaPath($appId, $version);
+
+        $total = 0;
+        if (is_file($metaPath)) {
+            $meta = json_decode((string) file_get_contents($metaPath), true);
+            $total = (int) ($meta['total'] ?? 0);
+        }
+
+        clearstatcache(true, $tmpPath);
+        $size = is_file($tmpPath) ? (int) filesize($tmpPath) : 0;
+        if ($total > 0 && $size !== $total) {
+            return ['success' => false, 'downloaded' => $size,
+                'message' => "应用包大小校验失败（本地 {$size} / 远端 {$total} 字节），将继续断点下载"];
+        }
+
+        $zip = new \ZipArchive();
+        if (!is_file($tmpPath) || $zip->open($tmpPath, \ZipArchive::CHECKCONS) !== true) {
+            @unlink($tmpPath);
+            @unlink($metaPath);
+
+            return ['success' => false, 'downloaded' => 0, 'resync' => true,
+                'message' => '应用包不完整或已损坏（已清除缓存，请重新下载）'];
+        }
+        $zip->close();
+
+        if (!@rename($tmpPath, $zipPath)) {
+            return ['success' => false, 'downloaded' => $size, 'message' => '应用包落位失败，请检查目录写入权限'];
+        }
+        @unlink($metaPath);
+
+        return ['success' => true, 'finished' => true, 'size' => $size,
+            'zip_path' => basename($zipPath), 'message' => '下载完成'];
+    }
+
+    /**
+     * 分步下载断点指纹文件路径（记录远端 total / ETag / Last-Modified）。
+     */
+    protected function chunkMetaPath(string $appId, string $version): string
+    {
+        return config('apps.package_path') . "/{$appId}-{$version}.download_meta.json";
+    }
+
+    /**
+     * 解析分步下载的续传状态：无有效指纹记录（首次下载或历史残留）、指纹不匹配
+     * （远端包已更新）、本地超过远端总大小 → 清零重下；其余从本地实际大小续传。
+     *
+     * @return array{downloaded: int, cleared: bool}
+     */
+    protected function resolveResumeState(string $appId, string $version, string $tmpPath, array $meta): array
+    {
+        $metaPath = $this->chunkMetaPath($appId, $version);
+        clearstatcache(true, $tmpPath);
+        $localSize = is_file($tmpPath) ? (int) filesize($tmpPath) : 0;
+        $oldMeta = is_file($metaPath) ? json_decode((string) file_get_contents($metaPath), true) : null;
+
+        $fingerprint = (string) ($meta['fingerprint'] ?? '');
+        $total = (int) ($meta['total'] ?? 0);
+        $trusted = is_array($oldMeta)
+            && ($oldMeta['fingerprint'] ?? '') === $fingerprint
+            && (int) ($oldMeta['total'] ?? 0) === $total;
+
+        $cleared = false;
+        if ($localSize > 0 && (!$trusted || $localSize > $total)) {
+            @unlink($tmpPath);
+            $localSize = 0;
+            $cleared = true;
+        }
+
+        $dir = dirname($metaPath);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+        @file_put_contents($metaPath, json_encode(['fingerprint' => $fingerprint, 'total' => $total]), LOCK_EX);
+
+        return ['downloaded' => min($localSize, $total), 'cleared' => $cleared];
+    }
+
+    /**
+     * 追加文件内容（分片合并），64KB/块流式拷贝。
+     */
+    protected function appendFile(string $source, string $target): void
+    {
+        $in = fopen($source, 'rb');
+        if ($in === false) {
+            throw new \RuntimeException('无法读取分片临时文件');
+        }
+        try {
+            $out = fopen($target, 'ab');
+            if ($out === false) {
+                throw new \RuntimeException('无法写入应用包临时文件');
+            }
+            try {
+                while (!feof($in)) {
+                    fwrite($out, (string) fread($in, 64 * 1024));
+                }
+            } finally {
+                fclose($out);
+            }
+        } finally {
+            fclose($in);
+        }
+    }
+
+    protected function marketDownloadUrl(string $appId): string
+    {
+        return $this->getApiUrl() . "/api/market/apps/{$appId}/download";
+    }
+
+    /**
+     * 市场下载接口请求参数（latest 时不带 version，与 downloadPackage 口径一致）。
+     */
+    protected function marketDownloadParams(string $version): array
+    {
+        return ($version && $version !== 'latest') ? ['version' => $version] : [];
+    }
+
     public function checkAppUpdate(string $appId, string $currentVersion): ?array
     {
         if (!config('apps.market.enabled')) {

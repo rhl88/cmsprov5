@@ -171,6 +171,19 @@
 
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
+{{-- 2.1.164 安装进度可视化：四阶段行 + 真实下载进度条（流式接口推送字节进度） --}}
+<style>
+    .install-progress-stages { display: flex; gap: 6px; flex-wrap: wrap; }
+    .install-progress-stage { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 5px; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #8a97a8; background: rgba(100, 116, 139, 0.08); transition: color .2s, background .2s; }
+    .install-progress-stage i { font-size: 13px; }
+    .install-progress-stage.is-active { color: #0d9f93; background: rgba(22, 186, 170, 0.12); font-weight: 600; }
+    .install-progress-stage.is-done { color: #2e9e6b; background: rgba(46, 158, 107, 0.12); }
+    .install-progress-bar { position: relative; margin-top: 12px; height: 18px; border-radius: 9px; background: rgba(100, 116, 139, 0.15); overflow: hidden; }
+    .install-progress-fill { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: linear-gradient(90deg, rgba(13, 159, 147, 0.75), #16baaa); transition: width .2s, left .3s; }
+    .install-progress-bar.is-indeterminate .install-progress-fill { width: 40%; animation: install-progress-indeterminate 1.2s ease-in-out infinite; }
+    .install-progress-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #4b5563; }
+    @keyframes install-progress-indeterminate { 0% { left: -40%; } 100% { left: 100%; } }
+</style>
 <script>
 layui.use(['jquery', 'layer', 'laypage'], function(){
     var $ = layui.jquery,
@@ -1065,12 +1078,244 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         });
     }
 
-    // 执行安装请求
+    // 2.1.164 安装进度可视化：四阶段层（下载应用包/检查依赖应用/执行安装/安装完成）+ 真实下载进度条
+    function openInstallProgressLayer(appName, onReady) {
+        var labels = {download: '下载应用包', check: '检查依赖应用', install: '执行安装', done: '安装完成'};
+        var icons = {download: 'fa-cloud-download', check: 'fa-shield', install: 'fa-cog', done: 'fa-check-circle'};
+        var stagesHtml = ['download', 'check', 'install', 'done'].map(function(stage) {
+            return '<div class="install-progress-stage" data-install-stage="' + stage + '">'
+                + '<i class="fa ' + icons[stage] + '"></i><span>' + labels[stage] + '</span></div>';
+        }).join('');
+        return layer.open({
+            type: 1,
+            title: '正在安装「' + appName + '」',
+            area: ['500px', 'auto'],
+            closeBtn: 0,
+            content: '<div style="padding:18px 20px;">'
+                + '<div class="install-progress-stages">' + stagesHtml + '</div>'
+                + '<div class="install-progress-bar"><div class="install-progress-fill"></div>'
+                + '<span class="install-progress-text"></span></div>'
+                + '</div>',
+            success: function(layero) { if (onReady) onReady(layero); }
+        });
+    }
+
+    function setProgressStage($layero, stage) {
+        var target = $layero.find('[data-install-stage="' + stage + '"]');
+        if (!target.length) return;
+        var index = $layero.find('[data-install-stage]').index(target);
+        $layero.find('[data-install-stage]').each(function(i) {
+            $(this).toggleClass('is-active', i === index).toggleClass('is-done', i < index);
+        });
+        if (stage !== 'download') {
+            updateInstallProgress($layero, 0, 0);
+        }
+    }
+
+    function updateInstallProgress($layero, downloaded, total) {
+        var bar = $layero.find('.install-progress-bar');
+        var fill = $layero.find('.install-progress-fill');
+        var text = $layero.find('.install-progress-text');
+        function fmt(size) {
+            if (size >= 1048576) return (size/1048576).toFixed(1) + ' MB';
+            if (size >= 1024) return (size/1024).toFixed(0) + ' KB';
+            return size + ' B';
+        }
+        if (total > 0) {
+            var percent = Math.min(100, Math.floor(downloaded / total * 100));
+            bar.removeClass('is-indeterminate');
+            fill.css({width: percent + '%', left: '0'});
+            text.text(percent + '%（' + fmt(downloaded) + ' / ' + fmt(total) + '）');
+        } else {
+            bar.addClass('is-indeterminate');
+            fill.css({width: '40%', left: '-40%'});
+            text.text(downloaded > 0 ? fmt(downloaded) : '准备下载…');
+        }
+    }
+
+    // 流式读取市场包下载进度（NDJSON 行）：fetch reader 逐行解析，真实字节进度驱动进度条
+    // 断点续传改造后作为回退通道：仅当市场端不支持 Range 分步下载时使用
+    function streamMarketDownloadLegacy(appId, $layero) {
+        return fetch('/api/admin/market/install/' + appId + '/download-stream', {
+            headers: {'Accept': 'application/x-ndjson', 'X-CSRF-TOKEN': '{{ csrf_token() }}'}
+        }).then(function(response) {
+            return response.text().then(function(text) {
+                var payloads = [];
+                text.split('\n').forEach(function(line) {
+                    line = line.trim();
+                    if (!line) return;
+                    try { payloads.push(JSON.parse(line)); } catch (e) {}
+                });
+                // 购买校验等普通 JSON 错误响应（非 NDJSON）：按业务错误抛出
+                if (payloads.length === 1 && payloads[0].code !== undefined) {
+                    var err = new Error(payloads[0].message || '应用包下载失败');
+                    err.payload = payloads[0];
+                    throw err;
+                }
+                var downloadError = null;
+                payloads.forEach(function(item) {
+                    if (item.type === 'progress') updateInstallProgress($layero, item.downloaded || 0, item.total || 0);
+                    else if (item.type === 'cached') updateInstallProgress($layero, item.total || 0, item.total || 0);
+                    else if (item.type === 'error') downloadError = new Error(item.message || '应用包下载失败');
+                });
+                if (downloadError) throw downloadError;
+            });
+        });
+    }
+
+    // ===== 市场包分步下载（断点续传）：prepare → chunk 循环 → finish =====
+    // 分步接口响应为 {success:...} 顶层结构；购买校验错误为 {code:...} 形态，据此区分
+    function postMarketStep(url, data) {
+        return new Promise(function(resolve, reject) {
+            $.ajax({
+                url: url, type: 'POST', data: data, dataType: 'json',
+                success: function(res) { resolve(res); },
+                error: function(xhr) {
+                    var msg = (xhr.responseJSON && xhr.responseJSON.message) || ('请求失败（HTTP ' + xhr.status + '）');
+                    reject(new Error(msg));
+                }
+            });
+        });
+    }
+
+    function stepError(res, fallbackMsg) {
+        var err = new Error(res.message || fallbackMsg || '应用包下载失败');
+        err.payload = res;
+        return err;
+    }
+
+    // 分片下载主循环（async/await 扁平结构）：单片失败退避重试 3 次，
+    // 断点失配（远端包变更被清零）自动从头重来，重试以服务端返回的实际断点继续
+    async function chunkedMarketDownload(appId, $layero, state) {
+        var retry = 0;
+        var delay = 1000;
+        var chunkUrl = '/api/admin/market/install/' + appId + '/download-chunk';
+        var finishUrl = '/api/admin/market/install/' + appId + '/finish-download';
+
+        while (true) {
+            if (state.downloaded >= state.total) {
+                var fin = await postMarketStep(finishUrl, {});
+                if (fin.code !== undefined && fin.success === undefined) throw stepError(fin);
+                if (fin.success) return;
+                if (fin.resync) {
+                    // 包损坏已由服务端清除缓存:从头重下
+                    state.downloaded = 0;
+                    retry = 0; delay = 1000;
+                    updateInstallProgress($layero, 0, state.total);
+                    continue;
+                }
+                if (typeof fin.downloaded === 'number' && isFinite(fin.downloaded) && fin.downloaded > state.downloaded) {
+                    state.downloaded = fin.downloaded;
+                }
+                throw stepError(fin, '应用包校验失败');
+            }
+            try {
+                var r = await postMarketStep(chunkUrl, {
+                    offset: state.downloaded,
+                    length: Math.min(state.chunkSize, state.total - state.downloaded),
+                    total: state.total
+                });
+                if (r.code !== undefined && r.success === undefined) throw stepError(r);
+                if (!r.success) {
+                    if (r.resync) {
+                        state.downloaded = 0;
+                        retry = 0; delay = 1000;
+                        updateInstallProgress($layero, 0, state.total);
+                        continue;
+                    }
+                    // 网络中断留下的部分数据已落盘:以服务端返回的实际断点继续,不浪费已下载字节
+                    if (typeof r.downloaded === 'number' && isFinite(r.downloaded) && r.downloaded > state.downloaded) {
+                        state.downloaded = r.downloaded;
+                    }
+                    var err = stepError(r);
+                    if (r.http_code === 429) err.retryDelay = 5000;
+                    throw err;
+                }
+                state.downloaded = r.downloaded;
+                retry = 0; delay = 1000;
+                updateInstallProgress($layero, state.downloaded, state.total);
+            } catch (err) {
+                retry++;
+                if (retry > 3) {
+                    var percent = state.total > 0 ? Math.floor(state.downloaded / state.total * 100) : 0;
+                    throw new Error((err && err.message ? err.message : '下载失败')
+                        + '；已下载 ' + percent + '%，重试将从断点继续');
+                }
+                await new Promise(function(res2) { setTimeout(res2, (err && err.retryDelay) ? err.retryDelay * retry : delay); });
+                delay *= 2;
+            }
+        }
+    }
+
+    // 市场包下载入口：优先分步断点续传，旧版市场端（不支持 Range）回退流式下载
+    function streamMarketDownload(appId, $layero) {
+        return postMarketStep('/api/admin/market/install/' + appId + '/prepare-download', {})
+        .then(function(res) {
+            if (res.code !== undefined && res.success === undefined) throw stepError(res);
+            if (!res.success) throw stepError(res);
+            if (res.ready) {
+                // 本地已有有效完整包:直接复用(进度条满格)
+                updateInstallProgress($layero, res.total || 1, res.total || 1);
+                return;
+            }
+            if (!res.range) return streamMarketDownloadLegacy(appId, $layero);
+
+            var total = Number(res.total);
+            if (!isFinite(total) || total <= 0) throw new Error('无法获取应用包大小，请重试');
+            var chunkSize = Number(res.chunk_size);
+            if (!isFinite(chunkSize) || chunkSize <= 0 || chunkSize > 8 * 1048576) chunkSize = 2 * 1048576;
+            var downloaded = Number(res.downloaded);
+            if (!isFinite(downloaded) || downloaded < 0) downloaded = 0;
+            // 刷新后重入:断点位置立即渲染,再从断点字节继续
+            updateInstallProgress($layero, Math.min(downloaded, total), total);
+            return chunkedMarketDownload(appId, $layero, {total: total, downloaded: Math.min(downloaded, total), chunkSize: chunkSize});
+        });
+    }
+
+    // 执行安装请求（2.1.164 起分步驱动：流式下载 → 依赖预检 → 安装，失败弹窗接依赖按钮链路）
     window.doInstallApp = function(appId, appName, parentMenuIds) {
-        var loadIdx = layer.load(2, {content:'正在安装「'+appName+'」，请耐心等待...', time:0});
-        $.post('/api/admin/market/install/'+appId, {parent_menu_ids: parentMenuIds || {}}, function(res) {
-            layer.close(loadIdx);
-            if (res.code === 0) {
+        var progressLayero = null;
+        var progressIndex = openInstallProgressLayer(appName, function(layero) { progressLayero = layero; });
+        var failedApp = {appId: appId, appName: appName};
+        setProgressStage(progressLayero, 'download');
+        streamMarketDownload(appId, progressLayero)
+            .then(function() {
+                // 阶段二：安装前依赖预检（复用缓存包内 manifest），失败即弹依赖引导，不浪费安装步骤
+                setProgressStage(progressLayero, 'check');
+                return new Promise(function(resolve, reject) {
+                    $.ajax({
+                        url: '/api/admin/market/install/' + appId + '/check-dependencies',
+                        type: 'POST',
+                        dataType: 'json',
+                        success: function(res) {
+                            if (res.code === 0) { resolve(); return; }
+                            var err = new Error(res.message || '依赖检查失败');
+                            err.payload = res;
+                            reject(err);
+                        },
+                        error: function() { reject(new Error('依赖检查失败，请检查网络连接')); }
+                    });
+                });
+            })
+            .then(function() {
+                // 阶段三：执行安装（应用包已在缓存，接口内直接安装）
+                setProgressStage(progressLayero, 'install');
+                return new Promise(function(resolve, reject) {
+                    $.post('/api/admin/market/install/' + appId, {parent_menu_ids: parentMenuIds || {}}, function(res) {
+                        if (res.code === 0) { resolve(res); return; }
+                        var err = new Error(res.message || '安装失败');
+                        err.payload = res;
+                        reject(err);
+                    }).fail(function() { reject(new Error('安装失败，请检查网络连接')); });
+                });
+            })
+            .then(function() {
+                // 阶段四：安装完成（停留片刻让用户感知）
+                setProgressStage(progressLayero, 'done');
+                return new Promise(function(resolve) { setTimeout(resolve, 700); });
+            })
+            .then(function() {
+                layer.close(progressIndex);
                 layer.msg('安装成功', {icon:1});
                 // 重新拉取已安装应用列表，获取真实版本号，避免误判为可更新
                 $.get('/api/admin/apps', function(res2) {
@@ -1088,13 +1333,15 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 if (dependencyReturnStack.length) {
                     reopenAfterDependencyResolved(dependencyReturnStack.pop());
                 }
-            } else {
-                showErrorDialog(res.message || '安装失败', {code: res.code, data: res.data, failedApp: {appId: appId, appName: appName}});
-            }
-        }).fail(function() {
-            layer.close(loadIdx);
-            showErrorDialog('安装失败，请检查网络连接');
-        });
+            })
+            .catch(function(error) {
+                layer.close(progressIndex);
+                if (error.payload) {
+                    showErrorDialog(error.payload.message || '安装失败', {code: error.payload.code, data: error.payload.data, failedApp: failedApp});
+                } else {
+                    showErrorDialog(error.message || '安装失败，请检查网络连接');
+                }
+            });
     };
 
     window.showAppDetail = function(appId) {

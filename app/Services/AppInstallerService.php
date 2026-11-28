@@ -467,7 +467,12 @@ class AppInstallerService
             }
         }
 
-        $zipPath = $marketService->downloadPackage($appId, $targetVersion);
+        // 断点续传:前端分步下载完成的包直接复用(ZIP 校验通过才跳过下载),
+        // 未命中(旧前端、回退场景)走原整体下载逻辑,行为与改造前一致
+        $zipPath = "{$marketService->packageZipPath($appId, $targetVersion)}";
+        if (! $marketService->hasValidCachedPackage($zipPath)) {
+            $zipPath = $marketService->downloadPackage($appId, $targetVersion);
+        }
 
         try {
             $validation = $this->validatePackage($zipPath);
@@ -2350,27 +2355,207 @@ class AppInstallerService
         }
     }
 
+    /**
+     * 发布应用静态资源到 public/apps/{appId}
+     *
+     * 旧实现的两个缺陷（2026-11-26 生产事故根因）：
+     * 1. 用 function_exists('symlink') 判断能否建链，只能识别「函数被 disable_functions 禁用」，
+     *    识别不了「函数存在但创建失败（无权限 / open_basedir 拦截）」。Linux 上 symlink 默认存在，
+     *    于是永远走链接分支，失败即抛 ErrorException → 上传安装报 50001。
+     * 2. 降级分支 File::copyDirectory() 的返回值被完全忽略。该方法在源目录不存在、
+     *    建目录失败、单个文件复制失败时都只返回 false、不抛异常，
+     *    表现为「安装成功、无任何报错，但 public/apps 下始终没有资源目录」。
+     *
+     * 现策略：
+     * 1. 目标已可用（有效链接 / 非空副本）→ 直接返回
+     * 2. 目标残留（断链、空目录、旧副本、同名文件）→ 先清理，避免 File exists
+     * 3. 依次尝试 符号链接 → 目录复制，每步都校验真实产物
+     * 4. 两者均失败 → 记录错误日志（安装主体已提交，不抛错制造「安装失败」假象）
+     */
     protected function createAssetSymlink(string $appId, string $appPath): void
     {
-        $assetsPath = $appPath.'/Assets';
-        if (! File::isDirectory($assetsPath)) {
+        $assetsPath = $this->resolveAssetsDirectory($appPath);
+        if ($assetsPath === null) {
+            // 应用本身不提供静态资源，无需发布
             return;
         }
 
         $publicPath = config('apps.public_path').'/'.$appId;
-        if (! File::isDirectory(dirname($publicPath))) {
-            File::makeDirectory(dirname($publicPath), 0755, true);
+        $publicRoot = dirname($publicPath);
+
+        if (! File::isDirectory($publicRoot)) {
+            File::makeDirectory($publicRoot, 0755, true);
         }
 
-        if (File::exists($publicPath)) {
+        // 已发布且可用：有效链接，或上次降级复制留下的非空副本
+        if ($this->isPublishedAssetsUsable($publicPath, $assetsPath)) {
             return;
         }
 
-        // Windows 环境下 symlink() 可能不可用，降级为目录复制
-        if (function_exists('symlink')) {
-            \symlink($assetsPath, $publicPath);
-        } else {
-            File::copyDirectory($assetsPath, $publicPath);
+        // 清理残留目标，避免 symlink/mkdir 抛 File exists
+        $this->cleanupAssetTarget($appId, $publicPath);
+
+        // 1) 优先符号链接：以「真实创建成功」为准，不以函数是否存在为准
+        if ($this->tryAssetSymlink($assetsPath, $publicPath, $appId)) {
+            return;
+        }
+
+        // symlink 失败可能留下残缺目标，清理后再复制
+        $this->cleanupAssetTarget($appId, $publicPath);
+
+        // 2) 降级目录复制：校验真实产物，不再忽略返回值
+        if ($this->copyAssetsDirectory($assetsPath, $publicPath, $appId)) {
+            return;
+        }
+
+        // 3) 均失败：安装主体已提交，只记录错误，避免误报「安装失败」造成混合状态
+        Log::error('应用静态资源发布失败：符号链接与目录复制均未成功', [
+            'app' => $appId,
+            'source' => $assetsPath,
+            'target' => $publicPath,
+            'symlink_disabled' => ! function_exists('symlink'),
+            'hint' => '检查 public/apps 目录属主与写权限，或核对 PHP 的 open_basedir / disable_functions 配置',
+        ]);
+    }
+
+    /**
+     * 解析应用静态资源目录
+     *
+     * Linux 文件系统区分大小写，包内目录名若为小写 assets，直接用 '/Assets' 探测会落空，
+     * 导致资源发布被静默跳过（Windows 开发机不受影响，故本地无法复现）。
+     */
+    protected function resolveAssetsDirectory(string $appPath): ?string
+    {
+        foreach (['Assets', 'assets'] as $name) {
+            $path = $appPath.'/'.$name;
+            if (File::isDirectory($path)) {
+                return $path;
+            }
+        }
+
+        // 兜底：大小写不敏感匹配一次
+        foreach (File::directories($appPath) as $dir) {
+            if (strcasecmp(basename($dir), 'Assets') === 0) {
+                return $dir;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 判断 public/apps/{appId} 是否已是可用的资源发布结果
+     */
+    protected function isPublishedAssetsUsable(string $publicPath, string $assetsPath): bool
+    {
+        if (\is_link($publicPath)) {
+            // 断链（源目录被删除或改名）不可用，需重建
+            return File::isDirectory($publicPath);
+        }
+
+        if (! File::isDirectory($publicPath)) {
+            return false;
+        }
+
+        // 降级复制的产物：源有文件而目标为空，说明上次复制失败，需重做
+        return count(File::allFiles($publicPath)) > 0
+            || count(File::allFiles($assetsPath)) === 0;
+    }
+
+    /**
+     * 清理 public/apps/{appId} 的残留目标（断链、目录、同名文件）
+     */
+    protected function cleanupAssetTarget(string $appId, string $publicPath): void
+    {
+        if (File::exists($publicPath) || \is_link($publicPath)) {
+            $this->removeAssetSymlink($appId);
+        }
+    }
+
+    /**
+     * 尝试创建资源符号链接，失败返回 false 交由上层降级
+     */
+    protected function tryAssetSymlink(string $assetsPath, string $publicPath, string $appId): bool
+    {
+        // 被 disable_functions 禁用时 function_exists 返回 false
+        if (! function_exists('symlink')) {
+            return false;
+        }
+
+        try {
+            // 抑制警告：成败由返回值 + is_link 双重判定，
+            // 避免全局错误处理器把 warning 转成 ErrorException 中断安装
+            if (@\symlink($assetsPath, $publicPath) && \is_link($publicPath)) {
+                return true;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('应用资源符号链接创建失败，降级为目录复制', [
+                'app' => $appId,
+                'target' => $publicPath,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+
+        Log::warning('应用资源符号链接创建失败，降级为目录复制', [
+            'app' => $appId,
+            'source' => $assetsPath,
+            'target' => $publicPath,
+        ]);
+
+        return false;
+    }
+
+    /**
+     * 降级方案：复制资源目录，并校验真实产物
+     */
+    protected function copyAssetsDirectory(string $assetsPath, string $publicPath, string $appId): bool
+    {
+        try {
+            File::ensureDirectoryExists($publicPath, 0755);
+
+            if (! File::isDirectory($publicPath)) {
+                Log::error('应用资源目录创建失败', [
+                    'app' => $appId,
+                    'target' => $publicPath,
+                ]);
+
+                return false;
+            }
+
+            // copyDirectory 在建目录失败或单个文件复制失败时返回 false（不抛异常）
+            if (File::copyDirectory($assetsPath, $publicPath) === false) {
+                Log::error('应用资源目录复制失败', [
+                    'app' => $appId,
+                    'source' => $assetsPath,
+                    'target' => $publicPath,
+                ]);
+
+                return false;
+            }
+
+            // 二次校验：源有文件但目标为空，说明复制未真正生效
+            if (count(File::allFiles($assetsPath)) > 0 && count(File::allFiles($publicPath)) === 0) {
+                Log::error('应用资源复制后目标目录为空', [
+                    'app' => $appId,
+                    'source' => $assetsPath,
+                    'target' => $publicPath,
+                ]);
+
+                return false;
+            }
+
+            return true;
+        } catch (\Throwable $e) {
+            Log::error('应用资源目录复制异常', [
+                'app' => $appId,
+                'source' => $assetsPath,
+                'target' => $publicPath,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
         }
     }
 
@@ -2387,6 +2572,9 @@ class AppInstallerService
             }
         } elseif (File::isDirectory($publicPath)) {
             File::deleteDirectory($publicPath);
+        } elseif (File::exists($publicPath)) {
+            // 同名普通文件残留（异常产物），一并清掉
+            @\unlink($publicPath);
         }
     }
 

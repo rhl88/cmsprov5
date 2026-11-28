@@ -1632,9 +1632,117 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     };
 
-    // 执行升级（下载升级包并安装）
-    function doUpgrade(appId, targetVersion) {
+    // ===== 升级包分步下载（断点续传） =====
+    // 复用市场分步接口(/api/admin/market/install/{appId}/*):prepare → chunk 循环 → finish;
+    // 下载完成后调 upgrade 接口,后端命中缓存包直接跳过下载进入校验部署
+    function updateLoadText(loadIdx, text) {
+        $('#layui-layer' + loadIdx).find('.layui-layer-content').text(text);
+    }
+
+    function postMarketStep(url, data) {
+        return new Promise(function(resolve, reject) {
+            $.ajax({
+                url: url, type: 'POST', data: data, dataType: 'json',
+                success: function(res) { resolve(res); },
+                error: function(xhr) {
+                    var msg = (xhr.responseJSON && xhr.responseJSON.message) || ('请求失败（HTTP ' + xhr.status + '）');
+                    reject(new Error(msg));
+                }
+            });
+        });
+    }
+
+    /**
+     * 分步下载升级包(断点续传):单片失败退避重试 3 次,断点失配自动从头重来。
+     * 返回 {ok:true} 下载完成;{fallback:true} 市场端不支持 Range,由 upgrade 接口自行下载。
+     */
+    async function downloadUpgradePackage(appId, version, onProgress) {
+        var res = await postMarketStep('/api/admin/market/install/' + appId + '/prepare-download', {version: version});
+        if (!res.success) throw new Error(res.message || '初始化下载失败');
+        if (res.ready) return {ok: true};
+        if (!res.range) return {fallback: true};
+
+        var total = Number(res.total);
+        if (!isFinite(total) || total <= 0) throw new Error('无法获取升级包大小，请重试');
+        var chunkSize = Number(res.chunk_size);
+        if (!isFinite(chunkSize) || chunkSize <= 0 || chunkSize > 8 * 1048576) chunkSize = 2 * 1048576;
+        var downloaded = Number(res.downloaded);
+        if (!isFinite(downloaded) || downloaded < 0) downloaded = 0;
+        // 刷新后重入:断点位置立即渲染,再从断点字节继续
+        onProgress && onProgress(Math.min(downloaded, total), total);
+
+        var retry = 0;
+        var delay = 1000;
+        while (true) {
+            if (downloaded >= total) {
+                var fin = await postMarketStep('/api/admin/market/install/' + appId + '/finish-download', {version: version});
+                if (fin.success) return {ok: true};
+                if (fin.resync) {
+                    // 包损坏已由服务端清除缓存:从头重下
+                    downloaded = 0;
+                    retry = 0; delay = 1000;
+                    onProgress && onProgress(0, total);
+                    continue;
+                }
+                if (typeof fin.downloaded === 'number' && isFinite(fin.downloaded) && fin.downloaded > downloaded) {
+                    downloaded = fin.downloaded;
+                }
+                throw new Error(fin.message || '升级包校验失败');
+            }
+            try {
+                var r = await postMarketStep('/api/admin/market/install/' + appId + '/download-chunk', {
+                    version: version,
+                    offset: downloaded,
+                    length: Math.min(chunkSize, total - downloaded),
+                    total: total
+                });
+                if (!r.success) {
+                    if (r.resync) {
+                        downloaded = 0;
+                        retry = 0; delay = 1000;
+                        onProgress && onProgress(0, total);
+                        continue;
+                    }
+                    // 网络中断留下的部分数据已落盘:以服务端返回的实际断点继续
+                    if (typeof r.downloaded === 'number' && isFinite(r.downloaded) && r.downloaded > downloaded) {
+                        downloaded = r.downloaded;
+                    }
+                    var err = new Error(r.message || '分片下载失败');
+                    if (r.http_code === 429) err.retryDelay = 5000;
+                    throw err;
+                }
+                downloaded = r.downloaded;
+                retry = 0; delay = 1000;
+                onProgress && onProgress(downloaded, total);
+            } catch (err) {
+                retry++;
+                if (retry > 3) {
+                    var percent = total > 0 ? Math.floor(downloaded / total * 100) : 0;
+                    throw new Error((err && err.message ? err.message : '下载失败')
+                        + '；已下载 ' + percent + '%，重试将从断点继续');
+                }
+                await new Promise(function(res2) { setTimeout(res2, (err && err.retryDelay) ? err.retryDelay * retry : delay); });
+                delay *= 2;
+            }
+        }
+    }
+
+    // 执行升级（升级包分步断点续传下载 + 安装部署）
+    async function doUpgrade(appId, targetVersion) {
         var loadIdx = layer.load(2, {content:'正在下载升级包 v' + targetVersion + '...', time:0});
+        try {
+            var result = await downloadUpgradePackage(appId, targetVersion, function(downloaded, total) {
+                var percent = total > 0 ? Math.floor(downloaded / total * 100) : 0;
+                updateLoadText(loadIdx, '正在下载升级包 v' + targetVersion + '（' + percent + '% · 支持断点续传）');
+            });
+            if (!(result && result.fallback)) {
+                updateLoadText(loadIdx, '升级包下载完成，正在部署 v' + targetVersion + '...');
+            }
+        } catch (e) {
+            layer.close(loadIdx);
+            layer.msg(e.message || '升级包下载失败', {icon:2});
+            return;
+        }
         $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
             layer.close(loadIdx);
             if (res.code === 0) {
@@ -1663,7 +1771,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
         runAutoUpgradeStep(ctx.appId, ctx.appName, versions, 0);
     }
 
-    function runAutoUpgradeStep(appId, appName, versions, step) {
+    async function runAutoUpgradeStep(appId, appName, versions, step) {
         if (step >= versions.length) {
             clearPendingUpdate(appId);
             markCheckItemUpgraded(appId, versions.length ? versions[versions.length - 1].version : '');
@@ -1675,6 +1783,21 @@ layui.use(['jquery', 'layer', 'form'], function(){
         }
         var targetVersion = versions[step].version;
         var loadIdx = layer.load(2, {content:'正在自动升级（' + (step + 1) + '/' + versions.length + '）到 v' + targetVersion + '...', time:0});
+        try {
+            var result = await downloadUpgradePackage(appId, targetVersion, function(downloaded, total) {
+                var percent = total > 0 ? Math.floor(downloaded / total * 100) : 0;
+                updateLoadText(loadIdx, '正在自动升级（' + (step + 1) + '/' + versions.length + '）到 v' + targetVersion + '（' + percent + '%）');
+            });
+            if (!(result && result.fallback)) {
+                updateLoadText(loadIdx, '升级包下载完成，正在部署 v' + targetVersion + '...');
+            }
+        } catch (e) {
+            layer.close(loadIdx);
+            layer.msg('自动升级在第 ' + (step + 1) + ' 步（v' + targetVersion + '）失败：' + (e.message || '下载失败'), {icon:2}, function() {
+                loadApps();
+            });
+            return;
+        }
         $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
             layer.close(loadIdx);
             if (res.code === 0) {

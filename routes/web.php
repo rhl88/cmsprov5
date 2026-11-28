@@ -517,6 +517,11 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         // 2.1.164 安装进度可视化：流式下载（NDJSON 真实字节进度）与安装前依赖预检
         Route::get('install/{appId}/download-stream', 'marketInstallDownloadStream');
         Route::post('install/{appId}/check-dependencies', 'marketInstallCheckDependencies');
+        // 断点续传分步下载：prepare 探测断点 → chunk 单片 Range 追加 → finish 校验落位；
+        // 市场端不支持 Range 时前端回退 download-stream,行为不变
+        Route::post('install/{appId}/prepare-download', 'marketInstallPrepareDownload');
+        Route::post('install/{appId}/download-chunk', 'marketInstallDownloadChunk');
+        Route::post('install/{appId}/finish-download', 'marketInstallFinishDownload');
         Route::get('categories', 'marketCategories');
         Route::get('home', 'marketHome');
         // 购买相关（系统级 API，远程调用 v5.cmspro.cn）

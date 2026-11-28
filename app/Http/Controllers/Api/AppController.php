@@ -237,6 +237,62 @@ class AppController extends Controller
     }
 
     /**
+     * 市场应用包分步下载初始化（断点续传）：付费校验 → 探测远端元信息与本地断点。
+     *
+     * 返回 range=false（旧版市场端不支持 Range）时前端回退 download-stream 原通道。
+     */
+    public function marketInstallPrepareDownload(string $appId, Request $request)
+    {
+        $purchaseCheck = $this->checkMarketPurchase($appId);
+        if ($purchaseCheck !== null) {
+            return response()->json($purchaseCheck);
+        }
+
+        $version = $this->sanitizeMarketVersion((string) $request->input('version', 'latest'));
+
+        return $this->cleanJsonResponse($this->marketService->preparePackageDownload($this->sanitizeMarketAppId($appId), $version));
+    }
+
+    /**
+     * 市场应用包分步下载单片：Range 请求追加写盘，断点以服务端 .tmp 实际大小为准。
+     */
+    public function marketInstallDownloadChunk(string $appId, Request $request)
+    {
+        $version = $this->sanitizeMarketVersion((string) $request->input('version', 'latest'));
+        $offset = (int) $request->input('offset', -1);
+        $length = (int) $request->input('length', 0);
+        $total = (int) $request->input('total', 0);
+        if ($offset < 0 || $length <= 0 || $total <= 0 || $length > 8 * 1048576) {
+            return $this->cleanJsonResponse(\App\Http\Responses\ApiResponse::error(50001, '分片参数无效'));
+        }
+
+        return $this->cleanJsonResponse($this->marketService->downloadPackageChunk($this->sanitizeMarketAppId($appId), $version, $offset, $length, $total));
+    }
+
+    /**
+     * 市场应用包分步下载收尾：校验 ZIP 有效性并落位为正式缓存包。
+     */
+    public function marketInstallFinishDownload(string $appId, Request $request)
+    {
+        $version = $this->sanitizeMarketVersion((string) $request->input('version', 'latest'));
+
+        return $this->cleanJsonResponse($this->marketService->finishPackageDownload($this->sanitizeMarketAppId($appId), $version));
+    }
+
+    /**
+     * 分步下载参数净化：appId 挡路径分隔符（防目录穿越），version 按既有口径净化。
+     */
+    protected function sanitizeMarketAppId(string $appId): string
+    {
+        return preg_replace('/[^0-9A-Za-z._\-]/', '', $appId);
+    }
+
+    protected function sanitizeMarketVersion(string $version): string
+    {
+        return preg_replace('/[^0-9A-Za-z.\-]/', '', $version) ?: 'latest';
+    }
+
+    /**
      * 市场安装依赖预检（2.1.164）：真正安装前独立校验依赖
      *
      * 从 10 分钟内的预下载缓存包解析 manifest 并执行依赖检查，返回结构化清单
