@@ -3100,20 +3100,18 @@ function runRewriteCheck(btn) {
     var rp = rewriteProbe;
     var baseDir = location.pathname.replace(/[^/]*$/, '');
     var result = document.getElementById('rewriteResult');
-    // 新一轮检测:清空上一轮结果(探测行/规则框/进入按钮逐项追加)
-    result.innerHTML = '<div style="font-size:13px;color:#86909c">正在在线检测伪静态与 404 响应展示…</div>';
+    // 新一轮检测:清空上一轮结果,渲染共享表格骨架(表头一次,探测行逐项追加)
+    result.innerHTML = '<div style="font-size:13px;color:#86909c">正在在线检测伪静态与 404 响应展示…</div>'
+        + '<table class="env-table rewrite-check-table"><thead><tr><th style="width:200px">检测项目</th><th>要求</th><th>当前</th><th>状态</th></tr></thead><tbody></tbody></table>';
 
     function renderRows(rows) {
         // rewrite-check-table:伪静态面板仅两行,tbody 高度自适应(区别于环境检测的 300px 滚动区)
-        var html = '<table class="env-table rewrite-check-table"><thead><tr><th style="width:200px">检测项目</th><th>要求</th><th>当前</th><th>状态</th></tr></thead><tbody>';
+        var tbody = result.querySelector('tbody');
         rows.forEach(function(row) {
             var tdClass = row.status === 'error' ? 'fail' : (row.status === 'warning' ? 'warn' : 'pass');
             var statusText = row.status === 'error' ? '&#10008; 未通过' : (row.status === 'warning' ? '! 警告' : '&#10004; 通过');
-            html += '<tr><td>' + escHtml(row.name) + '</td><td>' + escHtml(row.require) + '</td><td>' + escHtml(row.current) + '</td><td class="' + tdClass + '">' + statusText + '</td></tr>';
+            tbody.insertAdjacentHTML('beforeend', '<tr><td>' + escHtml(row.name) + '</td><td>' + escHtml(row.require) + '</td><td>' + escHtml(row.current) + '</td><td class="' + tdClass + '">' + statusText + '</td></tr>');
         });
-        html += '</tbody></table>';
-        // 追加而非覆盖:伪静态与 404 响应两行结果同屏展示
-        result.insertAdjacentHTML('beforeend', html);
     }
     function showRuleBox(ruleText, iisHint, isNginxPage) {
         var html = '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>未检测到伪静态生效：</strong><div style="margin:6px 0">请在站点伪静态配置中添加以下规则并重载 Web 服务' + (isNginxPage ? '' : '(当前返回的 404 页非典型 nginx 页,请按实际 Web 服务对照配置)') + ':</div><pre style="background:rgba(0,0,0,.06);padding:8px 10px;border-radius:4px;white-space:pre-wrap;user-select:all">' + escHtml(ruleText) + '</pre>' + (iisHint ? '<div style="margin-top:6px">' + escHtml(iisHint) + '</div>' : '') + '</div>';
