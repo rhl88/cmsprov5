@@ -1868,6 +1868,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 .result-area.success{background:rgba(0,180,42,.06);color:#00B42A}
 .result-area.fail{background:rgba(245,63,63,.06);color:#F53F3F}
 .version-card{border:1px solid #b5c8ff;background:rgba(22,93,255,.04);border-radius:6px;padding:12px 14px;font-size:13px;line-height:1.7;margin-top:10px}
+/* 版本卡「更新内容」折叠：默认仅显示一行，超出隐藏，点击整块区域展开/收起 */
+.changelog-wrap{margin-top:6px;color:#4e5969}
+.changelog-wrap .changelog-head{display:flex;align-items:center;justify-content:space-between}
+.changelog-wrap .changelog-body{overflow:hidden;max-height:1.7em}
+.changelog-wrap .changelog-body.expanded{max-height:2000px}
+.changelog-wrap .changelog-toggle{color:#165DFF;font-size:12px;white-space:nowrap;margin-left:8px;cursor:pointer;user-select:none}
+.changelog-wrap.clickable{cursor:pointer}
 .progress-list{list-style:none;margin-top:10px}
 .progress-list li{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid #e5e6eb;border-radius:4px;margin-bottom:6px;background:#fff;font-size:13px}
 .progress-list li .msg{color:#86909c;font-size:12px;margin-left:auto}
@@ -2313,15 +2320,38 @@ function fetchLatestVersion() {
         }
         latestVersionInfo = d;
         showResult('versionResult', 'success', '已获取最新版本 v' + d.version);
-        var changelogHtml = d.changelog ? escHtml(d.changelog).replace(/\n/g, '<br>') : '暂无更新说明';
+        var hasChangelog = d.changelog && String(d.changelog).trim() !== '';
+        var changelogHtml = hasChangelog ? escHtml(d.changelog).replace(/\n/g, '<br>') : '暂无更新说明';
         card.innerHTML =
             '<div><strong style="color:#165DFF;font-size:15px">CmsPro v' + escHtml(d.version) + '</strong>'
             + (d.build ? '<span style="color:#86909c;margin-left:8px">构建 ' + escHtml(d.build) + '</span>' : '')
             + '</div>'
             + (d.release_date ? '<div style="color:#86909c;margin-top:2px">发布时间：' + escHtml(d.release_date) + '</div>' : '')
             + '<div style="color:#86909c;margin-top:2px">PHP 要求：' + escHtml(d.require_php || '未标注') + '</div>'
-            + '<div style="margin-top:6px;color:#4e5969"><strong>更新内容：</strong><br>' + changelogHtml + '</div>';
+            + '<div class="changelog-wrap" id="changelogWrap">'
+            + '<div class="changelog-head"><strong>更新内容：</strong>'
+            + (hasChangelog ? '<span class="changelog-toggle" id="changelogToggle">展开 &#9660;</span>' : '')
+            + '</div>'
+            + '<div class="changelog-body" id="changelogBody">' + changelogHtml + '</div></div>';
         card.classList.remove('hidden');
+        // 「更新内容」默认折叠为一行：内容确有溢出时才允许点击展开（须在卡片可见后测量）
+        if (hasChangelog) {
+            var wrap = document.getElementById('changelogWrap');
+            var body = document.getElementById('changelogBody');
+            var toggle = document.getElementById('changelogToggle');
+            if (body.scrollHeight > body.clientHeight + 2) {
+                var expanded = false;
+                wrap.classList.add('clickable');
+                wrap.onclick = function() {
+                    expanded = !expanded;
+                    body.classList.toggle('expanded', expanded);
+                    toggle.textContent = expanded ? '收起 ▲' : '展开 ▼';
+                };
+            } else {
+                // 不足一行无溢出：隐藏展开标识，保持纯展示
+                toggle.style.display = 'none';
+            }
+        }
         // 自动开始下载并部署程序包，无需手动点击
         startProgramDeploy();
     })
