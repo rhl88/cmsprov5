@@ -628,6 +628,37 @@ function verifyHttpsCa(): array
     return ['state' => 'network', 'detail' => $error];
 }
 
+// Web 服务类型识别(伪静态检测门槛与探测引导共用)
+function webserverType(): string
+{
+    $software = trim((string) ($_SERVER['SERVER_SOFTWARE'] ?? ''));
+    $lower = strtolower($software);
+    if (str_contains($lower, 'litespeed')) {
+        return 'litespeed';
+    }
+    if (str_contains($lower, 'apache')) {
+        return 'apache';
+    }
+    if (str_contains($lower, 'nginx')) {
+        return 'nginx';
+    }
+    if ($lower !== '' && (str_contains($lower, 'iis') || str_contains($lower, 'microsoft'))) {
+        return 'iis';
+    }
+    return 'unknown';
+}
+
+// 伪静态与 404 响应实测是否已通过(浏览器实测通过后由前端调用 action 写入标记)。
+// Apache/LiteSpeed 自动读取程序包内置 public/.htaccess,伪静态开箱即用,恒为已通过。
+function rewriteCheckPassed(): bool
+{
+    if (in_array(webserverType(), ['apache', 'litespeed'], true)) {
+        return true;
+    }
+
+    return is_file(STORAGE_PATH . '/rewrite_check.pass');
+}
+
 function checkEnvironment()
 {
     $errors = [];
@@ -823,19 +854,9 @@ function checkEnvironment()
     // 私有配置，因此把探测交给浏览器：对随机路径发起与访客完全一致的真实请求，判定
     // ①未知请求是否被转交 PHP（伪静态生效）②PHP 的 404 响应是否被 error_page /
     // fastcgi_intercept_errors 拦截（应用的自定义 404 页会被服务器原始 404 页替换）。
+    // 实测未通过时步骤 3（安装配置）被服务端强制锁定，修正配置后方可继续。
     $serverSoftware = trim((string) ($_SERVER['SERVER_SOFTWARE'] ?? ''));
-    $softwareLower = strtolower($serverSoftware);
-    if (str_contains($softwareLower, 'litespeed')) {
-        $webserver = 'litespeed';
-    } elseif (str_contains($softwareLower, 'apache')) {
-        $webserver = 'apache';
-    } elseif (str_contains($softwareLower, 'nginx')) {
-        $webserver = 'nginx';
-    } elseif ($softwareLower !== '' && (str_contains($softwareLower, 'iis') || str_contains($softwareLower, 'microsoft'))) {
-        $webserver = 'iis';
-    } else {
-        $webserver = 'unknown';
-    }
+    $webserver = webserverType();
 
     if ($webserver === 'apache' || $webserver === 'litespeed') {
         $items[] = ['name' => 'Web 服务', 'require' => '—', 'current' => $serverSoftware !== '' ? $serverSoftware : '未识别', 'status' => 'success'];
@@ -843,7 +864,7 @@ function checkEnvironment()
     } else {
         $items[] = ['name' => 'Web 服务', 'require' => '—', 'current' => $serverSoftware !== '' ? $serverSoftware : '未识别', 'status' => $serverSoftware !== '' ? 'success' : 'warning'];
         if ($serverSoftware !== '') {
-            $warnings[] = '伪静态与 404 响应展示需要在线实测（点击重新检测后由浏览器自动完成）';
+            $warnings[] = '伪静态与 404 响应展示需要在线实测（点击重新检测后由浏览器自动完成），实测通过前无法进入安装配置';
         }
     }
 
@@ -2168,6 +2189,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
+    // 浏览器实测伪静态与 404 响应均通过后由前端调用,写入标记解锁安装配置(步骤 3)。
+    // 标记仅为安装引导用途(伪造只影响安装者自身的站点),不构成安全边界。
+    if (isset($_POST['rewrite_check_pass'])) {
+        @file_put_contents(STORAGE_PATH . '/rewrite_check.pass', date('Y-m-d H:i:s'));
+        echo json_encode(['success' => true]);
+        exit;
+    }
+
     // 在线下载 CA 证书（环境检测提示 HTTPS 证书验证失败时，引导配置 php.ini 实现系统级一劳永逸）
     if (isset($_POST['download_ca_cert'])) {
         header('Content-Type: application/json; charset=utf-8');
@@ -2314,11 +2343,20 @@ if (file_exists($installMdPath)) {
 }
 
 $currentStep = 1;
+$rewriteGate = false;
 if ($installResult !== null) {
     $currentStep = 4;
 } elseif (isset($_GET['step'])) {
     $currentStep = max(1, min(4, (int)$_GET['step']));
+    // 伪静态与 404 响应实测未通过(或未完成)时,强制停留在环境检测步骤:
+    // Web 层缺少伪静态或站点配置了 error_page 404 / fastcgi_intercept_errors 时,
+    // 安装后所有未知页面的 404 都会显示为服务器原始错误页,必须在安装前修正
+    if ($currentStep >= 3 && !rewriteCheckPassed()) {
+        $currentStep = 2;
+        $rewriteGate = true;
+    }
 }
+$rewriteGate = $rewriteGate ?? false;
 
 $detectedUrl = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http')
     . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost');
@@ -2483,6 +2521,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 
 <div class="panel <?php echo $currentStep === 2 ? 'active' : ''; ?>" id="step2">
 <div class="section-title">环境检测</div>
+<?php if ($rewriteGate): ?>
+<div class="warning-box" style="background:rgba(255,125,0,.06);border-color:rgba(255,125,0,.2);color:#7a4a00">
+<strong>伪静态与 404 响应实测未通过：</strong>Web 层缺少伪静态，或站点配置拦截了应用的 404 响应。修正前无法进入安装配置——请点击「重新检测」查看在线实测结果与处理建议，修正站点配置后重新检测通过即可继续。
+</div>
+<?php endif; ?>
+<div class="section-title">环境检测</div>
 <table class="env-table" id="envCheckTable">
 <thead><tr><th style=" width: 200px;">检测项目</th><th>要求</th><th>当前</th><th>状态</th></tr></thead>
 <tbody>
@@ -2548,7 +2592,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 $vendorAutoload = ROOT_PATH . '/vendor/autoload.php';
 $composerMissing = !file_exists($vendorAutoload);
 ?>
-<?php if ($composerMissing || !empty($envCheck['errors'])): ?>
+<?php if ($composerMissing || !empty($envCheck['errors']) || $rewriteGate): ?>
 <button class="btn btn-primary disabled">环境检测未通过</button>
 <button type="button" class="btn btn-default" style="margin-left:8px" onclick="recheckEnv()">重新检测</button>
 <?php else: ?>
@@ -2990,9 +3034,20 @@ function recheckEnv() {
                     return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
                     .then(function(r2) { return r2.text().then(function(b2) {
                         var pass = b2.indexOf('CMS404-PROBE-OK') !== -1;
-                        probeAppend('404 响应', '展示应用的自定义 404 页', pass
-                            ? '正常(PHP 404 响应未被站点配置拦截)'
-                            : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors)：应用页面的 404 提示将显示为服务器原始 404 页,请注释站点配置中的 error_page 404 或关闭 fastcgi_intercept_errors', pass ? 'success' : 'warning');
+                        if (pass) {
+                            probeAppend('404 响应', '展示应用的自定义 404 页', '正常(PHP 404 响应未被站点配置拦截)', 'success');
+                            // 两项实测均通过:写入通过标记(解锁安装配置步骤)并恢复「下一步」
+                            var p3 = new URLSearchParams();
+                            p3.append('rewrite_check_pass', '1');
+                            fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p3})
+                            .then(function() {
+                                var right = document.querySelector('#step2 .actions .actions-right');
+                                if (right) right.innerHTML = '<a href="?step=3" class="btn btn-primary">下一步</a>';
+                            });
+                            return;
+                        }
+                        probeAppend('404 响应', '展示应用的自定义 404 页', '被站点配置拦截(error_page 404 / fastcgi_intercept_errors)：应用页面的 404 提示将显示为服务器原始 404 页,请注释站点配置中的 error_page 404 后点击重新检测', 'error');
+                        probeBlockActions();
                     })});
                 });
             })
