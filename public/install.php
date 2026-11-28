@@ -2197,6 +2197,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
+    // 实测未通过时清除历史通过标记:伪静态规则被删除/改动后,旧标记会让面板
+    // 呈现「已通过」假象且安装配置步骤保持解锁,必须同步回收。
+    if (isset($_POST['rewrite_check_fail'])) {
+        @unlink(STORAGE_PATH . '/rewrite_check.pass');
+        echo json_encode(['success' => true]);
+        exit;
+    }
+
     // 在线下载 CA 证书（环境检测提示 HTTPS 证书验证失败时，引导配置 php.ini 实现系统级一劳永逸）
     if (isset($_POST['download_ca_cert'])) {
         header('Content-Type: application/json; charset=utf-8');
@@ -2606,13 +2614,9 @@ $composerMissing = !file_exists($vendorAutoload);
 <strong>伪静态与 404 响应实测未通过：</strong>Web 层缺少伪静态，或站点配置拦截了应用的 404 响应。实测通过前无法进入安装配置——请按下方检测结果修正站点配置(伪静态规则 / 注释 error_page 404),然后点击「重新检测」。
 </div>
 <?php endif; ?>
-<?php if (rewriteCheckPassed()): ?>
-<div class="warning-box" style="background:rgba(0,180,42,.06);border-color:rgba(0,180,42,.2);color:#0a7d43">
 <?php if (webserverType() === 'apache' || webserverType() === 'litespeed'): ?>
+<div class="warning-box" style="background:rgba(0,180,42,.06);border-color:rgba(0,180,42,.2);color:#0a7d43">
 <strong>✓ Apache/LiteSpeed 环境：</strong>自动读取程序包内置 public/.htaccess，伪静态开箱即用，无需手动配置。
-<?php else: ?>
-<strong>✓ 在线实测已通过：</strong>未知请求已正确转交 PHP，应用的 404 页可正常展示。
-<?php endif; ?>
 </div>
 <div class="actions">
 <a href="?step=2" class="btn btn-default">上一步</a>
@@ -2620,13 +2624,15 @@ $composerMissing = !file_exists($vendorAutoload);
 </div>
 <?php else: ?>
 <div style="font-size:13px;color:#4e5969;line-height:1.8;margin-bottom:14px">
-伪静态缺失将导致站点所有页面无法访问(显示服务器 404 页);站点配置拦截 PHP 的 404 响应(error_page 404 / fastcgi_intercept_errors)会导致应用的自定义 404 页显示为服务器原始错误页。点击下方按钮,由浏览器发起与访客完全一致的请求在线实测。
+伪静态缺失将导致站点所有页面无法访问(显示服务器 404 页);站点配置拦截 PHP 的 404 响应(error_page 404 / fastcgi_intercept_errors)会导致应用的自定义 404 页显示为服务器原始错误页。进入本页面时由浏览器自动发起与访客完全一致的请求在线实测,结果实时反映当前配置状态。
 </div>
-<button type="button" class="btn btn-primary" onclick="runRewriteCheck(this)">开始在线检测</button>
-<div id="rewriteResult" style="margin-top:14px"></div>
+<div id="rewriteResult"><div style="font-size:13px;color:#86909c">正在在线检测伪静态与 404 响应展示…(由浏览器自动执行,与访客路径一致)</div></div>
 <div class="actions" style="margin-top:14px">
 <a href="?step=2" class="btn btn-default">上一步</a>
 </div>
+<?php if ($currentStep === 3): ?>
+<script>(function() { runRewriteCheck(null); })();</script>
+<?php endif; ?>
 <?php endif; ?>
 </div>
 
@@ -3013,11 +3019,13 @@ function recheckEnv() {
 // ===== 伪静态检测步骤:浏览器在线实测 =====
 // 探测数据由服务端渲染时注入(env_check 同源生成):随机探测路径、Web 服务识别与规则文本。
 // Apache/LiteSpeed 环境 rewriteProbe.skip=true 且面板直接呈现「自动生效」,不会走到本函数。
+// 面板每次进入(step3 激活)都自动实测一次:结果实时反映当前伪静态配置,
+// 通过则写入标记(解锁安装配置),失败则清除标记(锁定恢复,防止历史标记造成「已通过」假象)。
 var rewriteProbe = <?php echo json_encode($envCheck['rewrite_probe'] ?? ['skip' => true, 'probe_path' => '', 'nginx_rule' => '', 'software' => '', 'webserver' => 'unknown', 'iis_hint' => '']); ?>;
 
 function runRewriteCheck(btn) {
-    btn.disabled = true;
-    btn.textContent = '检测中...';
+    var manual = !!btn;
+    if (manual) { btn.disabled = true; btn.textContent = '检测中...'; }
     var rp = rewriteProbe;
     var baseDir = location.pathname.replace(/[^/]*$/, '');
     var result = document.getElementById('rewriteResult');
@@ -3036,8 +3044,12 @@ function runRewriteCheck(btn) {
         var html = '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>未检测到伪静态生效：</strong><div style="margin:6px 0">请在站点伪静态配置中添加以下规则并重载 Web 服务' + (isNginxPage ? '' : '(当前返回的 404 页非典型 nginx 页,请按实际 Web 服务对照配置)') + ':</div><pre style="background:rgba(0,0,0,.06);padding:8px 10px;border-radius:4px;white-space:pre-wrap;user-select:all">' + escHtml(ruleText) + '</pre>' + (iisHint ? '<div style="margin-top:6px">' + escHtml(iisHint) + '</div>' : '') + '</div>';
         result.insertAdjacentHTML('beforeend', html);
     }
+    function showRetryButton() {
+        result.insertAdjacentHTML('beforeend', '<div style="margin-top:10px"><button type="button" class="btn btn-primary" onclick="runRewriteCheck(null)">重新检测</button></div>');
+    }
     function unlock() {
-        result.insertAdjacentHTML('beforeend', '<div class="actions"><a href="?step=2" class="btn btn-default">上一步</a><div class="actions-right"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div></div>');
+        result.insertAdjacentHTML('beforeend', '<div class="actions" style="margin-top:14px"><a href="?step=2" class="btn btn-default">上一步</a><div class="actions-right"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div></div>');
+        if (manual) { btn.textContent = '检测通过'; }
     }
 
     // 探测 1:伪静态。随机路径若被转交 PHP,响应必带 X-Powered-By(fastcgi 输出);
@@ -3062,8 +3074,12 @@ function runRewriteCheck(btn) {
             renderRows(rows);
             if (!ok1) {
                 showRuleBox(rp.nginx_rule, rp.webserver === 'iis' ? rp.iis_hint : '', isNginxPage);
-                btn.disabled = false;
-                btn.textContent = '重新检测';
+                // 实测未通过:清除历史通过标记,恢复服务端锁定(防止旧标记造成「已通过」假象)
+                var pf = new URLSearchParams();
+                pf.append('rewrite_check_fail', '1');
+                fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:pf});
+                showRetryButton();
+                if (manual) { btn.disabled = false; btn.textContent = '重新检测'; }
                 return;
             }
 
@@ -3079,8 +3095,11 @@ function runRewriteCheck(btn) {
                     : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors),应用的自定义 404 页将显示为服务器原始错误页。请注释站点配置中的 error_page 404 后重新检测'}];
                 renderRows(rows2);
                 if (!pass) {
-                    btn.disabled = false;
-                    btn.textContent = '重新检测';
+                    var pf2 = new URLSearchParams();
+                    pf2.append('rewrite_check_fail', '1');
+                    fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:pf2});
+                    showRetryButton();
+                    if (manual) { btn.disabled = false; btn.textContent = '重新检测'; }
                     return;
                 }
                 // 两项实测均通过:写入通过标记(服务端据此解锁安装配置步骤)
@@ -3088,7 +3107,6 @@ function runRewriteCheck(btn) {
                 p3.append('rewrite_check_pass', '1');
                 fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p3})
                 .then(function() {
-                    btn.textContent = '检测通过';
                     unlock();
                 });
             })});
@@ -3096,8 +3114,7 @@ function runRewriteCheck(btn) {
     })
     .catch(function() {
         renderRows([{name: '伪静态', require: '已配置', current: '探测请求失败(网络异常),请人工确认', status: 'warning'}]);
-        btn.disabled = false;
-        btn.textContent = '重新检测';
+        showRetryButton();
     });
 }
 
