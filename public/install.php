@@ -3122,9 +3122,14 @@ function runRewriteCheck(btn) {
         if (retryBtn) { retryBtn.disabled = false; retryBtn.textContent = '重新检测'; }
     }
     function unlock() {
-        // 仅追加「进入安装配置」按钮;面板底部已有「上一步/检测通过」操作行,不再重复
-        result.insertAdjacentHTML('beforeend', '<div style="margin-top:14px"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div>');
-        if (retryBtn) { retryBtn.textContent = '检测通过'; retryBtn.disabled = true; }
+        // 检测通过:右下角原「重新检测」按钮替换为「进入安装配置」
+        if (retryBtn) {
+            var enter = document.createElement('a');
+            enter.href = '?step=4';
+            enter.className = 'btn btn-primary';
+            enter.textContent = '进入安装配置';
+            retryBtn.parentNode.replaceChild(enter, retryBtn);
+        }
     }
     function showApacheFail(g) {
         var html = '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>' + escHtml(g.message || '自动生成 .htaccess 失败') + '</strong></div>';
