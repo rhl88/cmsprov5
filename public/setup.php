@@ -1289,6 +1289,13 @@ function chunkProgressSteps(string $context, string $message): array
  */
 function finishChunkedDownload(string $context, string $targetFile, string $tmpFile, int $total): array
 {
+    // 幂等完成态：收尾曾被中断但正式包已完整落位(或重复收尾)时,直接确认完成,
+    // 避免旧版前端因响应缺 downloaded 而重试、触发 resync 从头重下
+    if (is_file($targetFile) && (int) filesize($targetFile) === $total && isZipFileValid($targetFile)) {
+        return ['success' => true, 'finished' => true, 'downloaded' => $total,
+            'size' => $total, 'message' => '下载完成'];
+    }
+
     clearstatcache(true, $tmpFile);
     $size = is_file($tmpFile) ? (int) filesize($tmpFile) : 0;
     if ($size !== $total) {
@@ -1684,8 +1691,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $contextName = $_POST['context'] ?? '';
         $targetFile = $target['target'];
 
-        // 已有有效完整包：直接复用（口径与整体下载通道一致）
+        // 已有有效完整包：直接复用（口径与整体下载通道一致）；顺手清理残留的分片临时文件
         if (isZipFileValid($targetFile)) {
+            @unlink($targetFile . '.tmp');
             echo json_encode(['success' => true, 'ready' => true, 'message' => '文件已存在，直接复用']);
             exit;
         }
