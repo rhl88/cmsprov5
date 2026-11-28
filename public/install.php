@@ -2484,6 +2484,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 .env-table thead,.env-table tbody,.env-table tr{display:table;width:100%;table-layout:fixed}
 .env-table thead{display:table;width:calc(100% - 0px)}
 .env-table tbody{display:block;height:300px;overflow-y:auto}
+/* 伪静态检测面板:仅两行,tbody 高度自适应,不套用 300px 滚动区 */
+.rewrite-check-table tbody{height:auto;overflow:visible}
 .env-table th,.env-table td{padding:10px 14px;border:1px solid #e5e6eb;text-align:left;font-size:13px}
 .env-table th{background:#f7f8fa;font-weight:500}
 .env-table td.pass{color:#00B42A;font-weight:500}
@@ -3098,7 +3100,8 @@ function runRewriteCheck(btn) {
     var result = document.getElementById('rewriteResult');
 
     function renderRows(rows) {
-        var html = '<table class="env-table"><thead><tr><th style="width:200px">检测项目</th><th>要求</th><th>当前</th><th>状态</th></tr></thead><tbody>';
+        // rewrite-check-table:伪静态面板仅两行,tbody 高度自适应(区别于环境检测的 300px 滚动区)
+        var html = '<table class="env-table rewrite-check-table"><thead><tr><th style="width:200px">检测项目</th><th>要求</th><th>当前</th><th>状态</th></tr></thead><tbody>';
         rows.forEach(function(row) {
             var tdClass = row.status === 'error' ? 'fail' : (row.status === 'warning' ? 'warn' : 'pass');
             var statusText = row.status === 'error' ? '&#10008; 未通过' : (row.status === 'warning' ? '! 警告' : '&#10004; 通过');
@@ -3116,8 +3119,9 @@ function runRewriteCheck(btn) {
         if (retryBtn) { retryBtn.disabled = false; retryBtn.textContent = '重新检测'; }
     }
     function unlock() {
-        result.insertAdjacentHTML('beforeend', '<div class="actions" style="margin-top:14px"><a href="?step=2" class="btn btn-default">上一步</a><div class="actions-right"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div></div>');
-        if (manual) { btn.textContent = '检测通过'; }
+        // 仅追加「进入安装配置」按钮;面板底部已有「上一步/检测通过」操作行,不再重复
+        result.insertAdjacentHTML('beforeend', '<div style="margin-top:14px"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div>');
+        if (retryBtn) { retryBtn.textContent = '检测通过'; retryBtn.disabled = true; }
     }
     function showApacheFail(g) {
         var html = '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>' + escHtml(g.message || '自动生成 .htaccess 失败') + '</strong></div>';
@@ -3239,8 +3243,8 @@ function runRewriteCheck(btn) {
             probe404Check();
         });
     })
-    .catch(function() {
-        renderRows([{name: '伪静态', require: '已配置', current: '探测请求失败(网络异常),请人工确认', status: 'warning'}]);
+    .catch(function(e) {
+        renderRows([{name: '伪静态', require: '已配置', current: '探测请求失败:' + (e && e.message ? e.message : '网络异常') + ',请点击右下角「重新检测」重试', status: 'warning'}]);
         showRetryButton();
     });
 }
