@@ -3093,8 +3093,8 @@ function recheckEnv() {
 var rewriteProbe = <?php echo json_encode($envCheck['rewrite_probe'] ?? ['skip' => true, 'probe_path' => '', 'nginx_rule' => '', 'software' => '', 'webserver' => 'unknown', 'iis_hint' => '']); ?>;
 
 function runRewriteCheck(btn) {
-    var manual = !!btn;
-    if (manual) { btn.disabled = true; btn.textContent = '检测中...'; }
+    var retryBtn = document.getElementById('rewriteRetryBtn');
+    if (retryBtn) { retryBtn.disabled = true; retryBtn.textContent = '检测中...'; }
     var rp = rewriteProbe;
     var baseDir = location.pathname.replace(/[^/]*$/, '');
     var result = document.getElementById('rewriteResult');
@@ -3159,6 +3159,7 @@ function runRewriteCheck(btn) {
                 pf2.append('rewrite_check_fail', '1');
                 fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:pf2});
                 showRetryButton();
+                if (manual) { btn.disabled = false; btn.textContent = '重新检测'; }
             }
         })});
     }
