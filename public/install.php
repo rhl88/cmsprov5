@@ -628,6 +628,41 @@ function verifyHttpsCa(): array
     return ['state' => 'network', 'detail' => $error];
 }
 
+// Apache/LiteSpeed 伪静态模板(与 setup.php 同款,CMSPro 标准 Apache 规则)。
+// Apache 每次请求都会读取 .htaccess,写入后立即生效,无需重载 Web 服务。
+define('HTACCESS_TEMPLATE', <<<'HTACCESS'
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # 保留 Authorization 头（部分 Apache + CGI 组合会丢弃）
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # 禁止访问隐藏文件（允许 .well-known）
+    RewriteRule (^|/)\.well-known - [L]
+    RewriteRule (^|/)\. - [F,L]
+
+    # 上传目录禁止执行 PHP
+    RewriteRule ^(public/)?[Uu]ploads/.*\.php$ - [F,L]
+
+    # Laravel URL 重写（所有其余请求转发到 index.php）
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^ index.php [L,QSA]
+</IfModule>
+
+# --------------------------
+# 静态资源长期缓存（30 天）
+# --------------------------
+<IfModule mod_expires.c>
+    <FilesMatch "\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$">
+        ExpiresActive On
+        ExpiresDefault "access plus 30 days"
+    </FilesMatch>
+</IfModule>
+
+HTACCESS);
+
 // Web 服务类型识别(伪静态检测门槛与探测引导共用)
 function webserverType(): string
 {
@@ -2199,9 +2234,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     // 实测未通过时清除历史通过标记:伪静态规则被删除/改动后,旧标记会让面板
     // 呈现「已通过」假象且安装配置步骤保持解锁,必须同步回收。
+    // 实测未通过时清除历史通过标记:伪静态规则被删除/改动后,旧标记会让面板
+    // 呈现「已通过」假象且安装配置步骤保持解锁,必须同步回收。
     if (isset($_POST['rewrite_check_fail'])) {
         @unlink(STORAGE_PATH . '/rewrite_check.pass');
         echo json_encode(['success' => true]);
+        exit;
+    }
+
+    // Apache/LiteSpeed 伪静态自动生成:将 CMSPro 标准 Apache 规则写入运行目录 .htaccess。
+    // Apache 每次请求都会读取 .htaccess,写入后立即生效,无需重载 Web 服务。
+    // 幂等:已存在时跳过写入(不覆盖人工配置),仅返回内容供前端展示。
+    if (isset($_POST['generate_htaccess'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        $htaccessPath = __DIR__ . '/.htaccess';
+        $created = false;
+        if (!is_file($htaccessPath)) {
+            $written = @file_put_contents($htaccessPath, HTACCESS_TEMPLATE);
+            if ($written === false) {
+                echo json_encode(['success' => false, 'message' => '无法写入 .htaccess，请检查站点运行目录的写入权限']);
+                exit;
+            }
+            $created = true;
+        }
+
+        echo json_encode([
+            'success' => true,
+            'created' => $created,
+            'path' => str_replace('\\', '/', $htaccessPath),
+            'content' => HTACCESS_TEMPLATE,
+        ]);
         exit;
     }
 
@@ -3051,6 +3113,57 @@ function runRewriteCheck(btn) {
         result.insertAdjacentHTML('beforeend', '<div class="actions" style="margin-top:14px"><a href="?step=2" class="btn btn-default">上一步</a><div class="actions-right"><a href="?step=4" class="btn btn-primary">进入安装配置</a></div></div>');
         if (manual) { btn.textContent = '检测通过'; }
     }
+    function showApacheFail(g) {
+        var html = '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634"><strong>' + escHtml(g.message || '自动生成 .htaccess 失败') + '</strong></div>';
+        result.insertAdjacentHTML('beforeend', html);
+    }
+    function showApacheHtaccessStillFail(g) {
+        var html = '<div class="warning-box" style="background:rgba(245,63,63,.06);border-color:rgba(245,63,63,.2);color:#cb2634">'
+            + '<strong>已自动生成 .htaccess 伪静态文件(' + escHtml(g.path || '运行目录') + ')但仍未生效：</strong>'
+            + '<div style="margin:6px 0">请依次检查：① 站点文档根目录是否为本目录 ② Apache 的 AllowOverride 是否为 All ③ mod_rewrite 模块是否启用。以下为已写入的 .htaccess 内容，可人工核对：</div>'
+            + '<pre style="background:rgba(0,0,0,.06);padding:8px 10px;border-radius:4px;white-space:pre-wrap;user-select:all;max-height:260px;overflow:auto">' + escHtml(g.content || '') + '</pre></div>';
+        result.insertAdjacentHTML('beforeend', html);
+    }
+    // 探测 2:PHP 返回确定的 404 状态与标记内容,若标记被服务器替换即识别
+    // error_page 404 / fastcgi_intercept_errors 的拦截配置。
+    // 通过 → 写入通过标记并解锁安装配置;失败 → 清除标记并给出处置建议。
+    function probe404Check() {
+        var p2 = new URLSearchParams();
+        p2.append('probe404', '1');
+        return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
+        .then(function(r2) { return r2.text().then(function(b2) {
+            var pass = b2.indexOf('CMS404-PROBE-OK') !== -1;
+            var rows2 = [{name: '404 响应', require: '展示应用的自定义 404 页', status: pass ? 'success' : 'error', current: pass
+                ? '正常(PHP 404 响应未被站点配置拦截)'
+                : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors),应用的自定义 404 页将显示为服务器原始错误页。请注释站点配置中的 error_page 404 后点击重新检测'}];
+            renderRows(rows2);
+            if (pass) {
+                var p3 = new URLSearchParams();
+                p3.append('rewrite_check_pass', '1');
+                fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p3})
+                .then(function() {
+                    unlock();
+                });
+            } else {
+                var pf2 = new URLSearchParams();
+                pf2.append('rewrite_check_fail', '1');
+                fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:pf2});
+                showRetryButton();
+            }
+        })});
+    }
+    function restoreRetry() {
+        showRetryButton();
+        if (manual) { btn.disabled = false; btn.textContent = '重新检测'; }
+    }
+    // Apache:确保运行目录存在 .htaccess(幂等:已存在则跳过写入,不覆盖人工配置)。
+    // 伪静态生效场景下静默补齐缺失文件(用户误删后的自愈),不阻塞流程。
+    function ensureApacheHtaccess() {
+        var pg = new URLSearchParams();
+        pg.append('generate_htaccess', '1');
+        return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:pg})
+        .then(function(r) { return r.json(); });
+    }
 
     // 探测 1:伪静态。随机路径若被转交 PHP,响应必带 X-Powered-By(fastcgi 输出);
     // 返回 nginx 签名的原始 404 页则说明伪静态未生效。
@@ -3072,44 +3185,52 @@ function runRewriteCheck(btn) {
                 rows.push({name: '伪静态', require: '已配置', current: '无法自动判定(响应非典型),请人工确认', status: 'error'});
             }
             renderRows(rows);
+
+            // ===== 按 Web 服务分流 =====
+            if (ok1 && (rp.webserver === 'apache' || rp.webserver === 'litespeed')) {
+                // 生效场景下静默补齐缺失的 .htaccess(用户误删后的自愈),不阻塞流程
+                ensureApacheHtaccess();
+                probe404Check();
+                return;
+            }
             if (!ok1) {
-                showRuleBox(rp.nginx_rule, rp.webserver === 'iis' ? rp.iis_hint : '', isNginxPage);
-                // 实测未通过:清除历史通过标记,恢复服务端锁定(防止旧标记造成「已通过」假象)
-                var pf = new URLSearchParams();
-                pf.append('rewrite_check_fail', '1');
-                fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:pf});
-                showRetryButton();
-                if (manual) { btn.disabled = false; btn.textContent = '重新检测'; }
+                if (rp.webserver === 'apache' || rp.webserver === 'litespeed') {
+                    // Apache:自动生成 .htaccess 后立即重新探测(Apache 每请求读取 .htaccess,无需重载)
+                    result.innerHTML = '<div style="font-size:13px;color:#4e5969">伪静态未生效,正在自动生成 .htaccess 伪静态文件...</div>';
+                    ensureApacheHtaccess()
+                    .then(function(g) {
+                        if (!g.success) {
+                            renderRows(rows);
+                            showApacheFail(g);
+                            restoreRetry();
+                            return;
+                        }
+                        return fetch(baseDir + rp.probe_path, {cache: 'no-store'})
+                        .then(function(r4) {
+                            var powered4 = r4.headers.get('X-Powered-By') || '';
+                            if (powered4 !== '') {
+                                renderRows([{name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已生效(已自动生成 .htaccess 伪静态文件)', status: 'success'}]);
+                                probe404Check();
+                                return;
+                            }
+                            renderRows([{name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已自动生成 .htaccess 但仍未生效', status: 'error'}]);
+                            showApacheHtaccessStillFail(g);
+                            restoreRetry();
+                        });
+                    });
+                    return;
+                }
+                if (isNginxPage) {
+                    showRuleBox(rp.nginx_rule, '', true);
+                } else {
+                    showRuleBox(rp.nginx_rule, rp.webserver === 'iis' ? rp.iis_hint : '', isNginxPage);
+                }
+                restoreRetry();
                 return;
             }
 
-            // 探测 2:PHP 返回确定的 404 状态与标记内容,若标记被服务器替换即识别
-            // error_page 404 / fastcgi_intercept_errors 的拦截配置
-            var p2 = new URLSearchParams();
-            p2.append('probe404', '1');
-            fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
-            .then(function(r2) { return r2.text().then(function(b2) {
-                var pass = b2.indexOf('CMS404-PROBE-OK') !== -1;
-                var rows2 = [{name: '404 响应', require: '展示应用的自定义 404 页', status: pass ? 'success' : 'error', current: pass
-                    ? '正常(PHP 404 响应未被站点配置拦截)'
-                    : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors),应用的自定义 404 页将显示为服务器原始错误页。请注释站点配置中的 error_page 404 后重新检测'}];
-                renderRows(rows2);
-                if (!pass) {
-                    var pf2 = new URLSearchParams();
-                    pf2.append('rewrite_check_fail', '1');
-                    fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:pf2});
-                    showRetryButton();
-                    if (manual) { btn.disabled = false; btn.textContent = '重新检测'; }
-                    return;
-                }
-                // 两项实测均通过:写入通过标记(服务端据此解锁安装配置步骤)
-                var p3 = new URLSearchParams();
-                p3.append('rewrite_check_pass', '1');
-                fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p3})
-                .then(function() {
-                    unlock();
-                });
-            })});
+            // 非 Apache 环境(nginx/IIS/未知):伪静态已生效,继续探测 2
+            probe404Check();
         });
     })
     .catch(function() {
