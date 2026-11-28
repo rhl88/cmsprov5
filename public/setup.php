@@ -1201,6 +1201,18 @@ function downloadRangeChunk(string $url, string $tmpFile, int $offset, int $leng
             'message' => '无法写入临时文件，请检查 storage/ 目录写入权限'];
     }
 
+    // 并发互斥：下载中刷新页面/新开标签后，旧页面的分片请求可能仍在服务端写盘（单片
+    // 最长 60s）。两路 cURL 同时追加同一文件会交错损坏数据——大小可能恰好到位但 ZIP
+    // 校验失败，收尾时清零全量重下。持锁期间新请求立即返回 busy，由前端等待重试，
+    // 写入在锁内严格串行；断点超前修正吸收新旧会话的 offset 差异。
+    if (!flock($fp, LOCK_EX | LOCK_NB)) {
+        fclose($fp);
+        clearstatcache(true, $tmpFile);
+        return ['success' => false, 'busy' => true,
+            'downloaded' => is_file($tmpFile) ? (int) filesize($tmpFile) : 0,
+            'message' => '检测到另一分片请求正在写入，自动等待其完成后继续'];
+    }
+
     $expected = min($length, $total - $offset);   // 末片通常不足一整片
     $received = 0;
     $ch = curl_init($url);
@@ -1720,6 +1732,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $tmpFile = $target['target'] . '.tmp';
+
+        // 正式包已落位（并发会话的收尾已 rename）：按完成返回，避免本地断点判失配后
+        // 清零重下整个包。新会话循环据此直接结束，交由解压阶段复用正式包。
+        if (isZipFileValid($target['target'])) {
+            writePrepareProgress(chunkProgressSteps($contextName, sprintf('下载完成（%.1f MB）', filesize($target['target']) / 1048576)), '', $contextName);
+            echo json_encode(['success' => true, 'finished' => true,
+                'size' => filesize($target['target']), 'message' => '文件已由另一会话完成下载']);
+            exit;
+        }
+
         $result = downloadRangeChunk($target['url'], $tmpFile, $offset, $length, $total);
 
         if (($result['success'] ?? false) || isset($result['downloaded'])) {
@@ -1733,8 +1755,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if (($result['success'] ?? false) && ($result['downloaded'] ?? 0) >= $total) {
-            // 最后一片完成：自动校验并落位为正式包文件
-            echo json_encode(finishChunkedDownload($contextName, $target['target'], $tmpFile, $total));
+            // 最后一片完成：自动校验并落位为正式包文件。成功响应必须补 downloaded，
+            // 否则前端循环校验「分片位置无效」后重试，会因 .tmp 已 rename 被判断点
+            // 失配而清零全量重下（实测「快完成又从 0」的根因）
+            $fin = finishChunkedDownload($contextName, $target['target'], $tmpFile, $total);
+            if (($fin['success'] ?? false) && !isset($fin['downloaded'])) {
+                $fin['downloaded'] = $total;
+            }
+            echo json_encode($fin);
             exit;
         }
         echo json_encode($result);
@@ -2489,6 +2517,7 @@ function renderChunkProgress(context, offset, total) {
 async function downloadChunksLoop(context, version, total, offset, chunkSize) {
     var retry = 0;
     var delay = 1000;
+    var busyWait = 0;
 
     while (true) {
         if (offset >= total) {
@@ -2508,6 +2537,21 @@ async function downloadChunksLoop(context, version, total, offset, chunkSize) {
                     renderChunkProgress(context, offset, total);
                     continue;
                 }
+                if (r.busy) {
+                    // 服务端有另一分片请求正在写入（多为刷新页面前旧请求的尾巴）：
+                    // 以服务端返回的最新断点前进，固定间隔等待，不消耗重试配额；
+                    // 旧请求单片最长 60s，等待上限 40 次（80s）后按失败提示断点续传
+                    if (typeof r.downloaded === 'number' && isFinite(r.downloaded) && r.downloaded > offset) {
+                        offset = r.downloaded;
+                        renderChunkProgress(context, offset, total);
+                    }
+                    busyWait++;
+                    if (busyWait > 40) {
+                        throw new Error('另一分片请求长时间未结束，请稍后重试（将从断点继续）');
+                    }
+                    await sleep(2000);
+                    continue;
+                }
                 // 网络中断留下的部分数据已落盘：以服务端返回的实际断点继续，不浪费已下载字节
                 if (typeof r.downloaded === 'number' && isFinite(r.downloaded) && r.downloaded > offset) {
                     offset = r.downloaded;
@@ -2515,6 +2559,13 @@ async function downloadChunksLoop(context, version, total, offset, chunkSize) {
                 var err = new Error(r.message || '分片下载失败');
                 if (r.http_code === 429) err.retryDelay = 5000;
                 throw err;
+            }
+            busyWait = 0;
+            if (r.finished) {
+                // 最后一片的服务端自动收尾响应：文件已校验落位（响应无 downloaded），
+                // 直接完成循环。若此处当无效响应重试，会因 .tmp 已 rename 消失被判
+                // 断点失配而清零全量重下（实测「快完成又从 0」的根因）
+                return r;
             }
             if (typeof r.downloaded !== 'number' || !isFinite(r.downloaded)) {
                 throw new Error('服务端返回的分片位置无效');
