@@ -989,6 +989,333 @@ function downloadZipFile(string $url, string $targetFile, array &$steps, int $st
     return ['success' => true, 'message' => '下载完成', 'size' => $size];
 }
 
+// ==================== Range 分片下载（断点续传） ====================
+//
+// 整体下载（downloadZipFile）是单次长 HTTP 请求，set_time_limit 只约束 PHP 内部，
+// php-fpm request_terminate_timeout、nginx fastcgi_read_timeout、主机面板强制超时
+// 都会在远端掐断请求，且失败后从头重下。分片下载参照后台上传的分片模式反向实现：
+// 前端循环驱动单片 Range 短请求（默认 2MB，单片数秒完成），任意环节超时只损失当前
+// 分片，重试从断点字节继续，已下载内容始终有效。
+
+/**
+ * 解析下载目标：前端仅传 context 标识，URL 由服务端内置常量拼接（防 SSRF）。
+ *
+ * @param string $context  'vendor' / 'program'
+ * @param string $version  program 场景的版本号（vendor 场景忽略）
+ * @return array{url: string, target: string}|{error: string} 出错时仅含 error
+ */
+function resolveDownloadTarget(string $context, string $version = ''): array
+{
+    if ($context === 'vendor') {
+        return ['url' => VENDOR_ZIP_URL, 'target' => VENDOR_ZIP_FILE];
+    }
+    if ($context === 'program') {
+        $version = preg_replace('/[^0-9A-Za-z.\-]/', '', $version);
+        if ($version === '') {
+            return ['error' => '版本号无效，请先获取最新版本'];
+        }
+        return [
+            'url' => DEFAULT_UPSTREAM_URL . '/api/versionsvr/program/' . rawurlencode($version),
+            'target' => PROGRAM_ZIP_FILE,
+        ];
+    }
+    return ['error' => '未知下载目标'];
+}
+
+/**
+ * 分片下载断点指纹文件路径（记录远端包的 total / ETag / Last-Modified）。
+ *
+ * 断点续传前比对指纹：远端包已更新（指纹或大小变化）时清零本地 .tmp 重下，
+ * 避免新旧数据拼接出损坏包。
+ */
+function chunkMetaFile(string $context): string
+{
+    return STORAGE_PATH . '/installer/' . $context . '_download_meta.json';
+}
+
+/**
+ * 解析分片下载的续传状态：以断点指纹判断本地 .tmp 是否可信。
+ *
+ * 无有效指纹记录（首次下载或历史残留）、指纹不匹配（远端包已更新）、本地大小
+ * 超过远端总大小（异常态）→ 清零重下；其余情况从本地实际大小续传。
+ * 校验后无条件写入最新指纹记录，供下次比对。
+ *
+ * @return array{downloaded: int, cleared: bool} downloaded 为可信断点位置
+ */
+function resolveResumeState(string $context, string $targetFile, array $meta): array
+{
+    $tmpFile = $targetFile . '.tmp';
+    $metaFile = chunkMetaFile($context);
+    clearstatcache(true, $tmpFile);
+    $localSize = is_file($tmpFile) ? (int) filesize($tmpFile) : 0;
+    $oldMeta = is_file($metaFile) ? json_decode((string) file_get_contents($metaFile), true) : null;
+
+    $fingerprint = (string) ($meta['fingerprint'] ?? '');
+    $total = (int) ($meta['total'] ?? 0);
+    $trusted = is_array($oldMeta)
+        && ($oldMeta['fingerprint'] ?? '') === $fingerprint
+        && (int) ($oldMeta['total'] ?? 0) === $total;
+
+    $cleared = false;
+    if ($localSize > 0 && (!$trusted || $localSize > $total)) {
+        @unlink($tmpFile);
+        $localSize = 0;
+        $cleared = true;
+    }
+
+    // 指纹记录必须落盘成功，否则下次比对恒为「无记录」造成每次清零重下
+    $dir = dirname($metaFile);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    @file_put_contents($metaFile, json_encode(['fingerprint' => $fingerprint, 'total' => $total]), LOCK_EX);
+
+    return ['downloaded' => min($localSize, $total), 'cleared' => $cleared];
+}
+
+/**
+ * 按 PHP 环境智能决定分片大小。
+ *
+ * 默认 2MB：35MB 的 vendor 包约 18 个请求，远低于版本服务器 60 次/分钟限流；
+ * max_execution_time 受限（≤60s）或 set_time_limit 被禁用时降为 1MB，
+ * 慢速链路下单片也能在数秒内完成，稳压任何环节的超时配置。
+ */
+function calcChunkSize(): int
+{
+    $size = 2 * 1048576;
+    $disabled = array_map('trim', explode(',', (string) ini_get('disable_functions')));
+    $setTimeLimitUsable = function_exists('set_time_limit') && !in_array('set_time_limit', $disabled, true);
+    $maxExec = (int) ini_get('max_execution_time');
+    if (!$setTimeLimitUsable || ($maxExec > 0 && $maxExec <= 60)) {
+        $size = 1048576;
+    }
+    return $size;
+}
+
+/**
+ * 探测远端 ZIP 元信息：总大小、是否支持 Range、断点指纹。
+ *
+ * 用 GET Range: bytes=0-0 而非 HEAD 探测：实测部分网关对 HEAD 忽略 Range 头
+ * 返回 200 全量头，造成「支持断点续传」的误判；GET 请求的 206 才是真实结论。
+ *
+ * @return array{success: bool, range?: bool, total?: int, fingerprint?: string, message?: string}
+ */
+function remoteZipMeta(string $url): array
+{
+    $ch = curl_init($url);
+    if ($ch === false) {
+        return ['success' => false, 'message' => '无法初始化 cURL'];
+    }
+    curl_setopt_array($ch, [
+        CURLOPT_HTTPHEADER => ['Range: bytes=0-0'],
+        CURLOPT_HEADER => true,          // 需要响应头解析 Content-Range / ETag
+        CURLOPT_RETURNTRANSFER => true,  // 必须：缺省时 curl_exec 会把响应直接输出到页面
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT => 30,
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => 0,
+    ]);
+    $raw = curl_exec($ch);
+    if ($raw === false) {
+        $message = '连接下载服务器失败：' . curl_error($ch) . '（#' . curl_errno($ch) . '）';
+        curl_close($ch);
+        return ['success' => false, 'message' => $message];
+    }
+    $httpCode = intval(curl_getinfo($ch, CURLINFO_RESPONSE_CODE));
+    $headerSize = intval(curl_getinfo($ch, CURLINFO_HEADER_SIZE));
+    curl_close($ch);
+
+    if ($httpCode !== 206 && $httpCode !== 200) {
+        return ['success' => false, 'message' => '下载服务器返回 HTTP ' . $httpCode];
+    }
+
+    $headers = [];
+    foreach (explode("\r\n", substr((string) $raw, 0, $headerSize)) as $line) {
+        if (strpos($line, ':') !== false) {
+            [$name, $value] = explode(':', $line, 2);
+            $headers[strtolower(trim($name))] = trim($value);
+        }
+    }
+
+    // 206 = 支持 Range 断点续传；200 = 不支持（回退整体下载，无断点能力）
+    $rangeSupported = $httpCode === 206;
+    $total = 0;
+    if ($rangeSupported && isset($headers['content-range'])) {
+        // Content-Range: bytes 0-0/36988378 → 取斜杠后的总大小
+        if (preg_match('#/\s*(\d+)\s*$#', $headers['content-range'], $m)) {
+            $total = (int) $m[1];
+        }
+    } elseif (!$rangeSupported) {
+        $total = (int) ($headers['content-length'] ?? 0);
+    }
+    if ($total <= 0) {
+        return ['success' => false, 'message' => '无法获取远端文件大小'];
+    }
+
+    return [
+        'success' => true,
+        'range' => $rangeSupported,
+        'total' => $total,
+        'fingerprint' => ($headers['etag'] ?? '') . '|' . ($headers['last-modified'] ?? ''),
+    ];
+}
+
+/**
+ * 下载单个 Range 分片并流式追加写入本地 .tmp 文件。
+ *
+ * 本地 .tmp 的内容恒为「已收到的有效 206 数据」的连续前缀：206 之外的响应体
+ * （错误 JSON/HTML）一律回滚到本片起点，网络中断留下的部分字节也是有效数据，
+ * 因此断点续传可直接以本地实际大小继续，无需校验中间段。
+ *
+ * @param int    $offset 本片起始字节（允许小于本地实际大小：本地超前时自动以实际位置继续）
+ * @param int    $length 请求片长（末片可被服务端截断到实际剩余）
+ * @param int    $total  远端文件总大小
+ * @return array{success: bool, downloaded?: int, total?: int, resync?: bool, message?: string}
+ *         失败时 downloaded 为本地实际断点（部分成功的数据已落盘）；resync 表示本地
+ *         断点落后于请求位置（如远端包变更被清零），前端应从 0 重新开始
+ */
+function downloadRangeChunk(string $url, string $tmpFile, int $offset, int $length, int $total): array
+{
+    clearstatcache(true, $tmpFile);
+    $localSize = is_file($tmpFile) ? (int) filesize($tmpFile) : 0;
+
+    if ($localSize < $offset) {
+        return ['success' => false, 'resync' => true, 'downloaded' => $localSize,
+            'message' => '本地断点落后于请求位置（' . $localSize . ' < ' . $offset . '），已请求从头重下'];
+    }
+    if ($localSize > $offset) {
+        // 断点超前：上一个请求中断留下的部分数据有效，直接从实际位置继续
+        $offset = $localSize;
+    }
+
+    // 目标目录不存在时先创建（全新站点 storage/installer/ 尚未生成，口径与整体下载通道一致）
+    $dir = dirname($tmpFile);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+
+    $fp = @fopen($tmpFile, 'ab');
+    if (!$fp) {
+        return ['success' => false, 'downloaded' => $offset,
+            'message' => '无法写入临时文件，请检查 storage/ 目录写入权限'];
+    }
+
+    $expected = min($length, $total - $offset);   // 末片通常不足一整片
+    $received = 0;
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_HTTPHEADER => ['Range: bytes=' . $offset . '-' . ($offset + $length - 1)],
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT => 60,       // 单片短请求，60s 兜底即可，正常数秒完成
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => 0,
+        CURLOPT_RETURNTRANSFER => true,  // 响应体已由 WRITEFUNCTION 写盘，此开关防意外输出
+        CURLOPT_WRITEFUNCTION => function ($ch, $data) use ($fp, &$received) {
+            $len = strlen($data);
+            if (fwrite($fp, $data) !== $len) {
+                return -1;   // 写盘失败：中止传输（返回非请求字节数即中断）
+            }
+            $received += $len;
+            return $len;
+        },
+    ]);
+    $execOk = curl_exec($ch);
+    $httpCode = intval(curl_getinfo($ch, CURLINFO_RESPONSE_CODE));
+    $errMessage = $execOk ? '' : 'cURL 错误：' . curl_error($ch) . '（#' . curl_errno($ch) . '）';
+    curl_close($ch);
+    fclose($fp);
+
+    // 非 206 响应（限流 429、服务端 5xx 等）：响应体可能已写盘，回滚到本片起点防止污染断点
+    if ($execOk && $httpCode !== 206) {
+        if (($rollback = @fopen($tmpFile, 'cb')) !== false) {
+            ftruncate($rollback, $offset);
+            fclose($rollback);
+            $received = 0;
+        }
+        return ['success' => false, 'downloaded' => $offset, 'http_code' => $httpCode,
+            'message' => '分片下载返回 HTTP ' . $httpCode . ($httpCode === 429 ? '（下载请求触发限流，将自动退避重试）' : '')];
+    }
+    if (!$execOk) {
+        // 网络层失败：已落盘的部分字节有效，断点前进到实际位置
+        return ['success' => false, 'downloaded' => $offset + $received, 'message' => $errMessage];
+    }
+    if ($received !== $expected) {
+        // 206 但字节数不足：链路中途断开，同上保留部分数据
+        return ['success' => false, 'downloaded' => $offset + $received,
+            'message' => '分片数据不完整（收到 ' . $received . ' / 预期 ' . $expected . ' 字节）'];
+    }
+
+    return ['success' => true, 'downloaded' => $offset + $received, 'total' => $total];
+}
+
+/**
+ * 分片下载通道的进度步骤模板（与整体下载通道的 steps 结构保持一致，
+ * 供 prepare_progress.json 写入与解压阶段展示复用）。
+ */
+function chunkProgressSteps(string $context, string $message): array
+{
+    if ($context === 'vendor') {
+        return [
+            ['name' => '下载 vendor 包', 'status' => 'running', 'message' => $message],
+            ['name' => '解压部署 vendor', 'status' => 'pending'],
+        ];
+    }
+    return [
+        ['name' => '获取最新版本', 'status' => 'success'],
+        ['name' => '下载程序包', 'status' => 'running', 'message' => $message],
+        ['name' => '解压部署程序包', 'status' => 'pending'],
+    ];
+}
+
+/**
+ * 分片下载收尾：校验大小与 ZIP 有效性后，把 .tmp 落位为正式包文件。
+ *
+ * 幂等：可重复调用（重复断点后重入、finish_download action），失败不删除 .tmp，
+ * 保留断点供修复后继续。
+ */
+function finishChunkedDownload(string $context, string $targetFile, string $tmpFile, int $total): array
+{
+    clearstatcache(true, $tmpFile);
+    $size = is_file($tmpFile) ? (int) filesize($tmpFile) : 0;
+    if ($size !== $total) {
+        return ['success' => false, 'downloaded' => $size,
+            'message' => '文件大小校验失败（本地 ' . $size . ' / 远端 ' . $total . ' 字节），将继续断点下载'];
+    }
+
+    // 与整体下载通道一致的双重校验：先看响应头残留（错误 JSON/HTML），再验 ZIP 一致性
+    $head = (string) @file_get_contents($tmpFile, false, null, 0, 512);
+    $headTrim = ltrim($head);
+    if ($headTrim !== '' && ($headTrim[0] === '{' || $headTrim[0] === '<')) {
+        @unlink($tmpFile);
+        return ['success' => false, 'downloaded' => 0, 'resync' => true,
+            'message' => '下载内容不是有效的 ZIP 文件（已清除缓存，请重新下载）'];
+    }
+    if (!isZipFileValid($tmpFile)) {
+        @unlink($tmpFile);
+        return ['success' => false, 'downloaded' => 0, 'resync' => true,
+            'message' => '下载的文件不是有效的 ZIP 包（已清除缓存，请重新下载）'];
+    }
+
+    if (!@rename($tmpFile, $targetFile)) {
+        return ['success' => false, 'downloaded' => $size,
+            'message' => '文件落位失败，请检查目录写入权限'];
+    }
+
+    $steps = chunkProgressSteps($context, sprintf('下载完成（%.1f MB）', $total / 1048576));
+    foreach ($steps as &$step) {
+        if (isset($step['status']) && $step['status'] === 'running') {
+            $step['status'] = 'success';
+        }
+    }
+    unset($step);
+    writePrepareProgress($steps, '', $context);
+    log_message('文件分片下载完成：' . $targetFile . '（' . $total . ' 字节，断点续传通道）');
+
+    return ['success' => true, 'finished' => true, 'size' => $total, 'message' => '下载完成'];
+}
+
 /**
  * 步骤 2：下载 vendor 包。
  */
@@ -1331,6 +1658,103 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'vendor_ready' => file_exists(ROOT_PATH . '/vendor/autoload.php'),
             'zip_cached' => isZipFileValid(VENDOR_ZIP_FILE),
         ]);
+        exit;
+    }
+
+    // 分片下载初始化：探测远端元信息与本地断点，返回分片参数（前端循环 download_chunk 用）
+    if ($action === 'prepare_download') {
+        set_time_limit(60);
+        $target = resolveDownloadTarget($_POST['context'] ?? '', $_POST['version'] ?? '');
+        if (isset($target['error'])) {
+            echo json_encode(['success' => false, 'message' => $target['error']]);
+            exit;
+        }
+        $contextName = $_POST['context'] ?? '';
+        $targetFile = $target['target'];
+
+        // 已有有效完整包：直接复用（口径与整体下载通道一致）
+        if (isZipFileValid($targetFile)) {
+            echo json_encode(['success' => true, 'ready' => true, 'message' => '文件已存在，直接复用']);
+            exit;
+        }
+
+        $meta = remoteZipMeta($target['url']);
+        if (!$meta['success']) {
+            log_message('分片下载初始化失败（' . $target['url'] . '）：' . $meta['message'], 'error');
+            echo json_encode($meta);
+            exit;
+        }
+
+        // 断点指纹校验：远端包已更新（指纹或总大小变化）时清零本地缓存，避免拼接损坏包
+        $resume = resolveResumeState($contextName, $targetFile, $meta);
+        if ($resume['cleared']) {
+            log_message('断点缓存已清除（指纹变化或无有效记录），重新下载：' . $targetFile);
+        }
+
+        echo json_encode([
+            'success' => true,
+            'ready' => false,
+            'range' => $meta['range'],
+            'total' => $meta['total'],
+            'downloaded' => $resume['downloaded'],
+            'chunk_size' => calcChunkSize(),
+        ]);
+        exit;
+    }
+
+    // 分片下载单片：Range 请求流式追加写盘，最后一片完成时自动收尾落位
+    if ($action === 'download_chunk') {
+        set_time_limit(120);
+        $target = resolveDownloadTarget($_POST['context'] ?? '', $_POST['version'] ?? '');
+        if (isset($target['error'])) {
+            echo json_encode(['success' => false, 'message' => $target['error']]);
+            exit;
+        }
+        $contextName = $_POST['context'] ?? '';
+        $offset = (int) ($_POST['offset'] ?? -1);
+        $length = (int) ($_POST['length'] ?? 0);
+        $total = (int) ($_POST['total'] ?? 0);
+        if ($offset < 0 || $length <= 0 || $total <= 0 || $length > 8 * 1048576) {
+            echo json_encode(['success' => false, 'message' => '分片参数无效']);
+            exit;
+        }
+
+        $tmpFile = $target['target'] . '.tmp';
+        $result = downloadRangeChunk($target['url'], $tmpFile, $offset, $length, $total);
+
+        if (($result['success'] ?? false) || isset($result['downloaded'])) {
+            // 每片成功（或部分成功）后同步进度文件，与整体下载通道的展示口径一致
+            $downloaded = (int) ($result['downloaded'] ?? $offset);
+            writePrepareProgress(chunkProgressSteps($contextName, sprintf(
+                '已下载 %.1f / %.1f MB（%d%% · 支持断点续传）',
+                $downloaded / 1048576, $total / 1048576,
+                $total > 0 ? min(100, (int) floor($downloaded / $total * 100)) : 0
+            )), '', $contextName);
+        }
+
+        if (($result['success'] ?? false) && ($result['downloaded'] ?? 0) >= $total) {
+            // 最后一片完成：自动校验并落位为正式包文件
+            echo json_encode(finishChunkedDownload($contextName, $target['target'], $tmpFile, $total));
+            exit;
+        }
+        echo json_encode($result);
+        exit;
+    }
+
+    // 分片下载收尾：断点恰好位于末尾（全部分片已传完但未落位）时显式触发
+    if ($action === 'finish_download') {
+        set_time_limit(120);
+        $target = resolveDownloadTarget($_POST['context'] ?? '', $_POST['version'] ?? '');
+        if (isset($target['error'])) {
+            echo json_encode(['success' => false, 'message' => $target['error']]);
+            exit;
+        }
+        $total = (int) ($_POST['total'] ?? 0);
+        if ($total <= 0) {
+            echo json_encode(['success' => false, 'message' => '参数无效：缺少文件总大小']);
+            exit;
+        }
+        echo json_encode(finishChunkedDownload($_POST['context'] ?? '', $target['target'], $target['target'] . '.tmp', $total));
         exit;
     }
 
@@ -1830,9 +2254,19 @@ function startVendorDeploy() {
     btn.textContent = '正在下载 vendor 包...';
     vendorDeployed = false;
     document.getElementById('vendorProgressList').classList.remove('hidden');
-    startPreparePolling('vendor');
 
-    postAction('download_vendor')
+    // 优先走分片下载（断点续传，免疫请求超时）；环境不支持 Range 时回退整体下载并启用进度轮询
+    chunkedDownloadZip('vendor', '')
+    .then(function(d){
+        if (d.fallback) {
+            startPreparePolling('vendor');
+            return postAction('download_vendor').then(function(d2){
+                if (!d2.success) throw new Error(d2.message || 'vendor 包下载失败');
+                return d2;
+            });
+        }
+        return d;
+    })
     .then(function(d){
         if (!d.success) throw new Error(d.message || 'vendor 包下载失败');
         btn.textContent = '正在解压部署...';
@@ -1904,11 +2338,21 @@ function startProgramDeploy() {
     btn.textContent = '正在下载程序包...';
     showResult('deployResult', 'success', '正在下载程序包，请勿关闭页面...');
     document.getElementById('programProgressList').classList.remove('hidden');
-    startPreparePolling('program');
 
-    var params = {version: latestVersionInfo ? latestVersionInfo.version : ''};
+    var version = latestVersionInfo ? latestVersionInfo.version : '';
 
-    postAction('download_package', params)
+    // 优先走分片下载（断点续传，免疫请求超时）；环境不支持 Range 时回退整体下载并启用进度轮询
+    chunkedDownloadZip('program', version)
+    .then(function(d){
+        if (d.fallback) {
+            startPreparePolling('program');
+            return postAction('download_package', {version: version}).then(function(d2){
+                if (!d2.success) throw new Error(d2.message || '程序包下载失败');
+                return d2;
+            });
+        }
+        return d;
+    })
     .then(function(d){
         if (!d.success) throw new Error(d.message || '程序包下载失败');
         btn.textContent = '正在解压部署...';
@@ -1928,7 +2372,7 @@ function startProgramDeploy() {
         stopPreparePolling();
         btn.disabled = false;
         btn.textContent = '下载并部署程序包';
-        // 自动部署失败时显示按钮，供用户手动重试
+        // 自动部署失败时显示按钮，供用户手动重试（重试自动从断点继续）
         btn.style.display = 'inline-block';
         showResult('deployResult', 'fail', e.message);
     });
@@ -1977,6 +2421,103 @@ function renderPrepareList(listId, steps) {
             + (s.message ? '<span class="msg">' + escHtml(s.message) + '</span>' : '') + '</li>';
     }
     listEl.innerHTML = html;
+}
+
+// ==================== 分片下载（Range 断点续传） ====================
+//
+// 参照后台上传的分片模式反向实现：前端循环驱动单片 Range 短请求，单片数秒完成，
+// 不会触发 php-fpm / nginx / 主机面板的请求超时；网络中断、页面刷新后重试均
+// 从断点字节继续（服务端以本地 .tmp 实际大小为断点），已下载内容始终有效。
+
+var CHUNK_DL_MAX_RETRY = 3;   // 单片失败重试次数，退避 1s/2s/4s；429 限流按 5s 基数退避
+
+function sleep(ms) {
+    return new Promise(function(resolve) { setTimeout(resolve, ms); });
+}
+
+// 分片下载本地进度渲染：每片直接更新列表，不再依赖每秒轮询 prepare_progress.json
+function renderChunkProgress(context, offset, total) {
+    var mb = function(v) { return (v / 1048576).toFixed(1); };
+    var percent = total > 0 ? Math.min(100, Math.floor(offset / total * 100)) : 0;
+    var message = '已下载 ' + mb(offset) + ' / ' + mb(total) + ' MB（' + percent + '% · 支持断点续传）';
+    renderPrepareList(context + 'ProgressList', context === 'vendor'
+        ? [{name: '下载 vendor 包', status: 'running', message: message},
+           {name: '解压部署 vendor', status: 'pending'}]
+        : [{name: '获取最新版本', status: 'success'},
+           {name: '下载程序包', status: 'running', message: message},
+           {name: '解压部署程序包', status: 'pending'}]);
+}
+
+/**
+ * 分片下载主循环：单片失败自动重试（退避），断点失配（远端包变更被清零）时
+ * 自动从头重来，重试始终以服务端返回的实际断点位置继续。
+ */
+function downloadChunksLoop(context, version, total, offset, chunkSize) {
+    var retry = 0;
+    var delay = 1000;
+
+    function next() {
+        if (offset >= total) {
+            // 断点已在末尾（如收尾曾被中断）：显式触发校验落位
+            return postAction('finish_download', {context: context, version: version || '', total: total});
+        }
+        return postAction('download_chunk', {
+                context: context, version: version || '',
+                offset: offset, length: Math.min(chunkSize, total - offset), total: total
+            })
+        .then(function(r) {
+            if (!r.success) {
+                if (r.resync) {
+                    offset = 0;
+                    retry = 0;
+                    delay = 1000;
+                    renderChunkProgress(context, offset, total);
+                    return next();
+                }
+                // 网络中断留下的部分数据已落盘：以服务端返回的实际断点继续，不浪费已下载字节
+                if (typeof r.downloaded === 'number' && r.downloaded > offset) offset = r.downloaded;
+                var err = new Error(r.message || '分片下载失败');
+                if (r.http_code === 429) err.retryDelay = 5000;
+                throw err;
+            }
+            offset = r.downloaded;
+            retry = 0;
+            delay = 1000;
+            renderChunkProgress(context, offset, total);
+            return next();
+        })
+        .catch(function(err) {
+            retry++;
+            if (retry > CHUNK_DL_MAX_RETRY) {
+                var percent = total > 0 ? Math.floor(offset / total * 100) : 0;
+                throw new Error((err && err.message ? err.message : '下载失败')
+                    + '；已下载 ' + percent + '%，点击重试将从断点继续');
+            }
+            var wait = (err && err.retryDelay) ? err.retryDelay * retry : delay;
+            return sleep(wait).then(function() { delay *= 2; return next(); });
+        });
+    }
+    return next();
+}
+
+/**
+ * 分片下载整个 ZIP（断点续传通道入口），返回：
+ *   {success:true, reused:true}  本地已有完整包，直接复用
+ *   {fallback:true}              下载服务器不支持 Range，调用方回退整体下载通道
+ *   {success:true, finished...}  分片下载完成（服务端已校验落位）
+ */
+function chunkedDownloadZip(context, version) {
+    return postAction('prepare_download', {context: context, version: version || ''})
+    .then(function(p) {
+        if (!p.success) throw new Error(p.message || '初始化下载失败');
+        if (p.ready) return {success: true, reused: true, message: p.message};
+        if (!p.range) return {fallback: true};
+
+        // 刷新页面重新进入步骤时：立即渲染断点进度，再从断点字节继续
+        var offset = Math.min(p.downloaded, p.total);
+        renderChunkProgress(context, offset, p.total);
+        return downloadChunksLoop(context, version, p.total, offset, p.chunk_size);
+    });
 }
 </script>
 </body>
