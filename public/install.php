@@ -215,6 +215,52 @@ function log_message(string $message, string $level = 'info')
 }
 
 /**
+ * 归类 POST 请求的 action：键名即 action 名，清单集中一处维护。
+ *
+ * 早期用嵌套三元逐个 isset 判断，后续新增的接口（依赖包分片下载、伪静态探测、
+ * 证书下载等 12 个）没同步进判断链，日志里大量 action=unknown 实际都是已知请求。
+ * 改为清单匹配后，新增分支只需在这里补一个键名，不会再退化成 unknown。
+ *
+ * @param array $post $_POST
+ * @return string 命中的 action 键名；整表提交返回 install_form；未匹配返回 unknown
+ */
+function detectPostAction(array $post): string
+{
+    static $knownActions = [
+        'run_install_step',
+        'test_db',
+        'test_redis',
+        'env_check',
+        'check_db_data',
+        'generate_htaccess',
+        'rewrite_check_pass',
+        'rewrite_check_fail',
+        'probe404',
+        'prepare_vendor_download',
+        'download_vendor_chunk',
+        'finish_vendor_download',
+        'download_vendor',
+        'extract_vendor',
+        'vendor_status',
+        'get_vendor_progress',
+        'download_ca_cert',
+    ];
+
+    foreach ($knownActions as $action) {
+        if (isset($post[$action])) {
+            return $action;
+        }
+    }
+
+    // 第 4 步整表提交：不带独立 action 键，靠配置字段判定
+    if (isset($post['admin_username'], $post['db_host'])) {
+        return 'install_form';
+    }
+
+    return 'unknown';
+}
+
+/**
  * 写入安装进度到 JSON 文件。
  *
  * 分片执行模式下前端进度直接取自每步响应，本文件仅用于运维诊断：
@@ -2742,7 +2788,23 @@ if (isset($_GET['download_ca_local'])) {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    log_message('收到 POST 请求，action=' . (isset($_POST['run_install_step']) ? 'run_install_step' : (isset($_POST['test_db']) ? 'test_db' : (isset($_POST['env_check']) ? 'env_check' : (isset($_POST['check_db_data']) ? 'check_db_data' : (isset($_POST['admin_username']) ? 'install' : 'unknown'))))));
+    $postAction = detectPostAction($_POST);
+
+    // 前端每秒轮询一次的进度接口不记流水日志：一次依赖包下载能刷出数百行
+    if ($postAction !== 'get_vendor_progress') {
+        $postSummary = 'uri=' . ($_SERVER['REQUEST_URI'] ?? '-')
+            . ' ip=' . ($_SERVER['REMOTE_ADDR'] ?? '-')
+            . ' bytes=' . (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
+        if ($postAction === 'download_vendor_chunk') {
+            // 分片位置是排查断点续传的关键信息
+            $postSummary .= ' offset=' . (int) ($_POST['offset'] ?? 0) . ' length=' . (int) ($_POST['length'] ?? 0);
+        }
+        // 只有未归类的请求才输出完整键名，便于定位是谁发的
+        if ($postAction === 'unknown') {
+            $postSummary .= ' keys=[' . implode(',', array_keys($_POST)) . ']';
+        }
+        log_message('收到 POST 请求，action=' . $postAction . ' ' . $postSummary, $postAction === 'unknown' ? 'warning' : 'info');
+    }
 
     // 分片执行接口：一次请求只跑一个安装步骤，响应体即该步骤的进度，无需独立轮询
     if (isset($_POST['run_install_step'])) {
