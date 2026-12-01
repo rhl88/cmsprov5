@@ -263,6 +263,18 @@ class AppInstallerService
         $zipPath = $packagePath.'/'.$file->getClientOriginalName();
         $file->move($packagePath, $file->getClientOriginalName());
 
+        return $this->installFromUploadedZip($zipPath, $targetAppId, $parentMenuIds);
+    }
+
+    /**
+     * 从已落盘的应用包 zip 执行校验并安装/升级
+     *
+     * 分片上传（AppPackageChunkUploadService）合并产物的复用入口：zip 已在磁盘
+     * 可读路径（通常为 package_path），校验通过后按 manifest 判定安装或升级。
+     * 无论成败，包文件一律删除——与单请求上传（uploadAndInstall）语义保持一致。
+     */
+    public function installFromUploadedZip(string $zipPath, ?string $targetAppId = null, array $parentMenuIds = []): array
+    {
         try {
             $validation = $this->validatePackage($zipPath);
             if ($validation['code'] !== 0) {

@@ -474,6 +474,10 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('/', 'index');
         Route::get('available', 'available');
         Route::post('upload', 'upload');
+        // 应用包大文件分片上传（断点续传）：初始化（含通道判定与 .zip 校验）、单片接收、合并并安装/升级
+        Route::post('chunk/init', 'chunkInit');
+        Route::post('chunk/upload', 'chunkUpload');
+        Route::post('chunk/complete', 'chunkComplete');
         Route::post('check-updates', 'checkUpdates');
         Route::post('{appId}/local-install', 'localInstall');
         Route::get('{appId}/menu-terminals', 'menuTerminals');

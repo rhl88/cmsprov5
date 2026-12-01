@@ -8,6 +8,7 @@ use App\Services\AppBackupService;
 use App\Services\AppInstallerService;
 use App\Services\AppManagerService;
 use App\Services\AppMarketService;
+use App\Services\AppPackageChunkUploadService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 
@@ -87,6 +88,120 @@ class AppController extends Controller
         $result = $this->installerService->uploadAndInstall($file, $targetAppId, $this->parseParentMenuIds($request));
 
         return $this->cleanJsonResponse($result);
+    }
+
+    /**
+     * 应用包分片上传：初始化会话
+     *
+     * 与附件分片三接口（AttachmentController::chunkInit 等）同一套协议：
+     * init 同时承担通道判定与前置校验——服务端按 PHP 体积限制算出权威 chunk_size，
+     * size <= chunk_size 时返回 use_chunk=false 让前端回退 apps/upload 单请求通道。
+     * 仅接受 .zip 应用包，大小上限 2GB（AppPackageChunkUploadService）。
+     */
+    public function chunkInit(Request $request, AppPackageChunkUploadService $chunkService)
+    {
+        if ($denied = $this->ensureCanUploadPackage($request)) {
+            return $denied;
+        }
+
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'size' => 'required|integer|min:1',
+            'identifier' => 'required|string|max:64',
+        ], [], ['name' => '应用包文件名', 'size' => '文件大小', 'identifier' => '文件标识']);
+
+        try {
+            return response()->json($chunkService->init(
+                $validated['name'],
+                (int) $validated['size'],
+                strtolower($validated['identifier'])
+            ));
+        } catch (\Exception $e) {
+            return $this->cleanJsonResponse(ApiResponse::error(50001, '分片初始化失败：'.$e->getMessage()));
+        }
+    }
+
+    /**
+     * 应用包分片上传：接收单个分片
+     *
+     * 每个请求只承载一个小分片，单请求耗时与体积远低于 PHP 与 nginx 限制，
+     * 不会触发 post_max_size 丢弃请求体或 fastcgi_read_timeout 切断连接；
+     * 同一序号重复上传由 Service 层幂等覆盖，支撑前端断点续传与自动重试。
+     */
+    public function chunkUpload(Request $request, AppPackageChunkUploadService $chunkService)
+    {
+        if ($denied = $this->ensureCanUploadPackage($request)) {
+            return $denied;
+        }
+
+        $validated = $request->validate([
+            'upload_id' => 'required|string|max:64',
+            'chunk_index' => 'required|integer|min:0',
+            'chunk' => 'required|file',
+        ], [], ['upload_id' => '上传会话', 'chunk_index' => '分片序号', 'chunk' => '分片内容']);
+
+        try {
+            return response()->json($chunkService->saveChunk(
+                strtolower($validated['upload_id']),
+                (int) $validated['chunk_index'],
+                $request->file('chunk')
+            ));
+        } catch (\Exception $e) {
+            return response()->json(ApiResponse::error(50001, '分片接收失败：'.$e->getMessage()));
+        }
+    }
+
+    /**
+     * 应用包分片上传：合并分片并安装/升级
+     *
+     * 合并产物移动到 package_path 后交给 installFromUploadedZip()，
+     * 响应结构与 apps/upload 完全一致（app_id 不匹配、依赖缺失等业务错误原样透传）。
+     * 缺片时返回 40201 + missing 序号数组，前端可凭同一 identifier 续传。
+     */
+    public function chunkComplete(Request $request, AppPackageChunkUploadService $chunkService)
+    {
+        if ($denied = $this->ensureCanUploadPackage($request)) {
+            return $denied;
+        }
+
+        $validated = $request->validate([
+            'upload_id' => 'required|string|max:64',
+            'name' => 'required|string|max:255',
+            'app_id' => 'nullable|string|max:100',
+        ], [], ['upload_id' => '上传会话', 'name' => '应用包文件名']);
+
+        try {
+            $result = $chunkService->complete(
+                strtolower($validated['upload_id']),
+                $validated['name'],
+                [
+                    'app_id' => $validated['app_id'] ?? null,
+                    'parent_menu_ids' => $this->parseParentMenuIds($request),
+                ]
+            );
+
+            return $this->cleanJsonResponse($result);
+        } catch (\Exception $e) {
+            return $this->cleanJsonResponse(ApiResponse::error(50001, '分片合并失败：'.$e->getMessage()));
+        }
+    }
+
+    /**
+     * 应用包分片三接口的权限闸门
+     *
+     * CheckPermission 按 URI 推导出的 admin.apps.chunk.* 权限码未登记在
+     * admin_permissions 表时会被直接放行，这里显式复用 apps/upload 的既有权限，
+     * 避免分片接口绕过单请求上传通道的权限控制。
+     * 不能用 abort(403)：框架兜底的 Throwable 渲染器会把未匹配的 HttpException
+     * 统一转成 500，必须直接返回统一结构的响应（与 AttachmentController 同一套做法）。
+     */
+    protected function ensureCanUploadPackage(Request $request): ?\Illuminate\Http\JsonResponse
+    {
+        if ($request->user('admin')?->hasPermission('admin.apps.upload')) {
+            return null;
+        }
+
+        return response()->json(ApiResponse::error(40301, '无应用上传权限'), 403);
     }
 
     public function install(Request $request, string $appId)

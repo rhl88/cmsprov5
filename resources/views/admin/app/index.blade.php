@@ -318,9 +318,134 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     }
 
+    // ===== 应用包分片上传（断点续传）辅助 =====
+    // 与附件管理（admin/attachment/index.blade.php）同一套分片协议：
+    // init 由服务端按 PHP 体积限制推导权威 chunk_size 并判定通道；分片幂等落盘；
+    // complete 合并后直接安装/升级。服务端实现见 AppPackageChunkUploadService。
+    var APP_CHUNK_API_INIT = '/api/admin/apps/chunk/init';
+    var APP_CHUNK_API_UPLOAD = '/api/admin/apps/chunk/upload';
+    var APP_CHUNK_API_COMPLETE = '/api/admin/apps/chunk/complete';
+    var APP_CHUNK_CONCURRENCY = 3;   // 并发分片数：过高会触发浏览器同域连接限制并挤占其他请求
+    var APP_CHUNK_MAX_RETRY = 3;     // 单片失败重试次数，退避 1s / 2s / 4s
+
+    /**
+     * FNV-1a 32 位哈希（字符串输入）
+     * 乘法用移位加法实现，避免 JS 数值精度丢失；每步 >>> 0 保持无符号 32 位。
+     */
+    function fnv1aText(text, seed) {
+        var hash = seed >>> 0;
+        for (var i = 0; i < text.length; i++) {
+            hash ^= text.charCodeAt(i);
+            hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
+        }
+        return hash >>> 0;
+    }
+
+    /** FNV-1a 32 位哈希（字节输入），以上一次的 hash 作为种子续算 */
+    function fnv1aBytes(bytes, seed) {
+        var hash = seed >>> 0;
+        for (var i = 0; i < bytes.length; i++) {
+            hash ^= bytes[i];
+            hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
+        }
+        return hash >>> 0;
+    }
+
+    function toHex8(value) {
+        return ('00000000' + value.toString(16)).slice(-8);
+    }
+
+    /**
+     * 计算文件标识（identifier）：32 位十六进制
+     *
+     * 输入 = 文件名 + 字节数 + 首 1MB 内容 + 尾 1MB 内容。只读首尾各 1MB，
+     * 不读全文件——大包全量哈希在浏览器侧需数十秒，体验不可接受。
+     * 用 4 个不同种子的 FNV-1a 拼成 128 位，碰撞概率对本场景足够低；
+     * 服务端另以 meta.json 的 name + size 二次比对，碰撞时作废旧会话重建。
+     * 续传能力完全由服务端 identifier 提供：刷新页面后重新选择同一文件，
+     * init 返回已传分片序号，自动跳过已传部分。
+     */
+    async function calcFileIdentifier(file) {
+        var MB = 1048576;
+        var headSize = Math.min(MB, file.size);
+        var tailSize = Math.min(MB, Math.max(0, file.size - headSize));
+        var head = new Uint8Array(await file.slice(0, headSize).arrayBuffer());
+        var tail = tailSize > 0
+            ? new Uint8Array(await file.slice(file.size - tailSize).arrayBuffer())
+            : new Uint8Array(0);
+
+        var prefix = file.name + '|' + file.size + '|';
+        var seeds = [0x811c9dc5, 0x01000193, 0x9e3779b9, 0x85ebca6b];
+        var hex = '';
+        for (var i = 0; i < seeds.length; i++) {
+            var hash = fnv1aText(prefix, seeds[i]);
+            hash = fnv1aBytes(head, hash);
+            hash = fnv1aBytes(tail, hash);
+            hex += toHex8(hash);
+        }
+        return hex;
+    }
+
+    /**
+     * JSON 表单请求（init / complete 用）
+     * 走 jQuery 以自动继承 $.ajaxSetup 的 X-CSRF-TOKEN；显式声明 dataType: 'json'
+     * 使响应恒为对象，避免调用方到处判空。
+     */
+    function postAppForm(url, data) {
+        return new Promise(function (resolve, reject) {
+            $.ajax({
+                url: url, type: 'POST', data: data, dataType: 'json',
+                success: function (res) { resolve(res); },
+                error: function (xhr) {
+                    var msg = xhr.responseJSON && xhr.responseJSON.message;
+                    reject(new Error(msg || ('请求失败（HTTP ' + xhr.status + '）')));
+                }
+            });
+        });
+    }
+
+    /**
+     * 原生 XHR 分片上传（带上传进度）
+     * 必须手动补三个请求头：
+     * - X-CSRF-TOKEN：原生 XHR 不经过 $.ajaxSetup，缺它会被 CSRF 中间件拒绝；
+     * - X-Requested-With / Accept：缺它们时 Laravel 的 expectsJson() 为假，
+     *   参数校验失败会返回 302 重定向而非 JSON，前端拿到空响应无从提示。
+     */
+    function postAppChunk(url, formData, onProgress, item) {
+        return new Promise(function (resolve, reject) {
+            var xhr = new XMLHttpRequest();
+            if (item) item.xhr = xhr;   // 供弹窗关闭时中断当前分片请求
+            xhr.open('POST', url, true);
+            xhr.setRequestHeader('X-CSRF-TOKEN', '{{ csrf_token() }}');
+            xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+            xhr.setRequestHeader('Accept', 'application/json');
+            xhr.upload.onprogress = function (event) {
+                if (event.lengthComputable) onProgress(event.loaded);
+            };
+            xhr.onload = function () {
+                var res = null;
+                try { res = JSON.parse(xhr.responseText); } catch (err) { res = null; }
+                if (xhr.status >= 200 && xhr.status < 300 && res && res.code === 0) {
+                    resolve(res);
+                } else {
+                    reject(new Error((res && res.message) || ('请求失败（HTTP ' + xhr.status + '）')));
+                }
+            };
+            xhr.onerror = function () { reject(new Error('网络异常，请检查连接后重试')); };
+            xhr.ontimeout = function () { reject(new Error('请求超时')); };
+            xhr.send(formData);
+        });
+    }
+
     function openUploadDialog(title, submitUrl, onSuccess, extraData) {
         var fileInput = $('<input type="file" accept=".zip" style="position:absolute;top:0;left:0;width:0;height:0;opacity:0;">');
         $('body').append(fileInput);
+
+        // 单文件分片上传上下文：进度渲染、暂停/续传、弹窗关闭终止共用
+        var uploadCtx = {
+            file: null, identifier: '', uploadId: '', chunkSize: 0, totalChunks: 0,
+            loadedMap: {}, paused: false, stopped: false, useChunk: false, uploading: false
+        };
 
         var contentHtml = '<div style="padding:20px;">'
             + '<div class="app-upload-zone" id="dlgUploadZone">'
@@ -328,7 +453,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
             + '<div class="app-upload-text">拖拽 .zip 文件到此处</div>'
             + '<div class="app-upload-or">或</div>'
             + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="dlgBtnSelectFile"><i class="fa fa-folder-open"></i> 选择文件</button>'
-            + '<div class="app-upload-hint">仅支持 .zip 格式的应用包</div>'
+            + '<div class="app-upload-hint">仅支持 .zip 格式的应用包，大文件自动分片上传，中断可续传</div>'
             + '</div>'
             + '<div class="app-upload-file" id="dlgUploadFileInfo" style="display:none;">'
             + '<div class="app-upload-file-info">'
@@ -339,7 +464,15 @@ layui.use(['jquery', 'layer', 'form'], function(){
             + '</div>'
             + '<button type="button" class="app-upload-file-remove" id="dlgBtnRemoveFile"><i class="fa fa-times"></i></button>'
             + '</div></div>'
+            + '<div id="dlgUploadProgress" style="display:none;margin-top:15px;">'
+            + '<div style="height:8px;background:#e8e8e8;border-radius:4px;overflow:hidden;">'
+            + '<div id="dlgUploadProgressInner" style="height:100%;width:0;background:#1e9fff;transition:width .2s;"></div></div>'
+            + '<div style="display:flex;justify-content:space-between;margin-top:6px;font-size:12px;color:#999;">'
+            + '<span id="dlgUploadStatusText">等待上传</span>'
+            + '<span id="dlgUploadMetaText"></span></div>'
+            + '</div>'
             + '<div style="text-align:center;margin-top:15px;">'
+            + '<button type="button" class="layui-btn layui-btn-primary layui-btn-sm" id="dlgBtnPauseResume" style="display:none;margin-right:8px;">暂停</button>'
             + '<button type="button" class="layui-btn layui-btn-disabled" id="dlgBtnSubmit" disabled><i class="fa fa-download"></i> ' + (title || '开始安装') + '</button>'
             + '</div></div>';
 
@@ -349,6 +482,8 @@ layui.use(['jquery', 'layer', 'form'], function(){
             area: ['480px', '400px'],
             content: contentHtml,
             end: function() {
+                // 弹窗关闭即终止：不再派发后续分片（已发出的请求不中断，结果被忽略）
+                uploadCtx.stopped = true;
                 fileInput.remove();
             },
             success: function(layero) {
@@ -356,8 +491,18 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 var uploadZone = layero.find('#dlgUploadZone');
                 var fileInfo = layero.find('#dlgUploadFileInfo');
                 var btnSubmit = layero.find('#dlgBtnSubmit');
+                var btnPause = layero.find('#dlgBtnPauseResume');
+                var $progress = layero.find('#dlgUploadProgress');
+                var $progressInner = layero.find('#dlgUploadProgressInner');
+                var $statusText = layero.find('#dlgUploadStatusText');
+                var $metaText = layero.find('#dlgUploadMetaText');
+                var speedSamples = [];   // 速度采样：滑动窗口（最近 3 秒）
 
                 function setFile(file) {
+                    if (uploadCtx.uploading) {
+                        layer.msg('正在上传中，请等待完成或关闭弹窗终止', {icon:0});
+                        return;
+                    }
                     if (!file || !file.name.endsWith('.zip')) {
                         layer.msg('请选择 .zip 格式的应用包', {icon:2});
                         return;
@@ -371,6 +516,10 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 }
 
                 function clearFile() {
+                    if (uploadCtx.uploading) {
+                        layer.msg('正在上传中，请等待完成或关闭弹窗终止', {icon:0});
+                        return;
+                    }
                     selectedFile = null;
                     fileInput.val('');
                     uploadZone.show();
@@ -408,79 +557,328 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     clearFile();
                 });
 
-                btnSubmit.on('click', function() {
-                    if (!selectedFile) return;
-                    var formData = new FormData();
-                    formData.append('package', selectedFile);
-                    if (extraData) {
-                        for (var key in extraData) {
-                            if (extraData.hasOwnProperty(key)) {
-                                formData.append(key, extraData[key]);
+                // ===== 进度渲染 =====
+                function chunkBytesOf(index) {
+                    var start = index * uploadCtx.chunkSize;
+                    return Math.max(0, Math.min(uploadCtx.chunkSize, uploadCtx.file.size - start));
+                }
+
+                /** 已传字节 = 各片已收字节之和（并发时各片只更新自己的槽位，避免重复计数） */
+                function sumLoaded() {
+                    var total = 0;
+                    for (var key in uploadCtx.loadedMap) {
+                        if (Object.prototype.hasOwnProperty.call(uploadCtx.loadedMap, key)) total += uploadCtx.loadedMap[key];
+                    }
+                    return total;
+                }
+
+                function renderProgress(statusText) {
+                    if (!uploadCtx.file) return;
+                    var loaded = sumLoaded();
+                    var percent = uploadCtx.file.size > 0
+                        ? Math.min(100, Math.floor(loaded / uploadCtx.file.size * 100)) : 0;
+                    $progressInner.css('width', percent + '%');
+                    $statusText.text(statusText);
+
+                    var now = Date.now();
+                    speedSamples.push({ t: now, b: loaded });
+                    while (speedSamples.length > 2 && now - speedSamples[0].t > 3000) speedSamples.shift();
+                    var span = (now - speedSamples[0].t) / 1000;
+                    var speed = span > 0.2 ? Math.max(0, (loaded - speedSamples[0].b) / span) : 0;
+
+                    var meta = percent + '%';
+                    if (speed > 0 && statusText === '上传中') {
+                        meta += ' · ' + (speed / 1048576).toFixed(2) + ' MB/s';
+                        var remain = (uploadCtx.file.size - loaded) / speed;
+                        if (remain > 0 && isFinite(remain)) meta += ' · 约' + Math.ceil(remain) + '秒';
+                    }
+                    $metaText.text(meta);
+                }
+
+                function sleep(ms) {
+                    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+                }
+
+                /** 等待取消暂停；弹窗已关闭时返回 false 让派发立即终止 */
+                async function waitWhilePaused() {
+                    while (uploadCtx.paused && !uploadCtx.stopped) await sleep(300);
+                    return !uploadCtx.stopped;
+                }
+
+                // ===== 分片通道（参照附件管理实现）=====
+                /**
+                 * 并发池：最多 limit 个任务同时跑，任一任务抛错即停止派发新任务。
+                 * 已发出的请求不中断（浏览器无法取消已发出的分片而不浪费），
+                 * 但不再派发后续分片，尽快进入「已暂停」态等待用户续传。
+                 */
+                async function runPool(tasks, limit) {
+                    var cursor = 0;
+                    var failure = null;
+
+                    async function worker() {
+                        while (cursor < tasks.length && failure === null) {
+                            if (uploadCtx.stopped) { failure = failure || new Error('已取消上传'); break; }
+                            if (!(await waitWhilePaused())) { failure = failure || new Error('已取消上传'); break; }
+                            var current = cursor++;
+                            try {
+                                await tasks[current]();
+                            } catch (err) {
+                                failure = err;
                             }
                         }
                     }
-                    var loadIdx = layer.load(2, {content:'正在处理，请耐心等待...', time:0});
-                    $.ajax({
-                        url: submitUrl,
-                        type: 'POST',
-                        data: formData,
-                        processData: false,
-                        contentType: false,
-                        timeout: 600000,
-                        dataType: 'json',
-                        success: function(res) {
-                            layer.close(loadIdx);
-                            if (res.code === 0) {
-                                // 手动升级（指定 app_id）成功后清除该应用的待升级记录
-                                if (extraData && extraData.app_id) clearPendingUpdate(extraData.app_id);
-                                var msg = onSuccess ? onSuccess(res) : '操作成功';
-                                layer.msg(msg, {icon:1, time:1500}, function() {
-                                    layer.close(upDlgIdx);
-                                    loadApps();
-                                    if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                                    // 手动升级成功后更新检查更新弹窗状态并询问是否启用
-                                    if (extraData && extraData.app_id) {
-                                        markCheckItemUpgraded(extraData.app_id, '');
-                                        promptEnableAfterUpgrade(extraData.app_id);
-                                    } else {
-                                        promptEnableFirstInstalledApp();
+
+                    var workers = [];
+                    var count = Math.min(limit, tasks.length);
+                    for (var i = 0; i < count; i++) workers.push(worker());
+                    await Promise.all(workers);
+
+                    if (failure !== null) throw failure;
+                }
+
+                /** 单片上传，失败自动重试（退避 1s / 2s / 4s）；服务端对同一序号幂等覆盖 */
+                async function sendChunkWithRetry(index) {
+                    var start = index * uploadCtx.chunkSize;
+                    var blob = uploadCtx.file.slice(start, start + uploadCtx.chunkSize);
+                    var delay = 1000;
+
+                    for (var attempt = 1; attempt <= APP_CHUNK_MAX_RETRY; attempt++) {
+                        if (uploadCtx.stopped) throw new Error('已取消上传');
+                        await waitWhilePaused();
+                        try {
+                            var formData = new FormData();
+                            formData.append('_token', '{{ csrf_token() }}');
+                            formData.append('upload_id', uploadCtx.uploadId);
+                            formData.append('chunk_index', String(index));
+                            formData.append('chunk', blob, 'chunk_' + index + '.part');
+
+                            await postAppChunk(APP_CHUNK_API_UPLOAD, formData, function (loaded) {
+                                // 单片已传字节不得超过该片实际大小，取高水位保证重试时进度只前进不后退
+                                uploadCtx.loadedMap[index] = Math.max(
+                                    uploadCtx.loadedMap[index] || 0,
+                                    Math.min(loaded, chunkBytesOf(index))
+                                );
+                                renderProgress('上传中');
+                            }, uploadCtx);
+
+                            uploadCtx.loadedMap[index] = chunkBytesOf(index);
+                            renderProgress('上传中');
+                            return;
+                        } catch (err) {
+                            if (uploadCtx.stopped || attempt === APP_CHUNK_MAX_RETRY) throw err;
+                            await sleep(delay);
+                            delay *= 2;
+                        }
+                    }
+                }
+
+                /**
+                 * 分片通道：init 取权威片数 → 只传缺失片 → complete 合并并安装/升级
+                 * init 返回的 uploaded 数组即「服务端已收片序号」，续传时重新 init
+                 * 即可拿到最新缺失清单，从断点继续。
+                 */
+                async function uploadByChunk(initRes) {
+                    var data = initRes.data;
+                    uploadCtx.uploadId = data.upload_id;
+                    uploadCtx.chunkSize = data.chunk_size;
+                    uploadCtx.totalChunks = data.total_chunks;
+                    uploadCtx.loadedMap = {};
+
+                    data.uploaded.forEach(function (index) {
+                        uploadCtx.loadedMap[index] = chunkBytesOf(index);
+                    });
+                    renderProgress('上传中');
+
+                    var pending = [];
+                    for (var index = 0; index < data.total_chunks; index++) {
+                        if (data.uploaded.indexOf(index) === -1) pending.push(index);
+                    }
+
+                    if (pending.length > 0) {
+                        var tasks = pending.map(function (chunkIndex) {
+                            return function () { return sendChunkWithRetry(chunkIndex); };
+                        });
+                        await runPool(tasks, APP_CHUNK_CONCURRENCY);
+                    }
+
+                    if (uploadCtx.stopped) throw new Error('已取消上传');
+
+                    renderProgress('合并中，正在安装/升级...');
+                    $metaText.text('');
+
+                    var completeData = {
+                        _token: '{{ csrf_token() }}',
+                        upload_id: uploadCtx.uploadId,
+                        name: uploadCtx.file.name,
+                        app_id: (extraData && extraData.app_id) || ''
+                    };
+                    if (extraData) {
+                        for (var key in extraData) {
+                            if (key !== 'app_id' && extraData.hasOwnProperty(key)) completeData[key] = extraData[key];
+                        }
+                    }
+
+                    var completeRes = await postAppForm(APP_CHUNK_API_COMPLETE, completeData);
+
+                    if (!completeRes || completeRes.code !== 0) {
+                        throw new Error((completeRes && completeRes.message) || '合并失败');
+                    }
+                    return completeRes;
+                }
+
+                /**
+                 * 单请求通道（use_chunk = false 时的小包分支）：与改造前完全一致
+                 * 仍 POST 原 submitUrl（apps/upload），仅补上传进度回调。
+                 */
+                function uploadByLegacy() {
+                    var formData = new FormData();
+                    formData.append('package', uploadCtx.file);
+                    formData.append('_token', '{{ csrf_token() }}');
+                    if (extraData) {
+                        for (var key in extraData) {
+                            if (extraData.hasOwnProperty(key)) formData.append(key, extraData[key]);
+                        }
+                    }
+                    return new Promise(function (resolve, reject) {
+                        $.ajax({
+                            url: submitUrl, type: 'POST', data: formData,
+                            processData: false, contentType: false, timeout: 600000, dataType: 'json',
+                            xhr: function () {
+                                var xhr = new XMLHttpRequest();
+                                xhr.upload.onprogress = function (event) {
+                                    if (event.lengthComputable) {
+                                        uploadCtx.loadedMap = { 0: event.loaded };
+                                        renderProgress('上传中');
                                     }
-                                });
-                            } else {
-                                showErrorDialog(res.message || '操作失败');
+                                };
+                                return xhr;
+                            },
+                            success: function (res) {
+                                if (res && res.code === 0) { resolve(res); return; }
+                                reject(new Error((res && res.message) || '操作失败'));
+                            },
+                            error: function (xhr) {
+                                if (xhr.status === 401) { reject(new Error('登录已过期，请重新登录')); return; }
+                                // 尝试解析响应体，后端可能已成功但连接异常断开
+                                var res = null;
+                                try { res = JSON.parse(xhr.responseText); } catch (e) {}
+                                if (res && res.code === 0) { resolve(res); return; }
+                                reject(new Error((res && res.message) || ('操作失败（HTTP ' + (xhr.status || 'unknown') + '）')));
                             }
-                        },
-                        error: function(xhr) {
-                            layer.close(loadIdx);
-                            if (xhr.status === 401) return;
-                            // 尝试解析响应体，后端可能已成功但连接异常断开
-                            try {
-                                var res = JSON.parse(xhr.responseText);
-                                if (res && res.code === 0) {
-                                    if (extraData && extraData.app_id) clearPendingUpdate(extraData.app_id);
-                                    var msg = onSuccess ? onSuccess(res) : '操作成功';
-                                    layer.msg(msg, {icon:1, time:1500}, function() {
-                                        layer.close(upDlgIdx);
-                                        loadApps();
-                                        if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
-                                        if (extraData && extraData.app_id) {
-                                            markCheckItemUpgraded(extraData.app_id, '');
-                                            promptEnableAfterUpgrade(extraData.app_id);
-                                        } else {
-                                            promptEnableFirstInstalledApp();
-                                        }
-                                        return;
-                                    });
-                                    return;
-                                }
-                                if (res && res.message) {
-                                    showErrorDialog(res.message);
-                                    return;
-                                }
-                            } catch(e) {}
-                            showErrorDialog('操作失败，请稍后重试 (HTTP ' + (xhr.status || 'unknown') + ')');
+                        });
+                    });
+                }
+
+                /** 成功收尾：与原单请求通道的成功处理完全一致 */
+                function handleSuccess(res) {
+                    $progressInner.css('width', '100%');
+                    $statusText.text('安装完成').css('color', '#16b777');
+                    $metaText.text('100%');
+                    btnPause.hide().text('暂停');
+                    // 手动升级（指定 app_id）成功后清除该应用的待升级记录
+                    if (extraData && extraData.app_id) clearPendingUpdate(extraData.app_id);
+                    var msg = onSuccess ? onSuccess(res) : '操作成功';
+                    layer.msg(msg, {icon:1, time:1500}, function() {
+                        layer.close(upDlgIdx);
+                        loadApps();
+                        if (top.PearAdmin && top.PearAdmin.refreshMenu) top.PearAdmin.refreshMenu();
+                        // 手动升级成功后更新检查更新弹窗状态并询问是否启用
+                        if (extraData && extraData.app_id) {
+                            markCheckItemUpgraded(extraData.app_id, '');
+                            promptEnableAfterUpgrade(extraData.app_id);
+                        } else {
+                            promptEnableFirstInstalledApp();
                         }
                     });
+                }
+
+                /** 失败收尾：分片通道转「已暂停」可续传；单请求通道恢复按钮并报错 */
+                function handleFailure(err) {
+                    uploadCtx.uploading = false;
+                    speedSamples = [];
+                    if (uploadCtx.useChunk && uploadCtx.uploadId) {
+                        // 会话保留在服务端，点「继续上传」重新 init 即从断点继续
+                        renderProgress('已暂停');
+                        $statusText.css('color', '#ff5722');
+                        $metaText.text(err.message || '上传中断');
+                        btnPause.show().text('继续上传');
+                    } else {
+                        $progress.hide();
+                        btnPause.hide().text('暂停');
+                        btnSubmit.prop('disabled', false).removeClass('layui-btn-disabled');
+                        showErrorDialog(err.message || '操作失败');
+                    }
+                }
+
+                /** 主流程：init 由服务端判定通道（小包自动回退单请求通道） */
+                async function processUpload(isResume) {
+                    try {
+                        if (!isResume) {
+                            uploadCtx.identifier = '';
+                            uploadCtx.uploadId = '';
+                            uploadCtx.useChunk = false;
+                            uploadCtx.loadedMap = {};
+                            speedSamples = [];
+                            $progressInner.css('width', '0');
+                            $statusText.css('color', '');
+                            $progress.show();
+                            renderProgress('计算校验中...');
+                        }
+
+                        if (!uploadCtx.identifier) {
+                            uploadCtx.identifier = await calcFileIdentifier(uploadCtx.file);
+                        }
+                        if (uploadCtx.stopped) return;
+
+                        var initRes = await postAppForm(APP_CHUNK_API_INIT, {
+                            _token: '{{ csrf_token() }}', name: uploadCtx.file.name,
+                            size: String(uploadCtx.file.size), identifier: uploadCtx.identifier
+                        });
+
+                        if (!initRes || initRes.code !== 0) {
+                            throw new Error((initRes && initRes.message) || '初始化失败');
+                        }
+
+                        var res;
+                        if (initRes.data.use_chunk) {
+                            // 通道判定唯一真相源在服务端
+                            uploadCtx.useChunk = true;
+                            btnPause.show().text(uploadCtx.paused ? '继续上传' : '暂停');
+                            res = await uploadByChunk(initRes);
+                        } else {
+                            res = await uploadByLegacy();
+                        }
+
+                        handleSuccess(res);
+                    } catch (err) {
+                        if (uploadCtx.stopped) return;
+                        if (err && /已取消上传/.test(err.message || '')) return;
+                        handleFailure(err);
+                    }
+                }
+
+                btnSubmit.on('click', function() {
+                    if (!selectedFile || uploadCtx.uploading) return;
+                    uploadCtx.file = selectedFile;
+                    uploadCtx.uploading = true;
+                    uploadCtx.paused = false;
+                    btnSubmit.prop('disabled', true).addClass('layui-btn-disabled');
+                    processUpload(false);
+                });
+
+                // 暂停 / 继续上传（仅分片通道可见）：
+                // 暂停不中断已发出的分片，只停止派发；继续时重新 init 取最新缺失片
+                btnPause.on('click', function() {
+                    if (uploadCtx.paused) {
+                        uploadCtx.paused = false;
+                        $(this).text('暂停');
+                        $statusText.css('color', '');
+                        processUpload(true);
+                    } else {
+                        uploadCtx.paused = true;
+                        $(this).text('继续上传');
+                        renderProgress('已暂停');
+                    }
                 });
             }
         });
