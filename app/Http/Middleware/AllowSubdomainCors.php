@@ -120,11 +120,13 @@ class AllowSubdomainCors
         // 预检请求（OPTIONS）：直接返回 204，不进入路由层
         // 若不拦截，OPTIONS 请求会被 auth:web 中间件重定向到登录页（无 cookie），
         // 浏览器收到 302 而非 204/200，判定 CORS 失败。
+        // 放行方法须覆盖白名单实际用到的方法：博客账号页资料 / 密码走 PUT，
+        // 应用侧还有 DELETE 场景；缺方法会导致预检失败、实际请求被浏览器拦截。
         if ($request->isMethod('OPTIONS')) {
             return response('', 204, [
                 'Access-Control-Allow-Origin' => $allowedOrigin,
                 'Access-Control-Allow-Credentials' => 'true',
-                'Access-Control-Allow-Methods' => 'GET, POST, OPTIONS',
+                'Access-Control-Allow-Methods' => 'GET, POST, PUT, DELETE, OPTIONS',
                 // 页面 $.ajaxSetup 全局携带 X-CSRF-TOKEN 头，跨域预检会要求放行该头
                 'Access-Control-Allow-Headers' => 'Content-Type, X-Requested-With, Authorization, X-CSRF-TOKEN, X-XSRF-TOKEN',
                 'Access-Control-Max-Age' => '86400',
