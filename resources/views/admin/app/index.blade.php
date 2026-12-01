@@ -328,6 +328,31 @@ layui.use(['jquery', 'layer', 'form'], function(){
     var APP_CHUNK_CONCURRENCY = 3;   // 并发分片数：过高会触发浏览器同域连接限制并挤占其他请求
     var APP_CHUNK_MAX_RETRY = 3;     // 单片失败重试次数，退避 1s / 2s / 4s
 
+    // CSRF Token 用可更新变量而非页面固化值：后台与前台共用会话，前台登录/登出/切换
+    // 会轮换会话 Token，页面渲染时固化的旧 Token 提交即 419（常见问题第 22 章）。
+    // 初值为渲染时 Token，每次上传提交前经 refreshUploadToken() 换取会话最新值。
+    var CSRF_TOKEN_API = '/api/admin/csrf-token';
+    var uploadCsrfToken = '{{ csrf_token() }}';
+
+    /**
+     * 上传提交前取会话最新 CSRF Token，并同步更新 $.ajaxSetup 全局头
+     * （一次刷新，本页所有后续写请求都受益）；取失败静默降级沿用旧值。
+     */
+    function refreshUploadToken() {
+        return new Promise(function (resolve) {
+            $.ajax({
+                url: CSRF_TOKEN_API, type: 'GET', dataType: 'json',
+                success: function (res) {
+                    if (res && res.data && res.data.token) {
+                        uploadCsrfToken = res.data.token;
+                        $.ajaxSetup({ headers: { 'X-CSRF-TOKEN': uploadCsrfToken } });
+                    }
+                },
+                error: function () { /* 静默降级：沿用旧 Token，由写请求自身暴露错误 */ }
+            }).always(function () { resolve(); });
+        });
+    }
+
     /**
      * FNV-1a 32 位哈希（字符串输入）
      * 乘法用移位加法实现，避免 JS 数值精度丢失；每步 >>> 0 保持无符号 32 位。
@@ -410,31 +435,41 @@ layui.use(['jquery', 'layer', 'form'], function(){
      * - X-CSRF-TOKEN：原生 XHR 不经过 $.ajaxSetup，缺它会被 CSRF 中间件拒绝；
      * - X-Requested-With / Accept：缺它们时 Laravel 的 expectsJson() 为假，
      *   参数校验失败会返回 302 重定向而非 JSON，前端拿到空响应无从提示。
+     * 遇 419（Token 在前置刷新后被轮换）静默刷新重放一次，全程无感。
      */
     function postAppChunk(url, formData, onProgress, item) {
         return new Promise(function (resolve, reject) {
-            var xhr = new XMLHttpRequest();
-            if (item) item.xhr = xhr;   // 供弹窗关闭时中断当前分片请求
-            xhr.open('POST', url, true);
-            xhr.setRequestHeader('X-CSRF-TOKEN', '{{ csrf_token() }}');
-            xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-            xhr.setRequestHeader('Accept', 'application/json');
-            xhr.upload.onprogress = function (event) {
-                if (event.lengthComputable) onProgress(event.loaded);
-            };
-            xhr.onload = function () {
-                var res = null;
-                try { res = JSON.parse(xhr.responseText); } catch (err) { res = null; }
-                if (xhr.status >= 200 && xhr.status < 300 && res && res.code === 0) {
-                    resolve(res);
-                } else {
-                    reject(new Error((res && res.message) || ('请求失败（HTTP ' + xhr.status + '）')));
-                }
-            };
-            xhr.onerror = function () { reject(new Error('网络异常，请检查连接后重试')); };
-            xhr.ontimeout = function () { reject(new Error('请求超时')); };
-            xhr.send(formData);
+            attemptAppChunkRequest(url, formData, onProgress, item, 0, resolve, reject);
         });
+    }
+
+    function attemptAppChunkRequest(url, formData, onProgress, item, retried, resolve, reject) {
+        var xhr = new XMLHttpRequest();
+        if (item) item.xhr = xhr;   // 供弹窗关闭时中断当前分片请求
+        xhr.open('POST', url, true);
+        xhr.setRequestHeader('X-CSRF-TOKEN', uploadCsrfToken);
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        xhr.setRequestHeader('Accept', 'application/json');
+        xhr.upload.onprogress = function (event) {
+            if (event.lengthComputable) onProgress(event.loaded);
+        };
+        xhr.onload = function () {
+            var res = null;
+            try { res = JSON.parse(xhr.responseText); } catch (err) { res = null; }
+            if (xhr.status >= 200 && xhr.status < 300 && res && res.code === 0) {
+                resolve(res);
+            } else if (xhr.status === 419 && !retried) {
+                // 会话 Token 在前置刷新之后又被轮换：刷新后重放一次
+                refreshUploadToken().then(function () {
+                    attemptAppChunkRequest(url, formData, onProgress, item, 1, resolve, reject);
+                });
+            } else {
+                reject(new Error((res && res.message) || ('请求失败（HTTP ' + xhr.status + '）')));
+            }
+        };
+        xhr.onerror = function () { reject(new Error('网络异常，请检查连接后重试')); };
+        xhr.ontimeout = function () { reject(new Error('请求超时')); };
+        xhr.send(formData);
     }
 
     function openUploadDialog(title, submitUrl, onSuccess, extraData) {
@@ -647,7 +682,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                         await waitWhilePaused();
                         try {
                             var formData = new FormData();
-                            formData.append('_token', '{{ csrf_token() }}');
+                            formData.append('_token', uploadCsrfToken);
                             formData.append('upload_id', uploadCtx.uploadId);
                             formData.append('chunk_index', String(index));
                             formData.append('chunk', blob, 'chunk_' + index + '.part');
@@ -707,7 +742,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     $metaText.text('');
 
                     var completeData = {
-                        _token: '{{ csrf_token() }}',
+                        _token: uploadCsrfToken,
                         upload_id: uploadCtx.uploadId,
                         name: uploadCtx.file.name,
                         app_id: (extraData && extraData.app_id) || ''
@@ -733,7 +768,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 function uploadByLegacy() {
                     var formData = new FormData();
                     formData.append('package', uploadCtx.file);
-                    formData.append('_token', '{{ csrf_token() }}');
+                    formData.append('_token', uploadCsrfToken);
                     if (extraData) {
                         for (var key in extraData) {
                             if (extraData.hasOwnProperty(key)) formData.append(key, extraData[key]);
@@ -813,6 +848,10 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 /** 主流程：init 由服务端判定通道（小包自动回退单请求通道） */
                 async function processUpload(isResume) {
                     try {
+                        // 提交前刷新会话 CSRF Token：前台登录/登出轮换会让页面固化的
+                        // 旧 Token 419（常见问题第 22 章），静默降级不影响正常流程
+                        await refreshUploadToken();
+
                         if (!isResume) {
                             uploadCtx.identifier = '';
                             uploadCtx.uploadId = '';
@@ -831,7 +870,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                         if (uploadCtx.stopped) return;
 
                         var initRes = await postAppForm(APP_CHUNK_API_INIT, {
-                            _token: '{{ csrf_token() }}', name: uploadCtx.file.name,
+                            _token: uploadCsrfToken, name: uploadCtx.file.name,
                             size: String(uploadCtx.file.size), identifier: uploadCtx.identifier
                         });
 
