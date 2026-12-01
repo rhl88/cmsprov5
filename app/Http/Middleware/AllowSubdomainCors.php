@@ -32,6 +32,18 @@ class AllowSubdomainCors
         'api/app/*',
         // 官网开发动态公开只读接口：供后台仪表盘等任意来源跨域读取最新动态（见 handle 中的公开只读分支）
         'api/home/moments/latest',
+        // 墨迹博客（NiurenInkblog）子域名模式：博客账号页与顶栏直连框架用户 API
+        'api/user/profile',
+        'api/user/avatar',
+        'api/user/password',
+        'api/user/logout',
+        // 墨迹博客（NiurenInkblog）子域名模式：账号绑定面板（bind-center 组件）跨域调用统一登录绑定 API
+        'api/cmspro/sso/user/bindings',
+        'api/cmspro/sso/user/unbind/*',
+        'api/cmspro/sso/user/bind/*',
+        'api/cmspro/sso/user/change-email',
+        'api/cmspro/sso/user/change-email/code',
+        'api/cmspro/sso/auth/*',
     ];
 
     /**
