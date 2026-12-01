@@ -174,7 +174,6 @@ define('STORAGE_PATH', ROOT_PATH . '/storage');
 define('ARTISAN_PATH', ROOT_PATH . '/artisan');
 define('LOCK_FILE', STORAGE_PATH . '/installed.lock');
 define('LOG_PATH', STORAGE_PATH . '/logs');
-define('DEBUG_LOG', PUBLIC_PATH . '/install_debug.log');
 define('PROGRESS_FILE', STORAGE_PATH . '/install_progress.json');
 // 安装总步骤数，由 installStepNames() 推导，避免与实际步骤数量不一致
 define('TOTAL_INSTALL_STEPS', count(installStepNames()));
@@ -206,12 +205,14 @@ if (file_exists(LOCK_FILE)) {
     exit;
 }
 
-function log_message(string $message, string $level = 'info')
+function log_message(string $message, string $level = 'info'): void
 {
     $timestamp = date('Y-m-d H:i:s');
     $entry = "[{$timestamp}] [{$level}] {$message}\n";
-    file_put_contents(LOG_PATH . '/install_' . date('Y-m-d') . '.log', $entry, FILE_APPEND);
-    file_put_contents(DEBUG_LOG, $entry, FILE_APPEND);
+    // 只保留按日滚动的这份：storage/logs/install_YYYY-MM-DD.log，与 setup.php 的 setup_*.log 同口径。
+    // 早期版本还双写 public/install_debug.log —— public 目录可被 Web 直接访问，安装日志含数据库
+    // 主机、库名、管理员账号等敏感信息，且每次运行生成两份内容完全相同的文件，故移除。
+    file_put_contents(LOG_PATH . '/install_' . date('Y-m-d') . '.log', $entry, FILE_APPEND | LOCK_EX);
 }
 
 /**
