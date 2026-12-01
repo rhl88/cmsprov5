@@ -227,16 +227,39 @@ class VersionCheckService
                     ->get($this->getApiUrl() . '/api/versionsvr/latest');
 
                 if (!$response->successful()) {
-                    return null;
+                    return $this->fetchStaticLatest();
                 }
 
                 $json = $response->json();
-                return $json['data'] ?? null;
+                $data = $json['data'] ?? null;
+
+                return is_array($data) ? $data : $this->fetchStaticLatest();
             } catch (\Throwable $e) {
                 Log::error('获取最新版本失败', ['error' => $e->getMessage()]);
-                return null;
+                return $this->fetchStaticLatest();
             }
         });
+    }
+
+    /**
+     * 静态接口降级：最新版本（static/versionsvr/latest.json）
+     */
+    protected function fetchStaticLatest(): ?array
+    {
+        $json = $this->fetchStaticJson('static/versionsvr/latest.json');
+        $data = $json['data'] ?? null;
+
+        if (! is_array($data) || empty($data)) {
+            return null;
+        }
+
+        return [
+            'version' => (string) ($data['version'] ?? $data['to_version'] ?? ''),
+            'build' => (string) ($data['build'] ?? ''),
+            'changelog' => (string) ($data['changelog'] ?? ''),
+            'release_date' => $data['release_date'] ?? null,
+            'download_url' => (string) ($data['download_url'] ?? ''),
+        ];
     }
 
     protected function fetchUpgradeSteps(string $fromVersion, string $toVersion): array
@@ -257,16 +280,121 @@ class VersionCheckService
                     ]);
 
                 if (!$response->successful()) {
-                    return [];
+                    return $this->fetchStaticSteps($fromVersion, $toVersion);
                 }
 
                 $json = $response->json();
-                return $json['data'] ?? [];
+                $data = $json['data'] ?? [];
+
+                return is_array($data) && ! empty($data)
+                    ? $data
+                    : $this->fetchStaticSteps($fromVersion, $toVersion);
             } catch (\Throwable $e) {
                 Log::error('获取升级步骤失败', ['error' => $e->getMessage()]);
-                return [];
+
+                return $this->fetchStaticSteps($fromVersion, $toVersion);
             }
         });
+    }
+
+    /**
+     * 静态接口降级：从 versions.json 的已发布升级记录本地链式计算升级路径
+     *
+     * @return array<int,array<string,mixed>>
+     */
+    protected function fetchStaticSteps(string $fromVersion, string $toVersion): array
+    {
+        $json = $this->fetchStaticJson('static/versionsvr/versions.json');
+        $items = is_array($json['data'] ?? null) ? $json['data'] : [];
+
+        if (empty($items)) {
+            return [];
+        }
+
+        $path = [];
+        $current = $fromVersion;
+        $guard = 0;
+
+        while ($current !== $toVersion && $guard++ < 30) {
+            $next = null;
+
+            foreach ($items as $item) {
+                if ((string) ($item['from_version'] ?? '') === $current) {
+                    $next = $item;
+                    break;
+                }
+            }
+
+            if (! is_array($next)) {
+                return [];
+            }
+
+            $path[] = $next;
+            $current = (string) ($next['to_version'] ?? '');
+        }
+
+        return $current === $toVersion ? $path : [];
+    }
+
+    /**
+     * 托管服务静态接口基地址（官方接口下发并缓存，故障时沿用缓存值）
+     */
+    protected function getStaticBaseUrl(): string
+    {
+        $cached = Cache::get('versionmgr_static_base_url');
+        if (is_string($cached) && $cached !== '') {
+            return rtrim($cached, '/');
+        }
+
+        try {
+            $response = Http::withOptions(['verify' => false, 'timeout' => 10])
+                ->withHeaders(['Accept' => 'application/json'])
+                ->get($this->getApiUrl() . '/api/hosting/meta');
+            $data = $response->json('data');
+            $baseUrl = is_array($data) ? (string) ($data['static_base_url'] ?? '') : '';
+
+            if ($baseUrl !== '') {
+                $baseUrl = rtrim($baseUrl, '/');
+                Cache::put('versionmgr_static_base_url', $baseUrl, 6 * 3600);
+
+                return $baseUrl;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('获取托管服务静态接口地址失败：' . $e->getMessage());
+        }
+
+        return '';
+    }
+
+    /**
+     * 读取托管服务静态接口 JSON
+     *
+     * @return array<string,mixed>|null
+     */
+    protected function fetchStaticJson(string $file): ?array
+    {
+        $baseUrl = $this->getStaticBaseUrl();
+        if ($baseUrl === '') {
+            return null;
+        }
+
+        try {
+            $response = Http::withOptions(['verify' => false, 'timeout' => 20])
+                ->withHeaders(['Accept' => 'application/json'])
+                ->get($baseUrl . '/' . ltrim($file, '/'));
+
+            if (! $response->successful()) {
+                return null;
+            }
+
+            $json = $response->json();
+
+            return is_array($json) ? $json : null;
+        } catch (\Throwable $e) {
+            Log::warning('读取版本服务静态接口失败：' . $file . ' ' . $e->getMessage());
+
+            return null;
+        }
     }
 
     protected function checkPackagesReady(array $upgradePath): bool

@@ -86,6 +86,12 @@ class AppMarketService
             });
 
             if ($data === null) {
+                // 官方接口不可用 → 降级读托管服务静态接口快照
+                $static = $this->fetchStaticJson('static/market/apps.json');
+                $data = is_array($static['data'] ?? null) ? $static['data'] : null;
+            }
+
+            if ($data === null) {
                 return ApiResponse::error(50012, '应用市场服务不可用1');
             }
 
@@ -151,6 +157,17 @@ class AppMarketService
             });
 
             if ($data === null) {
+                // 官方接口不可用 → 从静态快照中检索该应用
+                $static = $this->fetchStaticJson('static/market/apps.json');
+                foreach (($static['data']['items'] ?? []) as $item) {
+                    if ((string) ($item['app_id'] ?? '') === $appId) {
+                        $data = $item;
+                        break;
+                    }
+                }
+            }
+
+            if ($data === null) {
                 return ApiResponse::error(50006, '应用不存在');
             }
 
@@ -187,6 +204,15 @@ class AppMarketService
             $response = $this->httpClient()->post($apiUrl, $postData);
 
             if (!$response->successful()) {
+                // 托管服务 CDN 302 目标不可用：回退官方本地存储通道（fallback=1）
+                Log::warning('应用市场：CDN 下载通道失败，回退本地存储', [
+                    'app_id' => $appId,
+                    'status' => $response->status(),
+                ]);
+                $response = $this->httpClient()->post($apiUrl . '?fallback=1', $postData);
+            }
+
+            if (!$response->successful()) {
                 $status = $response->status();
                 $body = $response->body();
                 Log::error('应用市场：下载接口返回错误', [
@@ -202,7 +228,7 @@ class AppMarketService
 
             $contentType = $response->header('Content-Type');
 
-            if ($contentType && str_contains($contentType, 'application/zip')) {
+            if ($contentType && (str_contains($contentType, 'application/zip') || str_contains($contentType, 'application/octet-stream'))) {
                 \Illuminate\Support\Facades\File::put($zipPath, $response->body());
                 return $zipPath;
             }
@@ -224,6 +250,17 @@ class AppMarketService
             if ($downloadUrl) {
                 $fileResponse = $this->httpClient()->get($downloadUrl);
                 if (!$fileResponse->successful()) {
+                    // CDN 直链失败：回退官方本地存储通道重新获取
+                    $fallbackResponse = $this->httpClient()->post($apiUrl . '?fallback=1', $postData);
+                    $fallbackType = $fallbackResponse->header('Content-Type');
+
+                    if ($fallbackResponse->successful()
+                        && $fallbackType
+                        && (str_contains($fallbackType, 'application/zip') || str_contains($fallbackType, 'application/octet-stream'))) {
+                        \Illuminate\Support\Facades\File::put($zipPath, $fallbackResponse->body());
+                        return $zipPath;
+                    }
+
                     throw new \RuntimeException('下载链接请求失败：HTTP ' . $fileResponse->status());
                 }
                 \Illuminate\Support\Facades\File::put($zipPath, $fileResponse->body());
@@ -279,6 +316,17 @@ class AppMarketService
                 ->post($apiUrl, $postData);
 
             if (!$response->successful()) {
+                // 托管服务 CDN 302 目标不可用：回退官方本地存储通道（fallback=1）
+                Log::warning('应用市场：CDN 流式下载通道失败，回退本地存储', [
+                    'app_id' => $appId,
+                    'status' => $response->status(),
+                ]);
+                $response = $this->httpClient()
+                    ->withOptions(['stream' => true, 'timeout' => 0, 'connect_timeout' => 15])
+                    ->post($apiUrl . '?fallback=1', $postData);
+            }
+
+            if (!$response->successful()) {
                 // 错误响应体较小，整体读取后按业务错误解析（与 downloadPackage 语义一致）
                 $json = json_decode($response->body(), true);
                 $errMsg = $json['message'] ?? $json['msg'] ?? null;
@@ -287,7 +335,7 @@ class AppMarketService
 
             $contentType = $response->header('Content-Type');
 
-            if ($contentType && str_contains($contentType, 'application/zip')) {
+            if ($contentType && (str_contains($contentType, 'application/zip') || str_contains($contentType, 'application/octet-stream'))) {
                 $this->writeStreamToFile($response, $zipPath, $onProgress);
                 return $zipPath;
             }
@@ -309,6 +357,19 @@ class AppMarketService
                 ->get($downloadUrl);
 
             if (!$fileResponse->successful()) {
+                // CDN 直链失败：回退官方本地存储通道重新获取
+                $fallbackResponse = $this->httpClient()
+                    ->withOptions(['stream' => true, 'timeout' => 0, 'connect_timeout' => 15])
+                    ->post($apiUrl . '?fallback=1', $postData);
+                $fallbackType = $fallbackResponse->header('Content-Type');
+
+                if ($fallbackResponse->successful()
+                    && $fallbackType
+                    && (str_contains($fallbackType, 'application/zip') || str_contains($fallbackType, 'application/octet-stream'))) {
+                    $this->writeStreamToFile($fallbackResponse, $zipPath, $onProgress);
+                    return $zipPath;
+                }
+
                 throw new \RuntimeException('下载链接请求失败：HTTP ' . $fileResponse->status());
             }
 
@@ -461,23 +522,42 @@ class AppMarketService
      */
     protected function probeRemotePackage(string $appId, string $version): array
     {
-        try {
-            $response = $this->httpClient()
-                ->withHeaders(['Range' => 'bytes=0-0'])
-                ->timeout(30)
-                ->get($this->marketDownloadUrl($appId), $this->marketDownloadParams($version));
+        $params = $this->marketDownloadParams($version);
+        $url = $this->marketDownloadUrl($appId);
+
+        $lastMessage = '';
+
+        // 先走优先 CDN 通道，失败或非 206/200 时回退官方本地存储通道一次
+        foreach ([$url, $url . '?fallback=1'] as $index => $requestUrl) {
+            try {
+                $response = $this->httpClient()
+                    ->withHeaders(['Range' => 'bytes=0-0'])
+                    ->timeout(30)
+                    ->get($requestUrl, $params);
+            } catch (\Throwable $e) {
+                $lastMessage = '连接市场服务器失败：' . $e->getMessage();
+                if ($index === 1) {
+                    return ['success' => false, 'message' => $lastMessage];
+                }
+                continue;
+            }
 
             $status = $response->status();
             if ($status !== 206 && $status !== 200) {
-                // 404/405/500 等：旧版市场端无 GET 路由（POST-only）。标记不支持断点续传,
-                // 前端据此回退 download-stream 原通道,行为与改造前完全一致
-                return ['success' => true, 'range' => false, 'total' => 0, 'fingerprint' => '',
-                    'message' => "市场端不支持 GET 分步下载（HTTP {$status}），将回退整体下载通道"];
+                $lastMessage = "市场端不支持 GET 分步下载（HTTP {$status}）";
+                if ($index === 1) {
+                    // 旧版市场端无 GET 路由（POST-only）：标记不支持断点续传，
+                    // 前端据此回退 download-stream 原通道，行为与改造前完全一致
+                    return ['success' => true, 'range' => false, 'total' => 0, 'fingerprint' => '',
+                        'message' => $lastMessage . '，将回退整体下载通道'];
+                }
+                continue;
             }
 
             $psr = $response->toPsrResponse();
             $rangeSupported = $status === 206;
             $total = 0;
+
             if ($rangeSupported) {
                 // Content-Range: bytes 0-0/5914592 → 取斜杠后的总大小
                 if (preg_match('#/\s*(\d+)\s*$#', $psr->getHeaderLine('Content-Range'), $m)) {
@@ -486,6 +566,13 @@ class AppMarketService
             } else {
                 $total = (int) $psr->getHeaderLine('Content-Length');
             }
+
+            // CDN 忽略 Range 返回全量 200 时，仍尝试回退本地通道确认是否支持 206
+            if ($index === 0 && ! $rangeSupported) {
+                $lastMessage = 'CDN 未按 Range 返回分片';
+                continue;
+            }
+
             if ($total <= 0) {
                 return ['success' => false, 'message' => '无法获取应用包大小'];
             }
@@ -496,9 +583,9 @@ class AppMarketService
                 'total' => $total,
                 'fingerprint' => $psr->getHeaderLine('ETag') . '|' . $psr->getHeaderLine('Last-Modified'),
             ];
-        } catch (\Throwable $e) {
-            return ['success' => false, 'message' => '连接市场服务器失败：' . $e->getMessage()];
         }
+
+        return ['success' => false, 'message' => $lastMessage ?: '无法连接市场服务器'];
     }
 
     /**
@@ -545,6 +632,22 @@ class AppMarketService
         } catch (\Throwable $e) {
             $interrupted = true;
             $errorMessage = $e->getMessage();
+        }
+
+        // 非 206（CDN 302 目标不支持 Range 或本地通道拒绝）：回退官方本地存储通道重试一次
+        if (! $interrupted && $statusCode !== 206) {
+            @unlink($chunkPath);
+            try {
+                $response = $this->httpClient()
+                    ->withHeaders(['Range' => 'bytes=' . $offset . '-' . ($offset + $length - 1)])
+                    ->timeout(60)
+                    ->withOptions(['sink' => $chunkPath])
+                    ->get($this->marketDownloadUrl($appId) . '?fallback=1', $this->marketDownloadParams($version));
+                $statusCode = $response->status();
+            } catch (\Throwable $e) {
+                $interrupted = true;
+                $errorMessage = $e->getMessage();
+            }
         }
 
         // 非 206 响应（限流 429、服务端错误等）：chunk 内容不可信，丢弃并保持断点不动
@@ -813,6 +916,12 @@ class AppMarketService
                 });
 
             if ($data === null) {
+                // 官方接口不可用 → 降级读静态首页快照
+                $static = $this->fetchStaticJson('static/market/home.json');
+                $data = is_array($static['data'] ?? null) ? $static['data'] : null;
+            }
+
+            if ($data === null) {
                 return ApiResponse::error(50012, '应用市场服务不可用6');
             }
 
@@ -837,6 +946,66 @@ class AppMarketService
 
         $json = $response->json();
         return $json['data'] ?? null;
+    }
+
+    /**
+     * 托管服务静态接口基地址
+     *
+     * 优先读取官方下发的静态接口地址（GET /api/hosting/meta），成功后缓存；
+     * 官方接口故障时沿用缓存值，静态接口仍可直连，实现「官方故障不中断」。
+     */
+    protected function getStaticBaseUrl(): string
+    {
+        $cached = Cache::get('market_static_base_url');
+        if (is_string($cached) && $cached !== '') {
+            return rtrim($cached, '/');
+        }
+
+        try {
+            $response = $this->httpClient()->timeout(10)->get($this->getApiUrl() . '/api/hosting/meta');
+            $data = $response->json('data');
+            $baseUrl = is_array($data) ? (string) ($data['static_base_url'] ?? '') : '';
+
+            if ($baseUrl !== '') {
+                $baseUrl = rtrim($baseUrl, '/');
+                Cache::put('market_static_base_url', $baseUrl, 6 * 3600);
+
+                return $baseUrl;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('获取托管服务静态接口地址失败：' . $e->getMessage());
+        }
+
+        return '';
+    }
+
+    /**
+     * 读取托管服务静态接口 JSON（如 static/market/apps.json）
+     *
+     * @return array<string,mixed>|null
+     */
+    protected function fetchStaticJson(string $file): ?array
+    {
+        $baseUrl = $this->getStaticBaseUrl();
+        if ($baseUrl === '') {
+            return null;
+        }
+
+        try {
+            $response = $this->httpClient()->timeout(20)->get($baseUrl . '/' . ltrim($file, '/'));
+
+            if (! $response->successful()) {
+                return null;
+            }
+
+            $json = $response->json();
+
+            return is_array($json) ? $json : null;
+        } catch (\Throwable $e) {
+            Log::warning('读取市场静态接口失败：' . $file . ' ' . $e->getMessage());
+
+            return null;
+        }
     }
 
     /**

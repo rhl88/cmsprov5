@@ -143,8 +143,26 @@ class PackageService
         $fileName = "cmspro-{$fromVersion}-to-{$toVersion}.zip";
         $zipPath = $this->packagePath . '/' . $fileName;
 
+        // 官方下载端点为优先 CDN 通道（302 跳对象存储）；失败时回退本地存储（fallback=1）
+        $fallbackUrl = '';
+        if (str_contains($downloadUrl, '/api/versionsvr/download/')) {
+            $fallbackUrl = $downloadUrl . (str_contains($downloadUrl, '?') ? '&' : '?') . 'fallback=1';
+        } else {
+            // 传入的是 CDN 直链时，回退官方升级包端点
+            $fallbackUrl = rtrim(config('apps.market.api_url'), '/')
+                . '/api/versionsvr/download/' . rawurlencode($fromVersion) . '/to/' . rawurlencode($toVersion) . '?fallback=1';
+        }
+
         try {
-            $response = Http::withOptions(['verify' => false])->get($downloadUrl);
+            $response = Http::withOptions(['verify' => false, 'timeout' => 0, 'connect_timeout' => 15])->get($downloadUrl);
+
+            if (!$response->successful() && $fallbackUrl !== '') {
+                Log::warning('升级包 CDN 下载失败，回退官方本地存储', [
+                    'url' => $downloadUrl,
+                    'status' => $response->status(),
+                ]);
+                $response = Http::withOptions(['verify' => false, 'timeout' => 0, 'connect_timeout' => 15])->get($fallbackUrl);
+            }
 
             if (!$response->successful()) {
                 return ApiResponse::error(60012, '升级包下载失败：HTTP ' . $response->status());
