@@ -56,8 +56,14 @@ define('PUBLIC_PATH', $isPublicDir ? __DIR__ : __DIR__ . '/public');
 define('LOG_PATH', STORAGE_PATH . '/logs');
 define('PROGRAM_ZIP_FILE', STORAGE_PATH . '/installer/program.zip');
 define('VENDOR_ZIP_FILE', STORAGE_PATH . '/installer/vendor.zip');
-// vendor 包下载地址（内置写死，前端不展示、不可修改；程序包不含 vendor，由本地址单独获取）
-define('VENDOR_ZIP_URL', 'http://www.cmspro.cn/uploads/vendor.zip');
+// vendor 包下载地址兜底值：优先查询版本服务接口动态解析（resolveVendorZipUrl），接口不可用时回退此静态地址
+define('VENDOR_ZIP_URL_FALLBACK', 'http://www.cmspro.cn/uploads/vendor.zip');
+// 兼容旧引用（日志/模板），实际下载不再直接使用该常量
+define('VENDOR_ZIP_URL', VENDOR_ZIP_URL_FALLBACK);
+// 版本服务接口中的依赖包标识（与 install.php 共用）
+define('VENDOR_PACKAGE_KEY', 'composer-vendor');
+// 依赖包地址解析缓存（1 小时有效，与 install.php 共用同一文件，便于两个安装器互相复用）
+define('VENDOR_SOURCE_CACHE_FILE', STORAGE_PATH . '/installer/vendor_source.json');
 // prepare 阶段独立进度文件（与 install.php 的 install_progress.json 互不干扰）
 define('PREPARE_PROGRESS_FILE', STORAGE_PATH . '/installer/prepare_progress.json');
 // 版本服务器地址（内置写死，前端不展示、不可修改）
@@ -883,7 +889,138 @@ function downloadZipFile(string $url, string $targetFile, array &$steps, int $st
 // 分片，重试从断点字节继续，已下载内容始终有效。
 
 /**
- * 解析下载目标：前端仅传 context 标识，URL 由服务端内置常量拼接（防 SSRF）。
+ * 查询版本服务依赖包接口，解析 vendor.zip 的首选与回退下载地址。
+ *
+ * - preferred：接口 download_url（对象存储/CDN，服务端按「下载优先 CDN」302 跳转）
+ * - fallback：接口 fallback_url（版本服务本站本地流，支持 Range 续传）
+ * - 接口不可达、依赖包未发布或字段缺失时，两者都回退 VENDOR_ZIP_URL_FALLBACK
+ *
+ * 结果写入 storage/installer/vendor_source.json（1 小时有效，与 install.php 共用）：
+ * 分片下载的初始探测与后续每个分片请求是独立的 PHP 请求，必须共享同一地址。
+ *
+ * @return array{preferred:string,fallback:string,source:string,time:int}
+ */
+function vendorResolveEndpoints(bool $refresh = false): array
+{
+    if (!$refresh && is_file(VENDOR_SOURCE_CACHE_FILE)) {
+        $cache = json_decode((string) @file_get_contents(VENDOR_SOURCE_CACHE_FILE), true);
+        if (is_array($cache) && !empty($cache['preferred']) && (int) ($cache['time'] ?? 0) > time() - 3600) {
+            return [
+                'preferred' => (string) $cache['preferred'],
+                'fallback' => (string) ($cache['fallback'] ?? VENDOR_ZIP_URL_FALLBACK),
+                'source' => (string) ($cache['source'] ?? 'cache'),
+                'time' => (int) ($cache['time'] ?? time()),
+            ];
+        }
+    }
+
+    $preferred = '';
+    $fallback = '';
+    $source = 'fallback';
+    $endpoint = rtrim(DEFAULT_UPSTREAM_URL, '/') . '/api/versionsvr/dependencies';
+    $json = httpGetJson($endpoint, 8);
+
+    if (is_array($json) && (int) ($json['code'] ?? -1) === 0 && isset($json['data'][VENDOR_PACKAGE_KEY]) && is_array($json['data'][VENDOR_PACKAGE_KEY])) {
+        $item = $json['data'][VENDOR_PACKAGE_KEY];
+        $preferred = vendorAbsoluteUrl((string) ($item['download_url'] ?? ''));
+        $fallback = vendorAbsoluteUrl((string) ($item['fallback_url'] ?? ''));
+
+        if ($preferred === '') {
+            $preferred = $fallback;
+        }
+        if ($preferred !== '') {
+            $source = 'api';
+        }
+    }
+
+    if ($preferred === '') {
+        $preferred = VENDOR_ZIP_URL_FALLBACK;
+    }
+    if ($fallback === '') {
+        $fallback = VENDOR_ZIP_URL_FALLBACK;
+    }
+
+    $endpoints = ['preferred' => $preferred, 'fallback' => $fallback, 'source' => $source, 'time' => time()];
+    vendorWriteEndpointCache($endpoints);
+
+    log_message('依赖包下载地址解析完成（来源：' . $source . '）：首选 ' . $preferred . '；回退 ' . $fallback);
+
+    return $endpoints;
+}
+
+/**
+ * 首选依赖包下载地址。
+ */
+function resolveVendorZipUrl(bool $refresh = false): string
+{
+    $endpoints = vendorResolveEndpoints($refresh);
+
+    return (string) $endpoints['preferred'];
+}
+
+/**
+ * 回退依赖包下载地址（版本服务本地流），用于 CDN 通道探测/下载失败时重试。
+ */
+function vendorFallbackUrl(): string
+{
+    $endpoints = vendorResolveEndpoints(false);
+
+    return (string) ($endpoints['fallback'] !== '' ? $endpoints['fallback'] : VENDOR_ZIP_URL_FALLBACK);
+}
+
+/**
+ * 把实际生效的地址写回缓存，保证后续分片请求与首片探测使用同一地址。
+ */
+function vendorRememberUrl(string $url): void
+{
+    if ($url === '') {
+        return;
+    }
+
+    $endpoints = vendorResolveEndpoints(false);
+    $endpoints['preferred'] = $url;
+    $endpoints['time'] = time();
+    vendorWriteEndpointCache($endpoints);
+
+    log_message('依赖包下载地址已切换为：' . $url);
+}
+
+/**
+ * @param array{preferred:string,fallback:string,source:string,time:int} $endpoints
+ */
+function vendorWriteEndpointCache(array $endpoints): void
+{
+    $dir = dirname(VENDOR_SOURCE_CACHE_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    @file_put_contents(VENDOR_SOURCE_CACHE_FILE, json_encode($endpoints), LOCK_EX);
+}
+
+/**
+ * 把接口返回的相对地址补全为绝对地址（服务端返回的 download_url/fallback_url 均为相对路径）。
+ */
+function vendorAbsoluteUrl(string $url): string
+{
+    $url = trim($url);
+    if ($url === '') {
+        return '';
+    }
+    if (preg_match('#^https?://#i', $url)) {
+        return $url;
+    }
+    if (str_starts_with($url, '//')) {
+        return 'https:' . $url;
+    }
+    if (str_starts_with($url, '/')) {
+        return rtrim(DEFAULT_UPSTREAM_URL, '/') . $url;
+    }
+
+    return $url;
+}
+
+/**
+ * 解析下载目标：前端仅传 context 标识，URL 由服务端解析（vendor 查版本服务依赖包接口，program 拼程序包接口，防 SSRF）。
  *
  * @param string $context  'vendor' / 'program'
  * @param string $version  program 场景的版本号（vendor 场景忽略）
@@ -892,7 +1029,7 @@ function downloadZipFile(string $url, string $targetFile, array &$steps, int $st
 function resolveDownloadTarget(string $context, string $version = ''): array
 {
     if ($context === 'vendor') {
-        return ['url' => VENDOR_ZIP_URL, 'target' => VENDOR_ZIP_FILE];
+        return ['url' => resolveVendorZipUrl(), 'target' => VENDOR_ZIP_FILE];
     }
     if ($context === 'program') {
         $version = preg_replace('/[^0-9A-Za-z.\-]/', '', $version);
@@ -1689,10 +1826,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
-    // 步骤 2：下载 vendor 包（地址内置写死 VENDOR_ZIP_URL，无需前端传入）
+    // 步骤 2：下载 vendor 包（地址由版本服务依赖包接口解析，CDN 通道失败时回退本地流）
     if ($action === 'download_vendor') {
         set_time_limit(1800);
-        echo json_encode(downloadVendorZip(VENDOR_ZIP_URL));
+        $vendorUrl = resolveVendorZipUrl();
+        $result = downloadVendorZip($vendorUrl);
+        if (empty($result['success'])) {
+            $fallbackUrl = vendorFallbackUrl();
+            if ($fallbackUrl !== '' && $fallbackUrl !== $vendorUrl) {
+                log_message('依赖包整体下载失败，回退本地流地址重试（' . $fallbackUrl . '）：' . ($result['message'] ?? ''), 'warning');
+                $retry = downloadVendorZip($fallbackUrl);
+                if (!empty($retry['success'])) {
+                    vendorRememberUrl($fallbackUrl);
+                    $result = $retry;
+                }
+            }
+        }
+        echo json_encode($result);
         exit;
     }
 

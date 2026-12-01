@@ -8,17 +8,105 @@ if (version_compare(PHP_VERSION, '8.3.0', '<')) {
     exit;
 }
 
+// 安装器页面内嵌在线检测脚本，禁止浏览器/代理缓存，避免更新后仍执行旧版检测逻辑
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Pragma: no-cache');
+header('Expires: 0');
+
 /**
  * 系统预装应用清单：随系统安装后自动安装并启用，同时标记为系统应用（不可卸载）。
  *
- * 分片执行模式下每个应用独占一个安装步骤。cmspro.aidev 单应用安装约需 50 秒，
- * 若与其他应用挤在同一步骤内，单个 HTTP 请求耗时会过长。
+ * 分片执行模式下每个应用独占一个安装步骤，避免单请求耗时过长。
+ *
+ * 仅版本管理（versionmgr）为系统必需；其余预装应用由专版安装包内的
+ * storage/installer/edition.json 决定（见 editionPreinstallApps），清单已由
+ * 打包端按 manifest 依赖拓扑排序，依赖应用排在被依赖应用之后。
+ * 标准安装包无此文件时只装版本管理。
  *
  * @return string[] 应用 ID 列表，顺序即安装顺序
  */
 function systemApps(): array
 {
-    return ['versionmgr', 'cmspro.webos', 'cmspro.aidev'];
+    return array_values(array_unique(array_merge(
+        ['versionmgr'],
+        editionPreinstallApps()
+    )));
+}
+
+/**
+ * 专版预装应用清单：读取打包时写入的 storage/installer/edition.json。
+ *
+ * 标准安装包不含此文件，返回空数组即沿用默认系统应用清单；
+ * 文件缺失、格式非法或应用 ID 不合法时同样回退为空，保证标准流程不受影响。
+ *
+ * @return string[]
+ */
+function editionPreinstallApps(): array
+{
+    return editionAppIds('preinstall');
+}
+
+/**
+ * 专版桌面快捷方式应用清单：读取 edition.json 的 desktop 字段（预装子集）。
+ *
+ * 安装完成后由 WebOS 工作区为管理员创建对应桌面图标；无 WebOS 时该步骤自动跳过。
+ *
+ * @return string[]
+ */
+function editionDesktopApps(): array
+{
+    return editionAppIds('desktop');
+}
+
+/**
+ * 读取专版清单（storage/installer/edition.json）中指定字段的应用 ID 列表。
+ *
+ * 文件缺失、格式非法或应用 ID 不合法时返回空数组，保证标准流程不受影响。
+ *
+ * @return string[]
+ */
+function editionAppIds(string $key): array
+{
+    $file = STORAGE_PATH . '/installer/edition.json';
+    if (! is_file($file)) {
+        return [];
+    }
+
+    $data = json_decode((string) file_get_contents($file), true);
+    $ids = is_array($data) && isset($data[$key]) && is_array($data[$key]) ? $data[$key] : [];
+
+    $result = [];
+    foreach ($ids as $id) {
+        if (is_string($id) && preg_match('/^[a-z0-9][a-z0-9._-]*$/', $id) && ! in_array($id, $result, true)) {
+            $result[] = $id;
+        }
+    }
+
+    return $result;
+}
+
+/**
+ * 系统数据填充 Seeder 清单：顺序必须与 database/seeders/DatabaseSeeder.php 一致。
+ *
+ * 存在数据依赖：AdminUserSeeder 依赖角色记录，ConfigItemSeeder 依赖配置分组，
+ * 调整顺序前须同步确认 DatabaseSeeder::run()。
+ *
+ * @return array<int, array{0: string, 1: string}> [[中文步骤名, Seeder 类名], ...]
+ */
+function systemSeeders(): array
+{
+    return [
+        ['角色', 'AdminRoleSeeder'],
+        ['权限', 'AdminPermissionSeeder'],
+        ['终端菜单', 'AdminMenuTerminalSeeder'],
+        ['后台菜单', 'AdminMenuSeeder'],
+        ['管理员', 'AdminUserSeeder'],
+        ['用户组', 'UserGroupSeeder'],
+        ['配置分组', 'ConfigGroupSeeder'],
+        ['配置项', 'ConfigItemSeeder'],
+        ['内容模型', 'ContentSeeder'],
+        ['内容标签', 'ContentTagSeeder'],
+    ];
 }
 
 /**
@@ -41,9 +129,15 @@ function installPlan(): array
         ['生成站点识别码', 'stepGenerateSiteKey'],
         ['测试数据库连接', 'stepTestDatabase'],
         ['初始化数据库表结构', 'stepImportSchema'],
-        ['执行数据填充', 'stepSeedDatabase'],
-        ['同步数据库结构', 'stepRunMigrations'],
     ];
+
+    // 数据填充按 Seeder 逐个成步：整包 db:seed 在低配主机上可能超过网关/进程超时
+    // 被掐断而返回 HTTP 500，拆成单 Seeder 后每个请求只做一件小事，失败也能精确定位。
+    foreach (systemSeeders() as [$label, $seeder]) {
+        $plan[] = ['填充数据 · ' . $label, 'stepSeedDatabase', $seeder];
+    }
+
+    $plan[] = ['同步数据库结构', 'stepRunMigrations'];
 
     // 每个系统应用独占一步，避免单请求耗时过长（cmspro.aidev 约需 50 秒）
     foreach (systemApps() as $appId) {
@@ -58,6 +152,7 @@ function installPlan(): array
         ['初始化终端菜单', 'stepInitTerminalMenus'],
         ['创建管理员账号', 'stepCreateAdmin'],
         ['开启 WebOS 后台首页直达', 'stepEnableWebosAdminHome'],
+        ['创建桌面快捷方式', 'stepCreateDesktopShortcuts'],
         ['上报站点到应用市场', 'stepReportSite'],
         ['生成安装锁', 'stepWriteInstallLock'],
     ]);
@@ -85,7 +180,16 @@ define('PROGRESS_FILE', STORAGE_PATH . '/install_progress.json');
 define('TOTAL_INSTALL_STEPS', count(installStepNames()));
 // Composer 依赖在线获取：与 setup.php 使用同一缓存路径，两个安装器可互相复用已下载的包
 define('VENDOR_ZIP_FILE', STORAGE_PATH . '/installer/vendor.zip');
-define('VENDOR_ZIP_URL', 'http://www.cmspro.cn/uploads/vendor.zip');
+// 依赖包下载地址兜底值：优先查询版本服务接口动态解析（resolveVendorZipUrl），接口不可用时回退此静态地址
+define('VENDOR_ZIP_URL_FALLBACK', 'http://www.cmspro.cn/uploads/vendor.zip');
+// 兼容旧引用（日志/模板/旧断点文件），实际下载不再直接使用该常量
+define('VENDOR_ZIP_URL', VENDOR_ZIP_URL_FALLBACK);
+// 版本服务接口中的依赖包标识（install.php 与 setup.php 共用）
+define('VENDOR_PACKAGE_KEY', 'composer-vendor');
+// 依赖包地址解析缓存（1 小时有效）：分片下载由多个请求组成，避免每个分片都查一次接口，也避免地址中途变化导致断点指纹错乱
+define('VENDOR_SOURCE_CACHE_FILE', STORAGE_PATH . '/installer/vendor_source.json');
+// 分片下载断点指纹文件（记录远端包 total/ETag/Last-Modified，与 setup.php 同名可互相续传）
+define('VENDOR_ZIP_META_FILE', STORAGE_PATH . '/installer/vendor_download_meta.json');
 // 依赖部署独立进度文件（与安装进度 install_progress.json 互不干扰）
 define('VENDOR_PROGRESS_FILE', STORAGE_PATH . '/installer/vendor_progress.json');
 // 应用市场服务端地址，用于安装成功后自动上报站点
@@ -392,6 +496,453 @@ function verifyZipPayload(string $tmpFile): string
             : '下载地址返回的不是有效的 ZIP 文件（请检查地址是否正确）';
     }
     return isZipFileValid($tmpFile) ? '' : '下载的文件不是有效的 ZIP 包';
+}
+
+// ==================== Range 分片下载（断点续传） ====================
+//
+// 整体下载是单次长 HTTP 请求，php-fpm / nginx / 主机面板的请求超时都会中途掐断，
+// 且失败后从头重下。分片下载由前端循环驱动单片 Range 短请求，任意环节超时只损失
+// 当前分片，重试从断点字节继续，已下载内容始终有效（与 setup.php 通道一致）。
+
+/**
+ * 按 PHP 环境智能决定分片大小：默认 2MB，执行时间受限时降为 1MB。
+ */
+function calcVendorChunkSize(): int
+{
+    $size = 2 * 1048576;
+    $disabled = array_map('trim', explode(',', (string) ini_get('disable_functions')));
+    $setTimeLimitUsable = function_exists('set_time_limit') && !in_array('set_time_limit', $disabled, true);
+    $maxExec = (int) ini_get('max_execution_time');
+    if (!$setTimeLimitUsable || ($maxExec > 0 && $maxExec <= 60)) {
+        $size = 1048576;
+    }
+    return $size;
+}
+
+/**
+ * 查询版本服务依赖包接口，解析 vendor.zip 的首选与回退下载地址。
+ *
+ * - preferred：接口 download_url（对象存储/CDN，服务端按「下载优先 CDN」302 跳转）
+ * - fallback：接口 fallback_url（版本服务本站本地流，支持 Range 续传）
+ * - 接口不可达、依赖包未发布或字段缺失时，两者都回退 VENDOR_ZIP_URL_FALLBACK
+ *
+ * 结果写入 storage/installer/vendor_source.json（1 小时有效）：分片下载的
+ * 初始探测与后续每个分片请求是独立的 PHP 请求，必须共享同一个地址，
+ * 否则地址抖动会让断点指纹失效、拼接出损坏包。
+ *
+ * @return array{preferred:string,fallback:string,source:string,time:int}
+ */
+function vendorResolveEndpoints(bool $refresh = false): array
+{
+    if (!$refresh && is_file(VENDOR_SOURCE_CACHE_FILE)) {
+        $cache = json_decode((string) @file_get_contents(VENDOR_SOURCE_CACHE_FILE), true);
+        if (is_array($cache) && !empty($cache['preferred']) && (int) ($cache['time'] ?? 0) > time() - 3600) {
+            return [
+                'preferred' => (string) $cache['preferred'],
+                'fallback' => (string) ($cache['fallback'] ?? VENDOR_ZIP_URL_FALLBACK),
+                'source' => (string) ($cache['source'] ?? 'cache'),
+                'time' => (int) ($cache['time'] ?? time()),
+            ];
+        }
+    }
+
+    $preferred = '';
+    $fallback = '';
+    $source = 'fallback';
+    $endpoint = rtrim(MARKET_API_URL, '/') . '/api/versionsvr/dependencies';
+    $json = vendorHttpGetJson($endpoint);
+
+    if (is_array($json) && (int) ($json['code'] ?? -1) === 0 && isset($json['data'][VENDOR_PACKAGE_KEY]) && is_array($json['data'][VENDOR_PACKAGE_KEY])) {
+        $item = $json['data'][VENDOR_PACKAGE_KEY];
+        $preferred = vendorAbsoluteUrl((string) ($item['download_url'] ?? ''));
+        $fallback = vendorAbsoluteUrl((string) ($item['fallback_url'] ?? ''));
+
+        if ($preferred === '') {
+            $preferred = $fallback;
+        }
+        if ($preferred !== '') {
+            $source = 'api';
+        }
+    }
+
+    if ($preferred === '') {
+        $preferred = VENDOR_ZIP_URL_FALLBACK;
+    }
+    if ($fallback === '') {
+        $fallback = VENDOR_ZIP_URL_FALLBACK;
+    }
+
+    $endpoints = ['preferred' => $preferred, 'fallback' => $fallback, 'source' => $source, 'time' => time()];
+    vendorWriteEndpointCache($endpoints);
+
+    log_message('依赖包下载地址解析完成（来源：' . $source . '）：首选 ' . $preferred . '；回退 ' . $fallback);
+
+    return $endpoints;
+}
+
+/**
+ * 首选依赖包下载地址。
+ */
+function resolveVendorZipUrl(bool $refresh = false): string
+{
+    $endpoints = vendorResolveEndpoints($refresh);
+
+    return (string) $endpoints['preferred'];
+}
+
+/**
+ * 回退依赖包下载地址（版本服务本地流），用于 CDN 通道探测/下载失败时重试。
+ */
+function vendorFallbackUrl(): string
+{
+    $endpoints = vendorResolveEndpoints(false);
+
+    return (string) ($endpoints['fallback'] !== '' ? $endpoints['fallback'] : VENDOR_ZIP_URL_FALLBACK);
+}
+
+/**
+ * 把实际生效的地址写回缓存，保证后续分片请求与首片探测使用同一地址。
+ */
+function vendorRememberUrl(string $url): void
+{
+    if ($url === '') {
+        return;
+    }
+
+    $endpoints = vendorResolveEndpoints(false);
+    $endpoints['preferred'] = $url;
+    $endpoints['time'] = time();
+    vendorWriteEndpointCache($endpoints);
+
+    log_message('依赖包下载地址已切换为：' . $url);
+}
+
+/**
+ * @param array{preferred:string,fallback:string,source:string,time:int} $endpoints
+ */
+function vendorWriteEndpointCache(array $endpoints): void
+{
+    $dir = dirname(VENDOR_SOURCE_CACHE_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    @file_put_contents(VENDOR_SOURCE_CACHE_FILE, json_encode($endpoints), LOCK_EX);
+}
+
+/**
+ * 把接口返回的相对地址补全为绝对地址（服务端返回的 download_url/fallback_url 均为相对路径）。
+ */
+function vendorAbsoluteUrl(string $url): string
+{
+    $url = trim($url);
+    if ($url === '') {
+        return '';
+    }
+    if (preg_match('#^https?://#i', $url)) {
+        return $url;
+    }
+    if (str_starts_with($url, '//')) {
+        return 'https:' . $url;
+    }
+    if (str_starts_with($url, '/')) {
+        return rtrim(MARKET_API_URL, '/') . $url;
+    }
+
+    return $url;
+}
+
+/**
+ * GET 一个 JSON 接口（依赖包地址解析专用）：短超时、失败静默返回 null，不影响安装流程。
+ */
+function vendorHttpGetJson(string $url): ?array
+{
+    if (function_exists('curl_init') && function_exists('curl_exec')) {
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return null;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 8,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        ]);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+
+        if (!is_string($body) || $code !== 200) {
+            return null;
+        }
+        $data = json_decode($body, true);
+
+        return is_array($data) ? $data : null;
+    }
+
+    $context = stream_context_create([
+        'http' => [
+            'method' => 'GET',
+            'timeout' => 8,
+            'header' => "Accept: application/json\r\n",
+            'ignore_errors' => true,
+            'follow_location' => 1,
+        ],
+        'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
+    ]);
+    $body = @file_get_contents($url, false, $context);
+    if ($body === false) {
+        return null;
+    }
+    $data = json_decode($body, true);
+
+    return is_array($data) ? $data : null;
+}
+
+/**
+ * 探测远端 ZIP 元信息：总大小、是否支持 Range、断点指纹。
+ *
+ * 用 GET Range: bytes=0-0 而非 HEAD 探测：部分网关对 HEAD 忽略 Range 头返回 200
+ * 全量头，会造成「支持断点续传」的误判；GET 请求的 206 才是真实结论。
+ *
+ * @return array{success: bool, range?: bool, total?: int, fingerprint?: string, message?: string}
+ */
+function remoteVendorZipMeta(string $url): array
+{
+    $ch = curl_init($url);
+    if ($ch === false) {
+        return ['success' => false, 'message' => '无法初始化 cURL'];
+    }
+    curl_setopt_array($ch, [
+        CURLOPT_HTTPHEADER => ['Range: bytes=0-0'],
+        CURLOPT_HEADER => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT => 30,
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => 0,
+    ]);
+    $raw = curl_exec($ch);
+    if ($raw === false) {
+        $message = '连接下载服务器失败：' . curl_error($ch) . '（#' . curl_errno($ch) . '）';
+        curl_close($ch);
+        return ['success' => false, 'message' => $message];
+    }
+    $httpCode = intval(curl_getinfo($ch, CURLINFO_RESPONSE_CODE));
+    $headerSize = intval(curl_getinfo($ch, CURLINFO_HEADER_SIZE));
+    curl_close($ch);
+
+    if ($httpCode !== 206 && $httpCode !== 200) {
+        return ['success' => false, 'message' => '下载服务器返回 HTTP ' . $httpCode];
+    }
+
+    $headers = [];
+    foreach (explode("\r\n", substr((string) $raw, 0, $headerSize)) as $line) {
+        if (strpos($line, ':') !== false) {
+            [$name, $value] = explode(':', $line, 2);
+            $headers[strtolower(trim($name))] = trim($value);
+        }
+    }
+
+    // 206 = 支持 Range 断点续传；200 = 不支持（前端回退整体下载，无断点能力）
+    $rangeSupported = $httpCode === 206;
+    $total = 0;
+    if ($rangeSupported && isset($headers['content-range'])) {
+        if (preg_match('#/\s*(\d+)\s*$#', $headers['content-range'], $m)) {
+            $total = (int) $m[1];
+        }
+    } elseif (!$rangeSupported) {
+        $total = (int) ($headers['content-length'] ?? 0);
+    }
+    if ($total <= 0) {
+        return ['success' => false, 'message' => '无法获取远端文件大小'];
+    }
+
+    return [
+        'success' => true,
+        'range' => $rangeSupported,
+        'total' => $total,
+        'fingerprint' => ($headers['etag'] ?? '') . '|' . ($headers['last-modified'] ?? ''),
+    ];
+}
+
+/**
+ * 解析分片下载续传状态：以断点指纹判断本地 .tmp 是否可信。
+ *
+ * 无有效指纹、指纹不匹配（远端包已更新）、本地大小超出远端总大小时清零重下，
+ * 其余情况从本地实际大小续传。校验后无条件写入最新指纹记录供下次比对。
+ *
+ * @return array{downloaded: int, cleared: bool}
+ */
+function resolveVendorResumeState(array $meta): array
+{
+    $tmpFile = VENDOR_ZIP_FILE . '.tmp';
+    clearstatcache(true, $tmpFile);
+    $localSize = is_file($tmpFile) ? (int) filesize($tmpFile) : 0;
+    $oldMeta = is_file(VENDOR_ZIP_META_FILE) ? json_decode((string) file_get_contents(VENDOR_ZIP_META_FILE), true) : null;
+
+    $fingerprint = (string) ($meta['fingerprint'] ?? '');
+    $total = (int) ($meta['total'] ?? 0);
+    $trusted = is_array($oldMeta)
+        && ($oldMeta['fingerprint'] ?? '') === $fingerprint
+        && (int) ($oldMeta['total'] ?? 0) === $total;
+
+    $cleared = false;
+    if ($localSize > 0 && (!$trusted || $localSize > $total)) {
+        @unlink($tmpFile);
+        $localSize = 0;
+        $cleared = true;
+    }
+
+    $dir = dirname(VENDOR_ZIP_META_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    @file_put_contents(VENDOR_ZIP_META_FILE, json_encode(['fingerprint' => $fingerprint, 'total' => $total]), LOCK_EX);
+
+    return ['downloaded' => min($localSize, $total), 'cleared' => $cleared];
+}
+
+/**
+ * 下载单个 Range 分片并流式追加写入本地 .tmp 文件。
+ *
+ * 本地 .tmp 恒为「已收到的有效 206 数据」的连续前缀：非 206 响应体一律回滚到
+ * 本片起点，网络中断留下的部分字节仍有效，因此断点可直接以本地实际大小继续。
+ *
+ * @return array{success: bool, downloaded?: int, total?: int, resync?: bool, busy?: bool, http_code?: int, message?: string}
+ */
+function downloadVendorRangeChunk(string $url, string $tmpFile, int $offset, int $length, int $total): array
+{
+    clearstatcache(true, $tmpFile);
+    $localSize = is_file($tmpFile) ? (int) filesize($tmpFile) : 0;
+
+    if ($localSize < $offset) {
+        return ['success' => false, 'resync' => true, 'downloaded' => $localSize,
+            'message' => '本地断点落后于请求位置（' . $localSize . ' < ' . $offset . '），已请求从头重下'];
+    }
+    if ($localSize > $offset) {
+        // 断点超前：上一个请求中断留下的部分数据有效，直接从实际位置继续
+        $offset = $localSize;
+    }
+
+    $dir = dirname($tmpFile);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+
+    $fp = @fopen($tmpFile, 'ab');
+    if (!$fp) {
+        return ['success' => false, 'downloaded' => $offset,
+            'message' => '无法写入临时文件，请检查 storage/ 目录写入权限'];
+    }
+
+    // 并发互斥：刷新页面后旧页面的分片请求可能仍在写盘，两路同时追加会交错损坏数据
+    if (!flock($fp, LOCK_EX | LOCK_NB)) {
+        fclose($fp);
+        clearstatcache(true, $tmpFile);
+        return ['success' => false, 'busy' => true,
+            'downloaded' => is_file($tmpFile) ? (int) filesize($tmpFile) : 0,
+            'message' => '检测到另一分片请求正在写入，自动等待其完成后继续'];
+    }
+
+    $expected = min($length, $total - $offset);
+    $received = 0;
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_HTTPHEADER => ['Range: bytes=' . $offset . '-' . ($offset + $length - 1)],
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT => 60,
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => 0,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_WRITEFUNCTION => function ($ch, $data) use ($fp, &$received) {
+            $len = strlen($data);
+            if (fwrite($fp, $data) !== $len) {
+                return -1;
+            }
+            $received += $len;
+            return $len;
+        },
+    ]);
+    $execOk = curl_exec($ch);
+    $httpCode = intval(curl_getinfo($ch, CURLINFO_RESPONSE_CODE));
+    $errMessage = $execOk ? '' : 'cURL 错误：' . curl_error($ch) . '（#' . curl_errno($ch) . '）';
+    curl_close($ch);
+    fclose($fp);
+
+    // 非 206 响应（限流 429、服务端 5xx 等）：响应体可能已写盘，回滚到本片起点防止污染断点
+    if ($execOk && $httpCode !== 206) {
+        if (($rollback = @fopen($tmpFile, 'cb')) !== false) {
+            ftruncate($rollback, $offset);
+            fclose($rollback);
+            $received = 0;
+        }
+        return ['success' => false, 'downloaded' => $offset, 'http_code' => $httpCode,
+            'message' => '分片下载返回 HTTP ' . $httpCode . ($httpCode === 429 ? '（下载请求触发限流，将自动退避重试）' : '')];
+    }
+    if (!$execOk) {
+        return ['success' => false, 'downloaded' => $offset + $received, 'message' => $errMessage];
+    }
+    if ($received !== $expected) {
+        return ['success' => false, 'downloaded' => $offset + $received,
+            'message' => '分片数据不完整（收到 ' . $received . ' / 预期 ' . $expected . ' 字节）'];
+    }
+
+    return ['success' => true, 'downloaded' => $offset + $received, 'total' => $total];
+}
+
+/**
+ * 分片下载收尾：校验大小与 ZIP 有效性后把 .tmp 落位为正式依赖包。
+ *
+ * 幂等：可重复调用；失败不删除 .tmp，保留断点供修复后继续。
+ *
+ * @return array{success: bool, finished?: bool, downloaded?: int, resync?: bool, size?: int, message?: string}
+ */
+function finishVendorChunkedDownload(int $total): array
+{
+    if (is_file(VENDOR_ZIP_FILE) && (int) filesize(VENDOR_ZIP_FILE) === $total && isZipFileValid(VENDOR_ZIP_FILE)) {
+        return ['success' => true, 'finished' => true, 'downloaded' => $total,
+            'size' => $total, 'message' => '下载完成'];
+    }
+
+    $tmpFile = VENDOR_ZIP_FILE . '.tmp';
+    clearstatcache(true, $tmpFile);
+    $size = is_file($tmpFile) ? (int) filesize($tmpFile) : 0;
+    if ($size !== $total) {
+        return ['success' => false, 'downloaded' => $size,
+            'message' => '文件大小校验失败（本地 ' . $size . ' / 远端 ' . $total . ' 字节），将继续断点下载'];
+    }
+
+    // 与整体下载通道一致的双重校验：先看响应头残留（错误 JSON/HTML），再验 ZIP 一致性
+    $headTrim = ltrim((string) @file_get_contents($tmpFile, false, null, 0, 512));
+    if ($headTrim !== '' && ($headTrim[0] === '{' || $headTrim[0] === '<')) {
+        @unlink($tmpFile);
+        return ['success' => false, 'downloaded' => 0, 'resync' => true,
+            'message' => '下载内容不是有效的 ZIP 文件（已清除缓存，请重新下载）'];
+    }
+    if (!isZipFileValid($tmpFile)) {
+        @unlink($tmpFile);
+        return ['success' => false, 'downloaded' => 0, 'resync' => true,
+            'message' => '下载的文件不是有效的 ZIP 包（已清除缓存，请重新下载）'];
+    }
+
+    if (!@rename($tmpFile, VENDOR_ZIP_FILE)) {
+        return ['success' => false, 'downloaded' => $size,
+            'message' => '文件落位失败，请检查目录写入权限'];
+    }
+
+    $steps = [
+        ['name' => '下载依赖包', 'status' => 'success', 'message' => sprintf('下载完成（%.1f MB）', $total / 1048576)],
+        ['name' => '解压部署 vendor', 'status' => 'pending'],
+    ];
+    writeVendorProgress($steps);
+    log_message('Composer 依赖包分片下载完成：' . VENDOR_ZIP_FILE . '（' . $total . ' 字节，断点续传通道）');
+
+    return ['success' => true, 'finished' => true, 'downloaded' => $total, 'size' => $total, 'message' => '下载完成'];
 }
 
 /**
@@ -1534,22 +2085,27 @@ function stepImportSchema(array $config): array
 }
 
 /**
- * 步骤 5：执行数据填充（artisan db:seed --force）。
+ * 执行单个数据填充 Seeder（artisan db:seed --class=... --force）。
  *
+ * 拆成单 Seeder 步骤执行，避免整包 db:seed 单请求耗时过长被网关/进程超时掐断。
+ *
+ * @param array  $config 安装配置（步骤函数统一签名，此处未使用）
+ * @param string $seeder Seeder 类名（不含 Database\Seeders 命名空间）
  * @return array 步骤结果，status 为 error 表示需中断安装
  */
-function stepSeedDatabase(): array
+function stepSeedDatabase(array $config, string $seeder): array
 {
-    $result = executeArtisanCommand('db:seed', ['--force' => true]);
-    log_message('db:seed --force 返回码：' . $result['return_code'] . ' 输出：' . substr($result['output'], 0, 500));
+    $class = 'Database\\Seeders\\' . $seeder;
+    $result = executeArtisanCommand('db:seed', ['--class' => $class, '--force' => true]);
+    log_message("db:seed {$seeder} 返回码：{$result['return_code']} 输出：" . substr($result['output'], 0, 500));
 
     if ($result['return_code'] === 0) {
-        log_message('数据填充执行成功');
+        log_message("数据填充执行成功：{$seeder}");
         return ['status' => 'success', 'message' => ''];
     }
 
-    log_message('数据填充执行失败：' . $result['output'], 'error');
-    return ['status' => 'error', 'message' => $result['output']];
+    log_message("数据填充执行失败：{$seeder} " . $result['output'], 'error');
+    return ['status' => 'error', 'message' => $seeder . ' 填充失败：' . mb_substr($result['output'], 0, 200)];
 }
 
 /**
@@ -1822,6 +2378,105 @@ function stepEnableWebosAdminHome(array $config): array
         log_message('开启 WebOS 后台首页直达失败：' . $e->getMessage(), 'warning');
         return ['status' => 'warning', 'message' => '开启 WebOS 后台首页直达失败（可在 OS 设置中手动开启）'];
     }
+}
+
+/**
+ * 步骤：为专版预装应用创建 WebOS 桌面快捷方式。
+ *
+ * 仅在安装包内 edition.json 声明了 desktop 且 WebOS 已安装时生效；
+ * 应用需已有可访问的后台菜单（与 WebOS「安装应用后没有自动出现桌面图标」口径一致），
+ * 没有可用菜单的应用跳过并记日志，不影响安装流程。
+ *
+ * @param array $config 安装配置
+ * @return array 步骤结果，失败为 warning（不中断安装）
+ */
+function stepCreateDesktopShortcuts(array $config): array
+{
+    $appIds = editionDesktopApps();
+    if ($appIds === []) {
+        return ['status' => 'success', 'message' => '未配置桌面快捷方式'];
+    }
+
+    try {
+        bootstrapLaravel();
+
+        $serviceClass = \App\Apps\CmsproWebos\Services\WorkspaceService::class;
+        if (! class_exists($serviceClass)) {
+            log_message('跳过桌面快捷方式：WebOS 应用未安装', 'warning');
+
+            return ['status' => 'warning', 'message' => 'WebOS 应用未安装，已跳过'];
+        }
+
+        $username = (string) ($config['admin_username'] ?? '');
+        $adminUserId = (int) \App\Models\AdminUser::query()->where('username', $username)->value('id');
+        if ($adminUserId <= 0) {
+            log_message('跳过桌面快捷方式：未找到管理员账号 ' . $username, 'warning');
+
+            return ['status' => 'warning', 'message' => '未找到管理员账号，已跳过'];
+        }
+
+        $items = [];
+        foreach ($appIds as $appId) {
+            $item = webosDesktopItemForApp($appId);
+            if ($item === null) {
+                log_message("应用 {$appId} 没有可用的后台菜单，跳过桌面快捷方式", 'warning');
+                continue;
+            }
+            $items[] = $item;
+        }
+
+        if ($items === []) {
+            return ['status' => 'warning', 'message' => '所选应用没有可用的后台菜单入口，未创建桌面快捷方式'];
+        }
+
+        app($serviceClass)->saveForAdmin($adminUserId, ['desktop_items' => $items]);
+        log_message('已创建桌面快捷方式：' . implode('、', array_column($items, 'title')));
+
+        return ['status' => 'success', 'message' => '已创建 ' . count($items) . ' 个桌面快捷方式'];
+    } catch (\Throwable $e) {
+        log_message('创建桌面快捷方式失败：' . $e->getMessage(), 'warning');
+
+        return ['status' => 'warning', 'message' => '创建桌面快捷方式失败（可在入口管理中手动添加）'];
+    }
+}
+
+/**
+ * 生成单个应用的桌面快捷方式数据（取该应用第一个可访问的后台菜单）。
+ *
+ * 与 WebOS 前端「固定到桌面」的字段契约保持一致：id 为 menu-{菜单ID}、
+ * 标题用应用名称、路径取菜单路径、图标取菜单图标。
+ *
+ * @return array<string,mixed>|null 无可用菜单时返回 null
+ */
+function webosDesktopItemForApp(string $appId): ?array
+{
+    $menu = \App\Models\AdminMenu::query()
+        ->where('app_id', $appId)
+        ->where('terminal_type', 'admin')
+        ->whereIn('type', [1, 2])
+        ->where('status', 1)
+        ->where('visible', 1)
+        ->whereNotNull('path')
+        ->whereNotIn('path', ['', '/'])
+        ->orderBy('sort')
+        ->orderBy('id')
+        ->first();
+
+    if ($menu === null || ! str_starts_with((string) $menu->path, '/')) {
+        return null;
+    }
+
+    $app = \App\Models\AppModel::query()->where('app_id', $appId)->first();
+    $title = $app !== null && (string) $app->name !== '' ? (string) $app->name : (string) $menu->name;
+
+    return [
+        'id' => 'menu-' . (int) $menu->id,
+        'app_id' => $appId,
+        'title' => $title !== '' ? $title : $appId,
+        'path' => (string) $menu->path,
+        'icon' => (string) ($menu->icon ?: 'fa fa-cube'),
+        'group_title' => $title !== '' ? $title : '应用',
+    ];
 }
 
 /**
@@ -2347,11 +3002,146 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
-    // Composer 依赖补救：在线下载依赖包（固定官方地址，不接收用户输入）
+    // Composer 依赖补救：分片下载初始化（探测远端元信息与本地断点，前端循环取片）
+    if (isset($_POST['prepare_vendor_download'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        @set_time_limit(60);
+        // cURL 不可用时无法探测 Range，交由前端回退整体下载通道
+        if (!function_exists('curl_init') || !function_exists('curl_exec')) {
+            echo json_encode(['success' => true, 'ready' => false, 'range' => false]);
+            exit;
+        }
+        // 已有有效完整包：直接复用，顺手清理残留的分片临时文件
+        if (isZipFileValid(VENDOR_ZIP_FILE)) {
+            @unlink(VENDOR_ZIP_FILE . '.tmp');
+            echo json_encode(['success' => true, 'ready' => true, 'message' => '文件已存在，直接复用']);
+            exit;
+        }
+
+        $vendorUrl = resolveVendorZipUrl();
+        $meta = remoteVendorZipMeta($vendorUrl);
+
+        // 首选地址（对象存储/CDN）探测失败时，回退版本服务本地流地址重试一次
+        if (!$meta['success']) {
+            $fallbackUrl = vendorFallbackUrl();
+            if ($fallbackUrl !== '' && $fallbackUrl !== $vendorUrl) {
+                log_message('依赖包首选地址探测失败，回退本地流地址重试（' . $fallbackUrl . '）：' . ($meta['message'] ?? ''), 'warning');
+                $retry = remoteVendorZipMeta($fallbackUrl);
+                if (!empty($retry['success'])) {
+                    vendorRememberUrl($fallbackUrl);
+                    $meta = $retry;
+                    $vendorUrl = $fallbackUrl;
+                }
+            }
+        }
+
+        if (!$meta['success']) {
+            log_message('依赖包分片下载初始化失败（' . $vendorUrl . '）：' . ($meta['message'] ?? ''), 'error');
+            echo json_encode($meta);
+            exit;
+        }
+
+        // 断点指纹校验：远端包已更新时清零本地缓存，避免拼接损坏包
+        $resume = resolveVendorResumeState($meta);
+        if ($resume['cleared']) {
+            log_message('依赖包断点缓存已清除（指纹变化或无有效记录），重新下载：' . VENDOR_ZIP_FILE);
+        }
+
+        echo json_encode([
+            'success'    => true,
+            'ready'      => false,
+            'range'      => $meta['range'],
+            'total'      => $meta['total'],
+            'downloaded' => $resume['downloaded'],
+            'chunk_size' => calcVendorChunkSize(),
+        ]);
+        exit;
+    }
+
+    // Composer 依赖补救：分片下载单片（Range 短请求，最后一片自动收尾落位）
+    if (isset($_POST['download_vendor_chunk'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        @set_time_limit(120);
+        $offset = (int) ($_POST['offset'] ?? -1);
+        $length = (int) ($_POST['length'] ?? 0);
+        $total = (int) ($_POST['total'] ?? 0);
+        if ($offset < 0 || $length <= 0 || $total <= 0 || $length > 8 * 1048576) {
+            echo json_encode(['success' => false, 'message' => '分片参数无效']);
+            exit;
+        }
+
+        $tmpFile = VENDOR_ZIP_FILE . '.tmp';
+
+        // 正式包已落位（并发会话的收尾已 rename）：按完成返回，避免判失配后清零重下
+        if (isZipFileValid(VENDOR_ZIP_FILE)) {
+            $zipSize = (int) filesize(VENDOR_ZIP_FILE);
+            writeVendorProgress([
+                ['name' => '下载依赖包', 'status' => 'success', 'message' => sprintf('下载完成（%.1f MB）', $zipSize / 1048576)],
+                ['name' => '解压部署 vendor', 'status' => 'pending'],
+            ]);
+            echo json_encode(['success' => true, 'finished' => true,
+                'size' => $zipSize, 'downloaded' => $zipSize, 'message' => '文件已由另一会话完成下载']);
+            exit;
+        }
+
+        $result = downloadVendorRangeChunk(resolveVendorZipUrl(), $tmpFile, $offset, $length, $total);
+
+        if (($result['success'] ?? false) || isset($result['downloaded'])) {
+            $downloaded = (int) ($result['downloaded'] ?? $offset);
+            writeVendorProgress([
+                ['name' => '下载依赖包', 'status' => 'running', 'message' => sprintf(
+                    '已下载 %.1f / %.1f MB（%d%% · 支持断点续传）',
+                    $downloaded / 1048576, $total / 1048576,
+                    $total > 0 ? min(100, (int) floor($downloaded / $total * 100)) : 0
+                )],
+                ['name' => '解压部署 vendor', 'status' => 'pending'],
+            ]);
+        }
+
+        if (($result['success'] ?? false) && ($result['downloaded'] ?? 0) >= $total) {
+            // 最后一片完成：自动校验并落位。成功响应必须补 downloaded，
+            // 否则前端重试时 .tmp 已被 rename，会判断点失配而清零全量重下
+            $fin = finishVendorChunkedDownload($total);
+            if (($fin['success'] ?? false) && !isset($fin['downloaded'])) {
+                $fin['downloaded'] = $total;
+            }
+            echo json_encode($fin);
+            exit;
+        }
+        echo json_encode($result);
+        exit;
+    }
+
+    // Composer 依赖补救：分片下载收尾（断点恰好位于末尾但未落位时显式触发）
+    if (isset($_POST['finish_vendor_download'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        @set_time_limit(120);
+        $total = (int) ($_POST['total'] ?? 0);
+        if ($total <= 0) {
+            echo json_encode(['success' => false, 'message' => '参数无效：缺少文件总大小']);
+            exit;
+        }
+        echo json_encode(finishVendorChunkedDownload($total));
+        exit;
+    }
+
+    // Composer 依赖补救：在线下载依赖包（地址由版本服务接口解析，失败回退本地流；整体下载回退通道）
     if (isset($_POST['download_vendor'])) {
         header('Content-Type: application/json; charset=utf-8');
         @set_time_limit(1800);
-        $result = downloadVendorZip(VENDOR_ZIP_URL);
+        $vendorUrl = resolveVendorZipUrl();
+        $result = downloadVendorZip($vendorUrl);
+        if (empty($result['success'])) {
+            $fallbackUrl = vendorFallbackUrl();
+            if ($fallbackUrl !== '' && $fallbackUrl !== $vendorUrl) {
+                log_message('依赖包整体下载失败，回退本地流地址重试（' . $fallbackUrl . '）：' . ($result['message'] ?? ''), 'warning');
+                $retry = downloadVendorZip($fallbackUrl);
+                if (!empty($retry['success'])) {
+                    vendorRememberUrl($fallbackUrl);
+                    $result = $retry;
+                }
+            }
+        }
         echo json_encode($result);
         exit;
     }
@@ -3147,10 +3937,28 @@ function runRewriteCheck(btn) {
             + '<pre style="background:rgba(0,0,0,.06);padding:8px 10px;border-radius:4px;white-space:pre-wrap;user-select:all;max-height:260px;overflow:auto">' + escHtml(g.content || '') + '</pre></div>';
         result.insertAdjacentHTML('beforeend', html);
     }
+    // 写入「伪静态已通过」标记并解锁安装配置。
+    // 只要探测请求未返回 404 即视为通过(3xx 重定向同样说明请求已被转交应用处理)。
+    function markRewritePass() {
+        var p3 = new URLSearchParams();
+        p3.append('rewrite_check_pass', '1');
+        return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p3})
+            .catch(function(){});
+    }
+    // 探测路径请求：优先 redirect:'manual' 保留原始 3xx；个别网关/浏览器组合下
+    // manual 模式会直接抛错，此时退回默认跟随模式，最终状态非 404 同样判为通过。
+    function probeRewritePath() {
+        return fetch(baseDir + rp.probe_path, {cache: 'no-store', redirect: 'manual'})
+            .catch(function() {
+                return fetch(baseDir + rp.probe_path, {cache: 'no-store'});
+            });
+    }
     // 探测 2:PHP 返回确定的 404 状态与标记内容,若标记被服务器替换即识别
     // error_page 404 / fastcgi_intercept_errors 的拦截配置。
-    // 通过 → 写入通过标记并解锁安装配置;失败 → 清除标记并给出处置建议。
+    // 该结果仅作提示(警告不阻断):放行标记在进入本函数时已写入,不依赖此探测,
+    // 否则探测请求被站点 302 重定向时标记永远写不进去,点击「进入安装配置」会被服务端锁回本页。
     function probe404Check() {
+        markRewritePass();
         var p2 = new URLSearchParams();
         p2.append('probe404', '1');
         return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
@@ -3165,17 +3973,7 @@ function runRewriteCheck(btn) {
                 current: pass ? '正常(PHP 404 响应未被站点配置拦截)' : '被站点配置拦截(error_page 404 / fastcgi_intercept_errors),应用的自定义 404 页将显示为服务器原始错误页。',
                 highlight: pass ? '' : '当前站点有配置独立的 404,需要移除或注释掉(' + hint404 + ')'}];
             renderRows(rows2);
-            if (pass) {
-                var p3 = new URLSearchParams();
-                p3.append('rewrite_check_pass', '1');
-                fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p3})
-                .then(function() {
-                    unlock();
-                });
-            } else {
-                // 警告不阻断:伪静态实测已通过(通过标记保留),直接放行进入安装配置
-                unlock();
-            }
+            unlock();
         })});
     }
     function restoreRetry() {
@@ -3191,24 +3989,26 @@ function runRewriteCheck(btn) {
         .then(function(r) { return r.json(); });
     }
 
-    // 探测 1:伪静态。随机路径若被转交 PHP,响应必带 X-Powered-By(fastcgi 输出);
-    // 返回 nginx 签名的原始 404 页则说明伪静态未生效。
-    fetch(baseDir + rp.probe_path, {cache: 'no-store'})
+    // 探测 1:伪静态。请求随机路径,只要 Web 层没有返回 404 即视为伪静态已生效
+    // (未知请求被转交给应用处理时可能返回 200/302 等,均说明未被 Web 层直接拒绝)。
+    // 使用 redirect:'manual' 保留服务器原始重定向状态:浏览器默认会跟随 3xx,
+    // 丢失真实状态码且可能落到其他页面造成误判;manual 模式下同源重定向返回
+    // type=opaqueredirect、status=0,统一按「3xx 重定向」视为通过。
+    probeRewritePath()
     .then(function(r) {
         var powered = r.headers.get('X-Powered-By') || '';
         return r.text().then(function(body) {
             var isNginxPage = body.indexOf('<center>404 Not Found</center>') !== -1;
+            var redirected = r.type === 'opaqueredirect' || r.status === 0;
             var rows = [];
-            var ok1;
-            if (powered !== '') {
-                ok1 = true;
-                rows.push({name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已生效(当前 Web 服务：' + rp.software + ')', status: 'success'});
+            var ok1 = redirected || r.status !== 404;
+            var statusText = redirected ? '3xx 重定向' : 'HTTP ' + r.status;
+            if (ok1) {
+                rows.push({name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已生效(' + statusText + (powered !== '' ? '，当前 Web 服务：' + rp.software : '') + ')', status: 'success'});
             } else if (isNginxPage) {
-                ok1 = false;
                 rows.push({name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '未检测到生效(返回了 Web 服务器原始 404 页)', status: 'error'});
             } else {
-                ok1 = false;
-                rows.push({name: '伪静态', require: '已配置', current: '无法自动判定(响应非典型),请人工确认', status: 'error'});
+                rows.push({name: '伪静态', require: '已配置', current: '未检测到生效(请求返回 HTTP 404)', status: 'error'});
             }
             renderRows(rows);
 
@@ -3231,15 +4031,15 @@ function runRewriteCheck(btn) {
                             restoreRetry();
                             return;
                         }
-                        return fetch(baseDir + rp.probe_path, {cache: 'no-store'})
+                        return probeRewritePath()
                         .then(function(r4) {
-                            var powered4 = r4.headers.get('X-Powered-By') || '';
-                            if (powered4 !== '') {
-                                renderRows([{name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已生效(已自动生成 .htaccess 伪静态文件)', status: 'success'}]);
+                            var redirected4 = r4.type === 'opaqueredirect' || r4.status === 0;
+                            if (redirected4 || r4.status !== 404) {
+                                renderRows([{name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已生效(' + (redirected4 ? '3xx 重定向' : 'HTTP ' + r4.status) + ',已自动生成 .htaccess 伪静态文件)', status: 'success'}]);
                                 probe404Check();
                                 return;
                             }
-                            renderRows([{name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已自动生成 .htaccess 但仍未生效', status: 'error'}]);
+                            renderRows([{name: '伪静态', require: '已配置(未知请求转交 PHP)', current: '已自动生成 .htaccess 但仍未生效(HTTP 404)', status: 'error'}]);
                             showApacheHtaccessStillFail(g);
                             restoreRetry();
                         });
@@ -3361,31 +4161,162 @@ function startVendorPolling() {
     }, 1000);
 }
 
+// 统一 POST 辅助：分片下载与部署接口均以 flag 参数标识
+function vendorPost(paramsObj) {
+    var params = new URLSearchParams();
+    for (var k in paramsObj) params.append(k, paramsObj[k]);
+    return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
+        .then(function(r){return r.json()});
+}
+
+// 分片下载本地进度渲染：每片直接更新列表，不依赖服务端进度轮询
+function renderVendorChunkProgress(offset, total) {
+    var percent = total > 0 ? Math.min(100, Math.floor(offset / total * 100)) : 0;
+    renderVendorProgress([
+        {name:'下载依赖包', status:'running', message:'已下载 ' + (offset / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB（' + percent + '% · 支持断点续传）'},
+        {name:'解压部署 vendor', status:'pending'}
+    ]);
+}
+
+function vendorSleep(ms) {
+    return new Promise(function(resolve){ setTimeout(resolve, ms); });
+}
+
+/**
+ * 分片下载主循环：单片失败退避重试，断点失配（远端包变更被清零）时从头重来，
+ * 重试始终以服务端返回的实际断点位置继续，已下载字节不浪费。
+ */
+async function vendorDownloadChunks(total, offset, chunkSize) {
+    var retry = 0, delay = 1000, busyWait = 0;
+
+    while (true) {
+        if (offset >= total) {
+            // 断点已在末尾（如收尾曾被中断）：显式触发校验落位
+            return vendorPost({finish_vendor_download:'1', total: total});
+        }
+        try {
+            var r = await vendorPost({
+                download_vendor_chunk: '1',
+                offset: offset,
+                length: Math.min(chunkSize, total - offset),
+                total: total
+            });
+            if (!r.success) {
+                if (r.resync) {
+                    offset = 0;
+                    retry = 0;
+                    delay = 1000;
+                    renderVendorChunkProgress(offset, total);
+                    continue;
+                }
+                if (r.busy) {
+                    // 服务端有另一分片请求正在写入（多为刷新页面前旧请求的尾巴）：
+                    // 以返回的最新断点前进，固定间隔等待，不消耗重试配额
+                    if (typeof r.downloaded === 'number' && isFinite(r.downloaded) && r.downloaded > offset) {
+                        offset = r.downloaded;
+                        renderVendorChunkProgress(offset, total);
+                    }
+                    busyWait++;
+                    if (busyWait > 40) {
+                        throw new Error('另一分片请求长时间未结束，请稍后重试（将从断点继续）');
+                    }
+                    await vendorSleep(2000);
+                    continue;
+                }
+                // 网络中断留下的部分数据已落盘：以服务端返回的实际断点继续
+                if (typeof r.downloaded === 'number' && isFinite(r.downloaded) && r.downloaded > offset) {
+                    offset = r.downloaded;
+                }
+                var err = new Error(r.message || '分片下载失败');
+                if (r.http_code === 429) err.retryDelay = 5000;
+                throw err;
+            }
+            busyWait = 0;
+            if (r.finished) {
+                // 最后一片的服务端自动收尾响应：文件已校验落位，循环结束
+                renderVendorChunkProgress(total, total);
+                return r;
+            }
+            if (typeof r.downloaded !== 'number' || !isFinite(r.downloaded)) {
+                throw new Error('服务端返回的分片位置无效');
+            }
+            offset = r.downloaded;
+            retry = 0;
+            delay = 1000;
+            renderVendorChunkProgress(offset, total);
+        } catch (err) {
+            retry++;
+            if (retry > 3) {
+                var percent = total > 0 ? Math.floor(offset / total * 100) : 0;
+                throw new Error((err && err.message ? err.message : '下载失败')
+                    + '；已下载 ' + percent + '%，点击重试将从断点继续');
+            }
+            await vendorSleep((err && err.retryDelay) ? err.retryDelay * retry : delay);
+            delay *= 2;
+        }
+    }
+}
+
+/**
+ * 分片下载入口，返回：
+ *   {success:true, reused:true}  本地已有完整包，直接复用
+ *   {fallback:true}              下载服务器不支持 Range，调用方回退整体下载通道
+ */
+function vendorChunkedDownload() {
+    return vendorPost({prepare_vendor_download:'1'})
+    .then(function(p){
+        if (!p.success) throw new Error(p.message || '初始化下载失败');
+        if (p.ready) return {success:true, reused:true, message:p.message};
+        if (!p.range) return {fallback:true};
+
+        var total = Number(p.total);
+        if (!isFinite(total) || total <= 0) throw new Error('无法获取远端文件大小，请重试');
+        var chunkSize = Number(p.chunk_size);
+        if (!isFinite(chunkSize) || chunkSize <= 0 || chunkSize > 8 * 1048576) chunkSize = 2 * 1048576;
+        var downloaded = Number(p.downloaded);
+        if (!isFinite(downloaded) || downloaded < 0) downloaded = 0;
+        var offset = Math.min(downloaded, total);
+
+        // 刷新页面重新进入时：立即渲染断点进度，再从断点字节继续
+        renderVendorChunkProgress(offset, total);
+        return vendorDownloadChunks(total, offset, chunkSize);
+    });
+}
+
 function startVendorDeploy() {
     var btn = document.getElementById('onlineVendorBtn');
     btn.disabled = true;
-    btn.textContent = '正在安装依赖...';
+    btn.textContent = '正在下载依赖包...';
     renderVendorProgress([
         {name:'下载依赖包', status:'running', message:'正在连接服务器...'},
         {name:'解压部署 vendor', status:'pending'}
     ]);
-    startVendorPolling();
 
-    var p1 = new URLSearchParams();
-    p1.append('download_vendor', '1');
-    fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p1})
-    .then(function(r){return r.json()})
+    // 优先走分片下载（断点续传，免疫请求超时）；不支持 Range 时回退整体下载并启用进度轮询
+    vendorChunkedDownload()
     .then(function(d){
-        if (!d.success) { vendorDeployFailed(d.message || '下载失败'); return null; }
-        var p2 = new URLSearchParams();
-        p2.append('extract_vendor', '1');
-        return fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:p2})
-            .then(function(r){return r.json()});
+        if (d.fallback) {
+            startVendorPolling();
+            return vendorPost({download_vendor:'1'}).then(function(d2){
+                if (!d2.success) throw new Error(d2.message || '下载失败');
+                return d2;
+            });
+        }
+        return d;
     })
     .then(function(d){
-        if (d === null) return;
-        if (!d.success) { vendorDeployFailed(d.message || '解压部署失败'); return; }
+        if (!d.success) throw new Error(d.message || '下载失败');
         stopVendorPolling();
+        btn.textContent = '正在解压部署...';
+        renderVendorProgress([
+            {name:'下载依赖包', status:'success', message:'下载完成'},
+            {name:'解压部署 vendor', status:'running'}
+        ]);
+        return vendorPost({extract_vendor:'1'});
+    })
+    .then(function(d){
+        stopVendorPolling();
+        if (!d.success) throw new Error(d.message || '解压部署失败');
         renderVendorProgress([
             {name:'下载依赖包', status:'success'},
             {name:'解压部署 vendor', status:'success', message:'已部署到站点根目录'}
