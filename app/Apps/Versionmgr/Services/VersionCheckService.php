@@ -329,6 +329,10 @@ class VersionCheckService
                 return [];
             }
 
+            if ((string) ($next['download_url'] ?? '') === '' && (string) ($next['fallback_url'] ?? '') !== '') {
+                $next['download_url'] = (string) $next['fallback_url'];
+            }
+
             $path[] = $next;
             $current = (string) ($next['to_version'] ?? '');
         }
