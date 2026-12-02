@@ -1108,7 +1108,15 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
             $(this).toggleClass('is-active', i === index).toggleClass('is-done', i < index);
         });
         if (stage !== 'download') {
-            updateInstallProgress($layero, 0, 0);
+            // 非下载阶段没有字节进度：用不确定进度条 + 阶段文案，
+            // 不能沿用 updateInstallProgress(0,0) 的「准备下载…」
+            var bar = $layero.find('.install-progress-bar');
+            var fill = $layero.find('.install-progress-fill');
+            var text = $layero.find('.install-progress-text');
+            bar.addClass('is-indeterminate');
+            fill.css({width: '40%', left: '-40%'});
+            var stageHints = {check: '正在检查依赖应用…', install: '正在安装…', done: '安装完成'};
+            text.text(stageHints[stage] || '处理中…');
         }
     }
 
