@@ -487,6 +487,8 @@ function downloadFileWithCurl(string $url, string $tmpFile, array &$steps): arra
         CURLOPT_XFERINFOFUNCTION => function ($ch, $dlTotal, $dlNow) use (&$steps, &$lastWriteBytes) {
             if ($dlNow - $lastWriteBytes >= 1048576 || ($dlTotal > 0 && $dlNow >= $dlTotal)) {
                 $lastWriteBytes = $dlNow;
+                // 供前端轮询时在按钮上实时显示下载百分比（回退整体下载通道）
+                $steps[0]['percent'] = $dlTotal > 0 ? (int) floor($dlNow / $dlTotal * 100) : 0;
                 $steps[0]['message'] = sprintf('已下载 %.1f MB%s', $dlNow / 1048576, $dlTotal > 0 ? sprintf(' / %.1f MB', $dlTotal / 1048576) : '');
                 writeVendorProgress($steps);
             }
@@ -4185,6 +4187,14 @@ function showManualCaGuide(link) {
 // ==================== Composer 依赖在线获取（步骤 2 补救） ====================
 var vendorPollTimer = null;
 
+// 在"在线安装依赖"按钮上实时显示下载百分比（两条下载通道共用）
+function setVendorBtnDownloadPercent(percent) {
+    var btn = document.getElementById('onlineVendorBtn');
+    if (!btn) return;
+    var p = Math.max(0, Math.min(100, Math.floor(Number(percent) || 0)));
+    btn.textContent = '正在下载依赖包' + p + '%';
+}
+
 function renderVendorProgress(steps) {
     var listEl = document.getElementById('vendorProgressList');
     if (!listEl) return;
@@ -4219,7 +4229,18 @@ function startVendorPolling() {
         params.append('get_vendor_progress', '1');
         fetch('install.php', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:params})
         .then(function(r){return r.json()})
-        .then(function(d){ if (d && d.steps && d.steps.length) renderVendorProgress(d.steps); })
+        .then(function(d){
+            if (d && d.steps && d.steps.length) {
+                renderVendorProgress(d.steps);
+                // 优先读服务端写入的 percent；兼容旧进度数据从 "已下载 X / Y MB" 解析
+                var p = d.steps[0].percent;
+                if (typeof p !== 'number') {
+                    var m = /已下载\s+([\d.]+)\s*MB\s*\/\s*([\d.]+)\s*MB/.exec(d.steps[0].message || '');
+                    p = (m && Number(m[2]) > 0) ? Math.floor(Number(m[1]) / Number(m[2]) * 100) : 0;
+                }
+                setVendorBtnDownloadPercent(p);
+            }
+        })
         .catch(function(){});
     }, 1000);
 }
@@ -4239,6 +4260,7 @@ function renderVendorChunkProgress(offset, total) {
         {name:'下载依赖包', status:'running', message:'已下载 ' + (offset / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB（' + percent + '% · 支持断点续传）'},
         {name:'解压部署 vendor', status:'pending'}
     ]);
+    setVendorBtnDownloadPercent(percent);
 }
 
 function vendorSleep(ms) {
@@ -4349,7 +4371,7 @@ function vendorChunkedDownload() {
 function startVendorDeploy() {
     var btn = document.getElementById('onlineVendorBtn');
     btn.disabled = true;
-    btn.textContent = '正在下载依赖包...';
+    setVendorBtnDownloadPercent(0);
     renderVendorProgress([
         {name:'下载依赖包', status:'running', message:'正在连接服务器...'},
         {name:'解压部署 vendor', status:'pending'}
