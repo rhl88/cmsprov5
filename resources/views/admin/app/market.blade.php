@@ -573,12 +573,12 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 actionBtn = '<button class="layui-btn layui-btn-sm layui-btn-disabled">已安装</button>';
             } else if (parseFloat(app.price) > 0) {
                 if (purchasedApps[appIdLower]) {
-                    actionBtn = '<button class="layui-btn layui-btn-sm" onclick="installFromMarket(\''+app.app_id+'\')">安装</button>';
+                    actionBtn = '<button class="layui-btn layui-btn-sm" onclick="installFromMarket(\''+app.app_id+'\', \''+(app.name||'').replace(/'/g, "\\'")+'\')">安装</button>';
                 } else {
                     actionBtn = '<button class="layui-btn layui-btn-sm layui-btn-normal" onclick="purchaseApp(\''+app.app_id+'\', '+parseFloat(app.price).toFixed(2)+')">¥'+parseFloat(app.price).toFixed(2)+' 购买</button>';
                 }
             } else {
-                actionBtn = '<button class="layui-btn layui-btn-sm" onclick="installFromMarket(\''+app.app_id+'\')">安装</button>';
+                actionBtn = '<button class="layui-btn layui-btn-sm" onclick="installFromMarket(\''+app.app_id+'\', \''+(app.name||'').replace(/'/g, "\\'")+'\')">安装</button>';
             }
 
             html += '<div class="market-app-card">'
