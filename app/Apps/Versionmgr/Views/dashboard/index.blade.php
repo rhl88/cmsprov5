@@ -29,12 +29,26 @@
         .changelog-more-link:hover { text-decoration:underline; }
         /* 更新日志详情弹层内容滚动 */
         .changelog-layer-body { max-height:60vh; overflow-y:auto; }
+        /* 上传升级弹窗 */
+        .dashup-dropzone { border:2px dashed #c9cdd4; border-radius:8px; padding:20px; text-align:center; background:#f7f8fa; cursor:pointer; transition:all .3s ease; }
+        .dashup-dropzone:hover { border-color:#1e9fff; background:#f2f8ff; }
+        .dashup-dropzone.dragover { border-color:#1e9fff; background:#e8f2ff; }
+        .dashup-dropzone.has-file { border-style:solid; border-color:#5fb878; background:#f0fff4; }
+        .dashup-icon { font-size:36px; color:#86909c; margin-bottom:8px; }
+        .dashup-dropzone.has-file .dashup-icon { color:#5fb878; }
+        .dashup-text { font-size:14px; color:#4e5969; margin-bottom:6px; }
+        .dashup-hint { font-size:12px; color:#86909c; }
+        .dashup-file-info { display:none; margin-top:12px; padding:10px 14px; background:#f6f8fa; border-radius:6px; border:1px solid #e6e6e6; font-size:13px; color:#333; word-break:break-all; }
+        .dashup-file-info.show { display:block; }
     </style>
 </head>
 <body>
 <div class="pear-container">
     <div class="layui-card">
-        <div class="layui-card-header">当前版本</div>
+        <div class="layui-card-header" style="display:flex;align-items:center;justify-content:space-between;">
+            <span>当前版本</span>
+            <button class="layui-btn layui-btn-sm layui-btn-normal" id="btnUploadUpgrade" title="上传本地升级包并执行升级（用于版本升级测试）"><i class="fa fa-upload"></i> 上传升级</button>
+        </div>
         <div class="layui-card-body">
             <div class="layui-row layui-col-space20">
                 <div class="layui-col-md3">
@@ -369,6 +383,176 @@ layui.use(['jquery', 'layer', 'element'], function(){
             layer.msg('升级请求网络异常，正在继续查询进度...', {icon: 2});
         });
     }
+
+    // 使用已上传的本地升级包执行升级（流程与 doUpgrade 一致，仅接口不同）
+    function doPackageUpgrade(packageId, toVersion) {
+        $('#progressInfo').html('正在使用本地升级包升级到 v' + toVersion + ' ...');
+        $('#progressDetail').html('状态：等待开始');
+        element.progress('upgradeProgress', '0%');
+        $('#upgradeProgressCard').show();
+        try { $('#upgradeProgressCard')[0].scrollIntoView({behavior:'smooth', block:'center'}); } catch(e) {}
+        startPolling();
+
+        $.post('/admin/versionmgr/api/packages/' + packageId + '/upgrade', function(res) {
+            // 版本管理应用自身有新版本：先引导前往应用管理升级应用
+            if (res.code === 60020) {
+                stopPolling();
+                $('#upgradeProgressCard').hide();
+                layer.confirm(res.message, {
+                    icon: 0,
+                    title: '需要先升级版本管理应用',
+                    btn: ['前往应用管理', '取消']
+                }, function(idx) {
+                    layer.close(idx);
+                    window.location.href = '/admin/app';
+                });
+                return;
+            }
+            if (res.code === 0 && res.data.status === 'success') {
+                stopPolling();
+                layer.confirm('升级成功！建议刷新页面以确保所有请求使用最新版本。', {
+                    icon: 1,
+                    title: '升级成功',
+                    btn: ['立即刷新', '稍后']
+                }, function(idx) {
+                    layer.close(idx);
+                    parent.location.reload();
+                });
+            } else if (res.code === 0 && res.data.status === 'failed') {
+                stopPolling();
+                layer.alert('升级失败：' + (res.data.error_message || '请查看日志'), {icon: 2, title: '升级失败'});
+            } else if (res.code === 0) {
+                layer.msg(res.message || '升级任务已启动', {icon: 1});
+            } else {
+                stopPolling();
+                layer.msg(res.message, {icon: 2});
+            }
+        }).fail(function() {
+            layer.msg('升级请求网络异常，正在继续查询进度...', {icon: 2});
+        });
+    }
+
+    // 上传升级：选择本地升级包上传，成功后确认并立即执行升级（用于版本升级测试）
+    $('#btnUploadUpgrade').on('click', function() {
+        var uploadFile = null;
+
+        var dialogIdx = layer.open({
+            type: 1,
+            title: '上传升级包',
+            shade: 0.1,
+            area: ['480px', 'auto'],
+            content: '<div style="padding:15px;">'
+                + '<input type="file" id="dashupFileInput" accept=".zip" style="display:none;">'
+                + '<div class="dashup-dropzone" id="dashupDropzone">'
+                + '<div class="dashup-icon"><i class="fa fa-file-archive-o"></i></div>'
+                + '<div class="dashup-text">点击选择或将 ZIP 升级包拖拽到此处</div>'
+                + '<div class="dashup-hint">仅支持 .zip 格式，最大 100MB，须包含 upgrade.json</div>'
+                + '</div>'
+                + '<div class="dashup-file-info" id="dashupFileInfo"></div>'
+                + '<div style="margin-top:15px;text-align:right;">'
+                + '<button class="layui-btn layui-btn-primary" id="dashBtnCancel">取消</button>'
+                + '<button class="layui-btn layui-btn-disabled" id="dashBtnDoUpload" disabled><i class="fa fa-upload"></i> 上传并升级</button>'
+                + '</div>'
+                + '</div>',
+            success: function(layero) {
+                var $layero = $(layero),
+                    $dropzone = $layero.find('#dashupDropzone'),
+                    $fileInput = $layero.find('#dashupFileInput'),
+                    $fileInfo = $layero.find('#dashupFileInfo'),
+                    $btnDo = $layero.find('#dashBtnDoUpload');
+
+                function resetFile() {
+                    uploadFile = null;
+                    $fileInput.val('');
+                    $fileInfo.removeClass('show').empty();
+                    $dropzone.removeClass('has-file');
+                    $btnDo.prop('disabled', true).addClass('layui-btn-disabled')
+                        .html('<i class="fa fa-upload"></i> 上传并升级');
+                }
+
+                function acceptFile(file) {
+                    if (file.type !== '' && !file.name.toLowerCase().endsWith('.zip')) {
+                        layer.msg('仅支持 ZIP 格式的升级包文件', {icon: 2});
+                        return;
+                    }
+                    if (file.size > 104857600) {
+                        layer.msg('文件大小不能超过 100MB', {icon: 2});
+                        return;
+                    }
+                    uploadFile = file;
+                    var sizeText = file.size > 0
+                        ? (file.size / 1048576).toFixed(2) + ' MB' : '0 B';
+                    $fileInfo.html('<i class="fa fa-file-zip-o" style="color:#1e9fff;"></i> '
+                        + file.name + '（' + sizeText + '）');
+                    $fileInfo.addClass('show');
+                    $dropzone.addClass('has-file');
+                    $btnDo.prop('disabled', false).removeClass('layui-btn-disabled');
+                }
+
+                $dropzone.on('click', function() { $fileInput.click(); });
+                $fileInput.on('change', function() {
+                    if (this.files && this.files[0]) acceptFile(this.files[0]);
+                });
+                $dropzone.on('dragover dragenter', function(e) {
+                    e.preventDefault();
+                    $(this).addClass('dragover');
+                }).on('dragleave drop', function(e) {
+                    e.preventDefault();
+                    $(this).removeClass('dragover');
+                }).on('drop', function(e) {
+                    e.preventDefault();
+                    var files = e.originalEvent.dataTransfer.files;
+                    if (files.length > 0) acceptFile(files[0]);
+                });
+
+                $layero.find('#dashBtnCancel').on('click', function() {
+                    layer.close(dialogIdx);
+                });
+
+                $btnDo.on('click', function() {
+                    if (!uploadFile) return;
+                    var formData = new FormData();
+                    formData.append('package', uploadFile);
+                    $btnDo.prop('disabled', true).addClass('layui-btn-disabled')
+                        .html('<i class="fa fa-spinner fa-spin"></i> 上传中...');
+                    var loadIdx = layer.load(2, {shade: [0.3, '#000'], time: 0});
+
+                    $.ajax({
+                        url: '/admin/versionmgr/api/packages/upload',
+                        type: 'POST',
+                        data: formData,
+                        processData: false,
+                        contentType: false,
+                        success: function(res) {
+                            layer.close(loadIdx);
+                            if (res.code === 0 && res.data) {
+                                layer.close(dialogIdx);
+                                var pkg = res.data;
+                                layer.confirm(
+                                    '升级包上传成功：v' + pkg.from_version + ' → v' + pkg.to_version
+                                    + '（Build ' + pkg.build + '）<br>是否立即执行升级？升级过程中系统将暂时不可用。',
+                                    {icon: 3, title: '确认升级', btn: ['立即升级', '暂不升级']},
+                                    function(idx) {
+                                        layer.close(idx);
+                                        latestVersion = pkg.to_version;
+                                        doPackageUpgrade(pkg.id, pkg.to_version);
+                                    }
+                                );
+                            } else {
+                                resetFile();
+                                layer.msg(res.message || '升级包上传失败', {icon: 2});
+                            }
+                        },
+                        error: function() {
+                            layer.close(loadIdx);
+                            resetFile();
+                            layer.msg('网络异常，上传失败', {icon: 2});
+                        }
+                    });
+                });
+            }
+        });
+    });
 });
 </script>
 </body>
