@@ -674,6 +674,10 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
     // 多依赖弹出列表逐个处理；依赖装完后自动回到原应用继续安装（依赖的依赖按同样规则套娃）
     var dependencyReturnStack = [];
 
+    // 依赖列表弹窗上下文（列表模式：保持打开逐个手动安装）：装完单项后更新行状态（✔/已安装），
+    // 全部装完自动回到原应用继续安装；prev 链支持套娃（依赖又有依赖时保留外层列表状态）
+    var dependencyListState = null;
+
     // 依赖处理完成后回到原应用安装：延迟避开安装成功提示与启用询问弹层
     function reopenAfterDependencyResolved(failedApp) {
         if (!failedApp) return;
@@ -695,7 +699,10 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
             layer.close(loadIdx);
             if (res.code === 0) {
                 layer.msg('依赖应用「' + (item.name || item.app_id) + '」已启用', {icon:1});
-                reopenAfterDependencyResolved(failedApp);
+                // 列表模式下由列表状态接管（打勾/全部启用完自动回原应用），否则走单依赖自动回退
+                if (!notifyDependencyInstalled(item.app_id)) {
+                    reopenAfterDependencyResolved(failedApp);
+                }
             } else {
                 showErrorDialog(res.message || '启用失败');
             }
@@ -705,32 +712,69 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         });
     }
 
-    // 多依赖列表：逐个安装/启用（依赖的依赖在同一链路内递归处理）
+    // 多依赖列表：逐个安装/启用（依赖的依赖在同一链路内递归处理）。
+    // 列表保持打开：点击某项安装后不关闭列表，装完在名称后打 ✔、按钮变「已安装」，
+    // 用户据此手动继续下一个未安装项；全部处理完自动回到原应用继续安装。
     function openDependencyListDialog(items, action, failedApp) {
         var rows = items.map(function(item, index) {
             return '<div style="display:flex;align-items:center;justify-content:space-between;padding:9px 4px;border-bottom:1px solid #f2f2f2;">'
-                + '<div><div style="font-size:13px;color:#333;">' + (item.name || item.app_id) + '</div>'
+                + '<div><div style="font-size:13px;color:#333;">' + (item.name || item.app_id)
+                + '<span data-dep-check="' + index + '"></span></div>'
                 + '<div style="font-size:12px;color:#999;">' + item.app_id + '</div></div>'
                 + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" data-dep-index="' + index + '">'
                 + (action === 'enable' ? '启用' : '安装') + '</button></div>';
         }).join('');
+        var listState = null;
         layer.open({
             type: 1,
             title: action === 'enable' ? '选择要启用的依赖应用' : '选择要安装的依赖应用',
             area: ['480px', 'auto'],
             content: '<div style="padding:12px 16px;">' + rows + '</div>',
             success: function(layero) {
+                // 记录列表上下文供 notifyDependencyInstalled 更新行状态；prev 保留外层列表（套娃场景）
+                listState = {layero: layero, items: items, action: action, failedApp: failedApp, prev: dependencyListState};
+                dependencyListState = listState;
                 layero.on('click', '[data-dep-index]', function() {
                     var item = items[Number(this.getAttribute('data-dep-index'))];
-                    layer.closeAll();
+                    if (item.installed) return;
                     if (action === 'enable') {
                         enableDependencyApp(item, failedApp);
                     } else {
-                        openDependencyInstall(item, failedApp);
+                        // 列表保持打开且不进自动回退栈：装完单项由列表状态驱动（打勾/全完自动回原应用）
+                        openParentMenuDialog(item.app_id, item.name || item.app_id);
                     }
                 });
+            },
+            end: function() {
+                // 用户手动关闭列表：仅当它仍是当前列表时清空（套娃场景可能已恢复为外层）
+                if (dependencyListState === listState) dependencyListState = null;
             }
         });
+    }
+
+    // 依赖列表模式下更新已处理依赖的行状态（名称后打 ✔、按钮变已安装/已启用）；
+    // 全部处理完自动回到原应用继续安装，并恢复外层列表状态（套娃）。
+    // 返回 true 表示命中打开的列表并由其接管后续（单依赖自动回退链路据此跳过）
+    function notifyDependencyInstalled(appId) {
+        var state = dependencyListState;
+        if (!state) return false;
+        var idLower = String(appId || '').toLowerCase();
+        var index = -1;
+        state.items.forEach(function(item, i) {
+            if (!item.installed && String(item.app_id || '').toLowerCase() === idLower) index = i;
+        });
+        if (index < 0) return false;
+        state.items[index].installed = true;
+        state.layero.find('[data-dep-check="' + index + '"]').html('<span style="color:#16baaa;font-weight:600;">&#10004;</span>');
+        state.layero.find('[data-dep-index="' + index + '"]')
+            .addClass('layui-btn-disabled').prop('disabled', true)
+            .removeClass('layui-btn-normal').text(state.action === 'enable' ? '已启用' : '已安装');
+        var allDone = state.items.every(function(it) { return it.installed; });
+        if (allDone) {
+            dependencyListState = state.prev;
+            reopenAfterDependencyResolved(state.failedApp);
+        }
+        return true;
     }
 
     function showErrorDialog(message, payload) {
@@ -1122,8 +1166,11 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                     });
                 });
 
+                // 只关自身：依赖列表模式下列表弹窗保持打开，不能用 closeAll 一并关闭
+                var selfIndex = layero.attr('id').replace('layui-layer', '');
+
                 layero.find('#dlgBtnCancelInstall').on('click', function() {
-                    layer.closeAll();
+                    layer.close(selfIndex);
                 });
 
                 layero.find('#dlgBtnDoInstall').on('click', function() {
@@ -1132,7 +1179,7 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                         var val = layero.find('#dlgParentMenuSelect_' + terminal).val();
                         if (val) parentMenuIds[terminal] = val;
                     });
-                    layer.closeAll();
+                    layer.close(selfIndex);
                     doInstallApp(appId, appName, parentMenuIds);
                 });
             }
@@ -1409,6 +1456,8 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 });
                 // 若本次为新安装（处于"已安装未启用"状态），询问是否现在启用
                 promptEnableAfterInstall(appId);
+                // 依赖列表模式下更新该依赖的行状态（名称后 ✔、按钮变已安装），全部装完自动回原应用
+                notifyDependencyInstalled(appId);
                 // 依赖链路闭环：本次安装是作为依赖被发起的，装完后自动回到触发它的原应用继续安装（套娃）
                 if (dependencyReturnStack.length) {
                     reopenAfterDependencyResolved(dependencyReturnStack.pop());
