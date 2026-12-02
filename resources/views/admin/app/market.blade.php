@@ -940,35 +940,98 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 layer.close(idx);
                 if (targetVersion === '__auto__') {
                     // 一键升级到最新版：逐级自动升级
-                    runMarketAutoUpgradeStep(appId, availableVersions, 0);
+                    runMarketAutoUpgradeStep(appId, availableVersions, 0, appName);
                 } else {
-                    doMarketUpgrade(appId, targetVersion);
+                    doMarketUpgrade(appId, targetVersion, appName);
                 }
             }
         });
     }
 
-    // 执行升级（下载升级包并安装）
-    function doMarketUpgrade(appId, targetVersion) {
-        var loadIdx = layer.load(2, {content:'正在下载升级包 v' + targetVersion + '...', time:0});
-        $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
-            layer.close(loadIdx);
-            if (res.code === 0) {
-                clearPendingUpdate(appId);
-                layer.msg('升级成功，当前版本：v' + targetVersion, {icon:1}, function() {
-                    promptEnableAfterUpgrade(appId);
-                });
-            } else {
-                layer.msg(res.message, {icon:2});
+    // 分步下载指定版本市场包（升级场景）：与安装下载同通道，但带 version 参数，
+    // 包落缓存为 {appId}-{version}.zip，供升级接口命中直接安装。
+    // reject 且 err.fallback=true 表示市场端不支持 Range 分步，由调用方回退整体下载
+    function marketStepDownloadVersion(appId, $layero, version) {
+        return postMarketStep('/api/admin/market/install/' + appId + '/prepare-download', {version: version})
+        .then(function(res) {
+            if (res.code !== undefined && res.success === undefined) throw stepError(res);
+            if (!res.success) throw stepError(res);
+            if (res.ready) {
+                // 本地已有有效完整包：直接复用（进度条满格）
+                updateInstallProgress($layero, res.total || 1, res.total || 1);
+                return;
             }
-        }).fail(function() {
-            layer.close(loadIdx);
-            layer.msg('升级失败，请检查网络连接', {icon:2});
+            if (!res.range) {
+                var err = new Error(res.message || '市场端不支持分步下载');
+                err.fallback = true;
+                throw err;
+            }
+            var total = Number(res.total);
+            if (!isFinite(total) || total <= 0) throw new Error('无法获取应用包大小，请重试');
+            var chunkSize = Number(res.chunk_size);
+            if (!isFinite(chunkSize) || chunkSize <= 0 || chunkSize > 8 * 1048576) chunkSize = 2 * 1048576;
+            var downloaded = Number(res.downloaded);
+            if (!isFinite(downloaded) || downloaded < 0) downloaded = 0;
+            // 刷新后重入：断点位置立即渲染，再从断点字节继续
+            updateInstallProgress($layero, Math.min(downloaded, total), total);
+            return chunkedMarketDownload(appId, $layero, {
+                total: total, downloaded: Math.min(downloaded, total), chunkSize: chunkSize, version: version
+            });
         });
     }
 
-    // 一键升级到最新版：从当前版本逐级升级，任一步失败即停止并报错
-    function runMarketAutoUpgradeStep(appId, versions, step) {
+    // 单步升级核心：四阶段进度层实时显示进度（分步下载升级包 → 调用升级接口安装）。
+    // 分步下载失败或不支持时回退升级接口整体下载（后端下载，行为与改造前一致）。
+    // 返回 Promise：resolve=升级完成；reject=失败（进度层已关闭，错误带 payload 时可取后端响应）
+    function marketUpgradeOnce(appId, targetVersion, appName) {
+        return new Promise(function(resolve, reject) {
+            var progressLayero = null;
+            var progressIndex = openInstallProgressLayer(appName || '此应用', function(layero) { progressLayero = layero; }, '升级');
+            setProgressStage(progressLayero, 'download');
+            var runUpgradeApi = function() {
+                // 升级无依赖预检环节，检查阶段直接视为完成
+                setProgressStage(progressLayero, 'install');
+                $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
+                    if (res.code !== 0) {
+                        layer.close(progressIndex);
+                        reject(stepError(res, '升级失败'));
+                        return;
+                    }
+                    setProgressStage(progressLayero, 'done');
+                    setTimeout(function() {
+                        layer.close(progressIndex);
+                        resolve();
+                    }, 700);
+                }).fail(function() {
+                    layer.close(progressIndex);
+                    reject(new Error('升级失败，请检查网络连接'));
+                });
+            };
+            marketStepDownloadVersion(appId, progressLayero, targetVersion)
+            .then(runUpgradeApi)
+            .catch(function() {
+                // 分步下载失败/不支持 Range：回退升级接口整体下载
+                runUpgradeApi();
+            });
+        });
+    }
+
+    // 执行升级（下载升级包并安装）：四阶段进度层实时显示下载与安装进度
+    function doMarketUpgrade(appId, targetVersion, appName) {
+        marketUpgradeOnce(appId, targetVersion, appName)
+        .then(function() {
+            clearPendingUpdate(appId);
+            layer.msg('升级成功，当前版本：v' + targetVersion, {icon:1}, function() {
+                promptEnableAfterUpgrade(appId);
+            });
+        })
+        .catch(function(error) {
+            layer.msg(error.message || '升级失败', {icon:2});
+        });
+    }
+
+    // 一键升级到最新版：从当前版本逐级升级，任一步失败即停止并报错；每步显示实时进度层
+    function runMarketAutoUpgradeStep(appId, versions, step, appName) {
         if (step >= versions.length) {
             clearPendingUpdate(appId);
             layer.msg('已升级到最新版本', {icon:1}, function() {
@@ -977,25 +1040,23 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
             return;
         }
         var targetVersion = versions[step].version;
-        var loadIdx = layer.load(2, {content:'正在自动升级（' + (step + 1) + '/' + versions.length + '）到 v' + targetVersion + '...', time:0});
-        $.post('/api/admin/apps/' + appId + '/upgrade?version=' + encodeURIComponent(targetVersion), function(res) {
-            layer.close(loadIdx);
-            if (res.code === 0) {
-                // 本步成功，继续下一步
-                runMarketAutoUpgradeStep(appId, versions, step + 1);
-            } else if (res.code === 50010 && (res.message || '').indexOf('没有可用的更新') !== -1) {
+        marketUpgradeOnce(appId, targetVersion, appName)
+        .then(function() {
+            // 本步成功，继续下一步
+            runMarketAutoUpgradeStep(appId, versions, step + 1, appName);
+        })
+        .catch(function(error) {
+            var res = error && error.payload;
+            if (res && res.code === 50010 && (res.message || '').indexOf('没有可用的更新') !== -1) {
                 // 已升级到最新版，后端提示无可用更新，视为升级完成
                 clearPendingUpdate(appId);
                 layer.msg('已升级到最新版本', {icon:1}, function() {
                     promptEnableAfterUpgrade(appId);
                 });
-            } else {
-                // 任一步失败即停止并报错
-                layer.msg('自动升级在第 ' + (step + 1) + ' 步（v' + targetVersion + '）失败：' + (res.message || '未知错误'), {icon:2});
+                return;
             }
-        }).fail(function() {
-            layer.close(loadIdx);
-            layer.msg('自动升级在第 ' + (step + 1) + ' 步（v' + targetVersion + '）失败：网络错误', {icon:2});
+            // 任一步失败即停止并报错
+            layer.msg('自动升级在第 ' + (step + 1) + ' 步（v' + targetVersion + '）失败：' + (error.message || '未知错误'), {icon:2});
         });
     }
 
@@ -1079,8 +1140,12 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
     }
 
     // 2.1.164 安装进度可视化：四阶段层（下载应用包/检查依赖应用/执行安装/安装完成）+ 真实下载进度条
-    function openInstallProgressLayer(appName, onReady) {
-        var labels = {download: '下载应用包', check: '检查依赖应用', install: '执行安装', done: '安装完成'};
+    // verb 区分「安装/升级」，决定标题与阶段文案（升级场景由 setProgressStage 从 layero data 读取）
+    function openInstallProgressLayer(appName, onReady, verb) {
+        verb = verb || '安装';
+        var labels = verb === '升级'
+            ? {download: '下载升级包', check: '检查依赖应用', install: '执行升级', done: '升级完成'}
+            : {download: '下载应用包', check: '检查依赖应用', install: '执行安装', done: '安装完成'};
         var icons = {download: 'fa-cloud-download', check: 'fa-shield', install: 'fa-cog', done: 'fa-check-circle'};
         var stagesHtml = ['download', 'check', 'install', 'done'].map(function(stage) {
             return '<div class="install-progress-stage" data-install-stage="' + stage + '">'
@@ -1088,7 +1153,7 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         }).join('');
         return layer.open({
             type: 1,
-            title: '正在安装「' + appName + '」',
+            title: '正在' + verb + '「' + appName + '」',
             area: ['500px', 'auto'],
             closeBtn: 0,
             content: '<div style="padding:18px 20px;">'
@@ -1096,7 +1161,10 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 + '<div class="install-progress-bar"><div class="install-progress-fill"></div>'
                 + '<span class="install-progress-text"></span></div>'
                 + '</div>',
-            success: function(layero) { if (onReady) onReady(layero); }
+            success: function(layero) {
+                layero.data('installVerb', verb);
+                if (onReady) onReady(layero);
+            }
         });
     }
 
@@ -1110,12 +1178,13 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         if (stage !== 'download') {
             // 非下载阶段没有字节进度：用不确定进度条 + 阶段文案，
             // 不能沿用 updateInstallProgress(0,0) 的「准备下载…」
+            var verb = $layero.data('installVerb') || '安装';
             var bar = $layero.find('.install-progress-bar');
             var fill = $layero.find('.install-progress-fill');
             var text = $layero.find('.install-progress-text');
             bar.addClass('is-indeterminate');
             fill.css({width: '40%', left: '-40%'});
-            var stageHints = {check: '正在检查依赖应用…', install: '正在安装…', done: '安装完成'};
+            var stageHints = {check: '正在检查依赖应用…', install: '正在' + verb + '…', done: verb + '完成'};
             text.text(stageHints[stage] || '处理中…');
         }
     }
@@ -1199,10 +1268,12 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
         var delay = 1000;
         var chunkUrl = '/api/admin/market/install/' + appId + '/download-chunk';
         var finishUrl = '/api/admin/market/install/' + appId + '/finish-download';
+        // version 透传（升级场景下载指定版本缓存包）；空值时后端净化为 latest，与原行为一致
+        var versionData = state.version ? {version: state.version} : {};
 
         while (true) {
             if (state.downloaded >= state.total) {
-                var fin = await postMarketStep(finishUrl, {});
+                var fin = await postMarketStep(finishUrl, versionData);
                 if (fin.code !== undefined && fin.success === undefined) throw stepError(fin);
                 if (fin.success) return;
                 if (fin.resync) {
@@ -1221,7 +1292,8 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 var r = await postMarketStep(chunkUrl, {
                     offset: state.downloaded,
                     length: Math.min(state.chunkSize, state.total - state.downloaded),
-                    total: state.total
+                    total: state.total,
+                    version: state.version || ''
                 });
                 if (r.code !== undefined && r.success === undefined) throw stepError(r);
                 if (!r.success) {
