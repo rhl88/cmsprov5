@@ -16,7 +16,7 @@ error_reporting(E_ALL);
 ini_set('display_errors', '1');
 
 // 引导器自身版本号（在线版；版本服务器发布更高版本时执行自我升级）
-define('SETUP_VERSION', '1.0.3');
+define('SETUP_VERSION', '1.0.4');
 
 
 if (version_compare(PHP_VERSION, '8.3.0', '<')) {
