@@ -422,7 +422,14 @@ class AppController extends Controller
 
         $zipPath = $this->getCachedMarketPackage($appId);
         if ($zipPath === null) {
-            return $this->cleanJsonResponse(ApiResponse::error(50013, '应用包尚未下载，请先执行下载阶段'));
+            // 10 分钟窗口已过但本地包可能仍完整有效（如安装依赖耗时较久后返回重试）：
+            // ZIP 完整性校验通过则续期复用（touch 刷新 mtime，后续安装接口同样命中缓存），
+            // 避免与 prepare 阶段「包完整即复用」的口径不一致而误报「应用包尚未下载」
+            $zipPath = config('apps.package_path') . '/' . $this->sanitizeMarketAppId($appId) . '-latest.zip';
+            if (! $this->marketService->hasValidCachedPackage($zipPath)) {
+                return $this->cleanJsonResponse(ApiResponse::error(50013, '应用包尚未下载，请先执行下载阶段'));
+            }
+            touch($zipPath);
         }
 
         return $this->cleanJsonResponse($this->installerService->previewDependencies($appId, $zipPath));
