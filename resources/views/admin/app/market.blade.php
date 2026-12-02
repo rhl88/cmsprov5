@@ -714,7 +714,9 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
 
     // 多依赖列表：逐个安装/启用（依赖的依赖在同一链路内递归处理）。
     // 列表保持打开：点击某项安装后不关闭列表，装完在名称后打 ✔、按钮变「已安装」，
-    // 用户据此手动继续下一个未安装项；全部处理完自动回到原应用继续安装。
+    // 用户据此手动继续下一个未安装项。
+    // 底部「继续安装xx应用」按钮：全部依赖处理完才可点击（未满足时为「待安装依赖」），
+    // 点击关闭列表并回到最初失败的应用发起安装（替代原「全部装完自动弹出」）
     function openDependencyListDialog(items, action, failedApp) {
         var rows = items.map(function(item, index) {
             return '<div style="display:flex;align-items:center;justify-content:space-between;padding:9px 4px;border-bottom:1px solid #f2f2f2;">'
@@ -724,25 +726,38 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" data-dep-index="' + index + '">'
                 + (action === 'enable' ? '启用' : '安装') + '</button></div>';
         }).join('');
+        var continueAppName = (failedApp && (failedApp.appName || failedApp.appId)) || '原应用';
         var listState = null;
         layer.open({
             type: 1,
             title: action === 'enable' ? '选择要启用的依赖应用' : '选择要安装的依赖应用',
             area: ['480px', 'auto'],
-            content: '<div style="padding:12px 16px;">' + rows + '</div>',
+            content: '<div style="padding:12px 16px;">' + rows
+                + '<div style="text-align:right;padding-top:12px;">'
+                + '<button type="button" class="layui-btn layui-btn-sm layui-btn-disabled" data-dep-continue disabled>待安装依赖</button>'
+                + '</div></div>',
             success: function(layero) {
                 // 记录列表上下文供 notifyDependencyInstalled 更新行状态；prev 保留外层列表（套娃场景）
                 listState = {layero: layero, items: items, action: action, failedApp: failedApp, prev: dependencyListState};
                 dependencyListState = listState;
+                var selfIndex = layero.attr('id').replace('layui-layer', '');
                 layero.on('click', '[data-dep-index]', function() {
                     var item = items[Number(this.getAttribute('data-dep-index'))];
                     if (item.installed) return;
                     if (action === 'enable') {
                         enableDependencyApp(item, failedApp);
                     } else {
-                        // 列表保持打开且不进自动回退栈：装完单项由列表状态驱动（打勾/全完自动回原应用）
+                        // 列表保持打开且不进自动回退栈：装完单项由列表状态驱动（打勾/全完解锁继续按钮）
                         openParentMenuDialog(item.app_id, item.name || item.app_id);
                     }
+                });
+                layero.on('click', '[data-dep-continue]', function() {
+                    // 双保险：按钮 disabled 之外再校验一遍全部已处理
+                    var allDone = items.every(function(it) { return it.installed; });
+                    if (!allDone) return;
+                    // 列表完成使命：关闭列表并回到最初失败的应用发起安装
+                    layer.close(selfIndex);
+                    openParentMenuDialog(failedApp.appId, continueAppName);
                 });
             },
             end: function() {
@@ -753,7 +768,7 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
     }
 
     // 依赖列表模式下更新已处理依赖的行状态（名称后打 ✔、按钮变已安装/已启用）；
-    // 全部处理完自动回到原应用继续安装，并恢复外层列表状态（套娃）。
+    // 全部处理完解锁底部「继续安装xx应用」按钮，并恢复外层列表状态（套娃）。
     // 返回 true 表示命中打开的列表并由其接管后续（单依赖自动回退链路据此跳过）
     function notifyDependencyInstalled(appId) {
         var state = dependencyListState;
@@ -771,8 +786,12 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
             .removeClass('layui-btn-normal').text(state.action === 'enable' ? '已启用' : '已安装');
         var allDone = state.items.every(function(it) { return it.installed; });
         if (allDone) {
+            // 全部处理完：恢复外层列表指针（套娃），底部按钮解锁为「继续安装xx应用」；
+            // 不再自动回原应用，由用户点击该按钮发起原应用安装
             dependencyListState = state.prev;
-            reopenAfterDependencyResolved(state.failedApp);
+            state.layero.find('[data-dep-continue]')
+                .removeClass('layui-btn-disabled').prop('disabled', false)
+                .text('继续安装「' + ((state.failedApp && (state.failedApp.appName || state.failedApp.appId)) || '原应用') + '」应用');
         }
         return true;
     }
