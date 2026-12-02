@@ -2435,6 +2435,8 @@ function stepEnableWebosAdminHome(array $config): array
  * 仅在安装包内 edition.json 声明了 desktop 且 WebOS 已安装时生效；
  * 应用需已有可访问的后台菜单（与 WebOS「安装应用后没有自动出现桌面图标」口径一致），
  * 没有可用菜单的应用跳过并记日志，不影响安装流程。
+ * 保存的桌面项恒以超级管理员默认的「应用中心」开头（本步骤预创建工作区会
+ * 短路前端的空桌面默认布局，缺失会导致应用中心消失）。
  *
  * @param array $config 安装配置
  * @return array 步骤结果，失败为 warning（不中断安装）
@@ -2474,14 +2476,30 @@ function stepCreateDesktopShortcuts(array $config): array
             $items[] = $item;
         }
 
-        if ($items === []) {
-            return ['status' => 'warning', 'message' => '所选应用没有可用的后台菜单入口，未创建桌面快捷方式'];
+        // 超级管理员初始固定「应用中心」（与 WebOS 前端 bootstrapDesktopItems 的空桌面
+        // 初始布局一致）：本步骤预创建管理员工作区后，前端只在桌面项为空时才写入默认
+        // 布局，若不在此预置应用中心，快捷方式列表会短路默认初始化导致应用中心消失。
+        // 内置浏览器图标前端会对存量工作区自动补齐，无需在此处理。
+        array_unshift($items, [
+            'id' => 'webos-app-center',
+            'menu_id' => null,
+            'app_id' => 'cmspro.webos',
+            'title' => '应用中心',
+            'path' => '/admin/cmspro/webos?app=market',
+            'icon' => 'fa fa-shopping-bag',
+            'group_title' => 'WebOS',
+        ]);
+
+        $shortcutTitles = array_slice(array_column($items, 'title'), 1);
+        if ($shortcutTitles === []) {
+            log_message('所选应用均没有可用的后台菜单，仅保留应用中心默认图标', 'warning');
         }
 
         app($serviceClass)->saveForAdmin($adminUserId, ['desktop_items' => $items]);
-        log_message('已创建桌面快捷方式：' . implode('、', array_column($items, 'title')));
+        log_message('已创建桌面快捷方式：应用中心' . ($shortcutTitles ? '、' . implode('、', $shortcutTitles) : ''));
 
-        return ['status' => 'success', 'message' => '已创建 ' . count($items) . ' 个桌面快捷方式'];
+        return ['status' => 'success', 'message' => '已创建 1 个应用中心图标'
+            . ($shortcutTitles ? '及 ' . count($shortcutTitles) . ' 个桌面快捷方式' : '（所选应用没有可用的后台菜单入口）')];
     } catch (\Throwable $e) {
         log_message('创建桌面快捷方式失败：' . $e->getMessage(), 'warning');
 
