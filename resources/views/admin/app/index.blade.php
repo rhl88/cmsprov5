@@ -1444,9 +1444,30 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     }
 
+    // 自适应宽度的加载提示层：layer.load 宽度固定，长文案会出现左右滚动条；
+    // 用 area:auto 按内容撑开，maxWidth 保证最大不超过 700px（窄屏再收窄）
+    function openAutoWidthLoading(text) {
+        var widthLimit = Math.min(700, $(window).width() - 30);
+        var safeText = $('<div>').text(text).html();
+        return layer.open({
+            type: 1,
+            title: false,
+            closeBtn: 0,
+            shade: 0.01,
+            shadeClose: false,
+            scrollbar: false,
+            area: 'auto',
+            maxWidth: widthLimit,
+            content: '<div style="padding:22px 26px;display:flex;align-items:center;gap:12px;">'
+                + '<i class="layui-icon layui-icon-loading layui-anim layui-anim-rotate layui-anim-loop" style="font-size:26px;color:#1e9fff;flex-shrink:0;"></i>'
+                + '<span style="font-size:14px;color:#333;line-height:1.5;">' + safeText + '</span>'
+                + '</div>'
+        });
+    }
+
     // 执行安装请求
     window.doInstallApp = function(appId, appName, parentMenuIds) {
-        var loadIdx = layer.load(2, {content:'正在安装「'+appName+'」，请耐心等待...', time:0});
+        var loadIdx = openAutoWidthLoading('正在安装「'+appName+'」，请耐心等待...');
         $.ajax({
             url: '/api/admin/apps/' + appId + '/local-install',
             type: 'POST',
@@ -1877,7 +1898,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 layero.find('#dlgBtnCancelUninstall').on('click', function() { layer.closeAll(); });
                 btnUninstall.on('click', function() {
                     if (confirmInput.val() !== appName) return;
-                    var loadIdx = layer.load(2, {content:'正在卸载「'+appName+'」，请耐心等待...', time:0});
+                    var loadIdx = openAutoWidthLoading('正在卸载「'+appName+'」，请耐心等待...');
                     $.ajax({
                         url: '/api/admin/apps/'+appId+'/uninstall',
                         type: 'POST',
