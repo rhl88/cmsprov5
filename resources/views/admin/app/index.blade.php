@@ -259,7 +259,8 @@ layui.use(['jquery', 'layer', 'form'], function(){
     }
 
     // 应用安装/升级成功后，询问是否现在启用当前应用（点击"是"则启用，否则不做任何操作）
-    function promptEnableApp(appId, appName, actionText) {
+    // onEnabled：启用成功后的可选回调（如 Versionmgr 启用后引导进入系统升级页）
+    function promptEnableApp(appId, appName, actionText, onEnabled) {
         layer.confirm('「' + appName + '」' + (actionText || '安装成功') + '，是否现在启用当前应用？', {
             icon: 0,
             title: '启用应用',
@@ -271,6 +272,7 @@ layui.use(['jquery', 'layer', 'form'], function(){
                 layer.close(loadIdx);
                 if (res.code === 0) {
                     layer.msg('应用已启用', {icon: 1});
+                    if (onEnabled) onEnabled();
                 } else {
                     layer.msg(res.message || '启用失败', {icon: 2});
                  }
@@ -291,13 +293,34 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     }
 
-    // 应用升级成功后询问是否启用：先查询最新状态，若应用已处于启用状态则不再询问
+    // 应用升级成功后询问是否启用：先查询最新状态，若应用已处于启用状态则不再询问。
+    // Versionmgr 启用成功后追加引导：是否进入版本管理页面进行系统升级
     function promptEnableAfterUpgrade(appId) {
         $.get('/api/admin/apps', function(res) {
             if (res.code !== 0) return;
             var app = (res.data || []).find(function(a) { return a.app_id === appId; });
             if (!app || app.status === 1) return;
-            promptEnableApp(appId, app.name, '升级成功，当前版本 v' + app.version);
+            promptEnableApp(appId, app.name, '升级成功，当前版本 v' + app.version, function() {
+                if (String(appId || '').toLowerCase() === 'versionmgr') promptSystemUpgradeEntry();
+            });
+        });
+    }
+
+    // Versionmgr 启用后引导进入系统升级页（/admin/versionmgr）：
+    // 沿用 admin 布局的版本管理选项卡打开方式（与左侧菜单点击效果一致）
+    function promptSystemUpgradeEntry() {
+        layer.confirm('是否进入版本管理页面进行系统升级？', {
+            icon: 0,
+            title: '系统升级',
+            btn: ['是', '取消']
+        }, function(idx) {
+            layer.close(idx);
+            var url = '/admin/versionmgr';
+            if (top.PearAdmin && top.PearAdmin.changePage) {
+                top.PearAdmin.changePage({id: 'versionmgr_upgrade', title: '版本总览', url: url, type: '_iframe', close: true});
+            } else {
+                window.location.href = url;
+            }
         });
     }
 
