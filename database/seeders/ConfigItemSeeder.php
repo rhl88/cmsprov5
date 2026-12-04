@@ -38,7 +38,7 @@ class ConfigItemSeeder extends Seeder
             ['group_code' => 'basic', 'name' => '备案号', 'code' => 'site_icp', 'value' => '', 'type' => 'text', 'options' => null, 'tips' => 'ICP备案号，留空则不显示', 'sort' => 9],
             ['group_code' => 'basic', 'name' => '统计代码', 'code' => 'site_analytics', 'value' => '', 'type' => 'textarea', 'options' => null, 'tips' => '第三方统计代码（如百度统计、Google Analytics等），将自动嵌入前台页面', 'sort' => 10],
             ['group_code' => 'upload', 'name' => '图片大小限制(KB)', 'code' => 'upload_image_max_size', 'value' => '5120', 'type' => 'number', 'options' => null, 'tips' => null, 'sort' => 1],
-            ['group_code' => 'upload', 'name' => '图片允许扩展名', 'code' => 'upload_image_extensions', 'value' => 'jpg,jpeg,png,gif,bmp,webp', 'type' => 'text', 'options' => null, 'tips' => '多个扩展名用英文逗号分隔', 'sort' => 2],
+            ['group_code' => 'upload', 'name' => '图片允许扩展名', 'code' => 'upload_image_extensions', 'value' => 'jpg,jpeg,png,gif,bmp,webp,svg', 'type' => 'text', 'options' => null, 'tips' => '多个扩展名用英文逗号分隔', 'sort' => 2],
             ['group_code' => 'upload', 'name' => '文件大小限制(KB)', 'code' => 'upload_file_max_size', 'value' => '20480', 'type' => 'number', 'options' => null, 'tips' => null, 'sort' => 3],
             ['group_code' => 'upload', 'name' => '文件允许扩展名', 'code' => 'upload_file_extensions', 'value' => 'pdf,doc,docx,xls,xlsx,ppt,pptx,zip,rar', 'type' => 'text', 'options' => null, 'tips' => '多个扩展名用英文逗号分隔', 'sort' => 4],
             ['group_code' => 'upload', 'name' => '视频大小限制(KB)', 'code' => 'upload_video_max_size', 'value' => '102400', 'type' => 'number', 'options' => null, 'tips' => '0表示不限制', 'sort' => 5],

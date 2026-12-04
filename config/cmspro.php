@@ -10,7 +10,7 @@ return [
         'file_max_size' => 20 * 1024,
         'video_max_size' => 100 * 1024,
         'allowed_extensions' => [
-            'image' => ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'],
+            'image' => ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg'],
             'file' => ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'zip', 'rar'],
             'video' => ['mp4', 'mp3'],
         ],
