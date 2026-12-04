@@ -80,7 +80,13 @@
     .upload-table .col-op .op-link { color: #16b777; cursor: pointer; }
     .upload-table .row-done td { background: #f0faf2; }
     .upload-table.all-done .col-op { display: none; }
-    .upload-footer { text-align: right; padding-top: 10px; border-top: 1px solid #f0f0f0; margin-top: 12px; }
+    .upload-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: right; padding-top: 10px; border-top: 1px solid #f0f0f0; margin-top: 12px; }
+    .upload-footer .footer-actions { white-space: nowrap; }
+    /* 图片压缩开关：仅在浏览器支持 WebP 且系统白名单允许 webp 时显示 */
+    .compress-bar { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #555; cursor: pointer; user-select: none; }
+    .compress-bar input[type=checkbox] { width: 14px; height: 14px; margin: 0; accent-color: #16b777; cursor: pointer; }
+    .compress-bar .compress-tip { color: #999; font-size: 12px; }
+    .upload-table .col-size .size-orig { color: #bbb; text-decoration: line-through; }
     .att-preview { width: 36px; height: 36px; object-fit: cover; border-radius: 4px; border: 1px solid #eee; }
     .att-file-icon { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 4px; background: #f5f5f5; color: #999; font-size: 20px; }
     .att-name { display: flex; align-items: center; gap: 8px; }
@@ -250,6 +256,7 @@
 </div>
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/cmspro-image/cmspro-image.js') }}"></script>
 <script>
     layui.use(['table', 'form', 'jquery', 'laydate', 'layer'], function() {
         var table = layui.table;
@@ -689,6 +696,7 @@
         /** 内部状态 → 参考图展示文案的映射（上传中拼百分比） */
         function statusTextOf(item, percent) {
             switch (item.status) {
+                case '压缩中': return '压缩中';
                 case '上传中': return '上传中(' + percent + '%)';
                 case '合并中': return '合并中';
                 case '已完成': return '上传成功';
@@ -786,6 +794,67 @@
             $bar.html(html).show();
         }
 
+        /**
+         * 按扩展名取该文件的体积上限（KB）
+         *
+         * 提到外层作用域是因为三个地方都要用：选文件阶段的前置校验、
+         * 取消压缩时的超限提示、上传前压缩的目标体积计算。
+         */
+        function getMaxSizeForExt(ext, c) {
+            c = c || {};
+            if ((c.image_extensions || []).indexOf(ext) !== -1) return c.image_max_size || 0;
+            if ((c.video_extensions || []).indexOf(ext) !== -1) return c.video_max_size || 0;
+            if ((c.file_extensions || []).indexOf(ext) !== -1) return c.file_max_size || 0;
+            return 0;
+        }
+
+        /**
+         * 图片压缩开关的可用性判定
+         *
+         * 两个前置条件缺一不可：
+         * 1. 浏览器能编码 WebP（否则压缩必然失败，开关没有意义）；
+         * 2. 系统图片白名单包含 webp（否则压缩后的文件会被服务端 validateFile 直接拒绝）。
+         * 任一不满足就隐藏开关，上传行为与改造前完全一致。
+         */
+        function initCompressOption(cfg) {
+            var $bar = $('#compressBar');
+            if (!$bar.length) return;
+
+            var supported = !!(window.CmsProImage && CmsProImage.isSupported());
+            var allowed = ((cfg && cfg.image_extensions) || []).indexOf('webp') !== -1;
+
+            if (!supported || !allowed) {
+                $bar.hide();
+                // 隐藏的同时必须置为「未勾选 + 禁用」，否则 isCompressEnabled()
+                // 仍会读到 checked=true，导致不支持 WebP 的环境照样走压缩
+                $('#compressEnabled').prop('checked', false).prop('disabled', true);
+                return;
+            }
+
+            $bar.show();
+            $('#compressEnabled').prop('checked', true);
+        }
+
+        /**
+         * 取消勾选时提示：已加入列表的图片是按「压缩后可通过」放行的，
+         * 取消后其中超限的文件会退回原始体积，上传阶段将被服务端拒绝
+         */
+        function bindCompressToggle() {
+            $('#compressEnabled').on('change', function () {
+                if (this.checked) return;
+
+                var oversized = uploadItems.filter(function (item) {
+                    var ext = (item.file.name.split('.').pop() || '').toLowerCase();
+                    var maxKB = getMaxSizeForExt(ext, uploadCfg || {});
+                    return maxKB > 0 && item.file.size > maxKB * 1024;
+                });
+
+                if (oversized.length) {
+                    layer.msg('取消压缩后，' + oversized.length + ' 个超过大小限制的文件将无法上传', { icon: 0, time: 3000 });
+                }
+            });
+        }
+
         /** 按扩展名归类文件图标：图片 / 视频 / 其他 */
         function fileIconClass(name) {
             var ext = (name.split('.').pop() || '').toLowerCase();
@@ -817,6 +886,15 @@
                 .text(hasPaused ? '重试失败项' : '开始上传');
         }
 
+        /** 大小列：压缩生效时展示「原大小 → 压缩后大小」，让用户直接看到收益 */
+        function sizeCellHtml(item) {
+            if (item.originalSize && item.originalSize > item.file.size) {
+                return '<span class="size-orig">' + formatBytes(item.originalSize) + '</span> → '
+                    + formatBytes(item.file.size);
+            }
+            return formatBytes(item.file.size);
+        }
+
         /**
          * 重绘上传弹窗主体：空列表显示拖拽区，有文件显示统计条 + 表格
          *
@@ -836,7 +914,7 @@
                     + '<td class="col-name"><i class="fa ' + fileIconClass(item.file.name) + ' file-ico"></i>'
                     + '<span class="name-text" title="' + escapeHtml(item.file.name) + '">'
                     + escapeHtml(item.file.name) + '</span></td>'
-                    + '<td class="col-size">' + formatBytes(item.file.size) + '</td>'
+                    + '<td class="col-size">' + sizeCellHtml(item) + '</td>'
                     + '<td class="col-status">等待上传</td>'
                     + '<td class="col-op"></td>'
                     + '</tr>';
@@ -1034,10 +1112,69 @@
             return completeRes;
         }
 
+        /** 压缩策略：页面只做策略选择，具体编码由通用组件 CmsProImage 完成 */
+        var COMPRESS_QUALITY = 0.75;
+        var COMPRESS_MIN_BYTES = 200 * 1024;
+
+        /** 当前上传弹窗是否启用了图片压缩（开关存在且被勾选） */
+        function isCompressEnabled() {
+            var $el = $('#compressEnabled');
+            return $el.length > 0 && !$el.prop('disabled') && $el.prop('checked');
+        }
+
         /**
-         * 处理单个文件：先 init 由服务端判定通道，再走对应通道
+         * 上传前压缩：只对勾选且可压缩的图片生效，任何失败都回退原文件
+         *
+         * 压缩必须发生在 calcFileIdentifier 与 chunk init 之前：后续的
+         * identifier、size、name、通道判定全部只读 item.file，在这里替换一次
+         * 即可让整条链路自洽，无需改动上传 API。
+         */
+        async function compressItemIfNeeded(item) {
+            if (!isCompressEnabled() || !window.CmsProImage) return;
+            if (!CmsProImage.isCompressible(item.file)) return;
+
+            item.status = '压缩中';
+            item.speed = 0;
+            renderProgress(item);
+
+            var limitKB = (uploadCfg && uploadCfg.image_max_size) || 0;
+            var result = null;
+
+            try {
+                result = await CmsProImage.compress(item.file, {
+                    quality: COMPRESS_QUALITY,
+                    minBytes: COMPRESS_MIN_BYTES,
+                    maxBytes: limitKB > 0 ? limitKB * 1024 : 0,
+                    rename: true
+                });
+            } catch (err) {
+                result = null;   // 组件内部已兜底，这里再兜一层，绝不让压缩阻断上传
+            }
+
+            if (result) {
+                item.originalSize = item.originalSize || result.originalSize;
+                if (result.compressed) item.file = result.file;
+                item.compressNote = result.reason;
+            }
+
+            // 压缩后立即刷新该行的大小列（renderProgress 只更新状态列）
+            var $row = $('#uploadFileList tr[data-key="' + item.key + '"]');
+            if ($row.length) $row.find('.col-size').html(sizeCellHtml(item));
+
+            // 压缩后仍超限：提前失败，避免把注定被服务端拒绝的文件传上去
+            if (result && result.reason === 'too-large') {
+                throw new Error('压缩后仍超过大小限制（' + formatBytes(result.outputSize) + '）');
+            }
+
+            renderProgress(item);
+        }
+
+        /**
+         * 处理单个文件：先压缩（可选），再 init 由服务端判定通道，最后走对应通道
          */
         async function processItem(item, groupId, appId) {
+            await compressItemIfNeeded(item);
+
             item.status = '计算校验中';
             item.speedMeter = createSpeedMeter();
             item.speed = 0;
@@ -1193,9 +1330,16 @@
                     + '</table></div></div>'
                     + '<input type="file" id="fileInput" multiple style="display:none;">'
                     + '<div class="upload-footer">'
+                    + '<label class="compress-bar" id="compressBar" title="勾选后先在浏览器本地压缩为 WebP，压缩失败或没有收益时自动改用原文件上传">'
+                    + '<input type="checkbox" id="compressEnabled" checked>'
+                    + '<span>图片压缩</span>'
+                    + '<span class="compress-tip">WEBP · 质量 75%</span>'
+                    + '</label>'
+                    + '<div class="footer-actions">'
                     + '<button type="button" class="layui-btn layui-btn-sm layui-btn-primary" id="cancelUpload" style="display:none;">取消</button> '
                     + '<button type="button" class="layui-btn layui-btn-sm" id="resumeUpload" style="display:none;">继续上传</button> '
                     + '<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="submitUpload">开始上传</button>'
+                    + '</div>'
                     + '</div></div>';
 
                 uploadItems = [];
@@ -1212,6 +1356,10 @@
                         var $zone = $('#uploadZone');
                         var $listWrap = $('#uploadListWrap');
                         var $input = $('#fileInput');
+
+                        // 图片压缩开关：能力与白名单双判定，不满足则整条隐藏
+                        initCompressOption(cfg);
+                        bindCompressToggle();
 
                         // 拖放：空态拖拽区与文件列表容器都接受投放（参考图1/图2），支持文件夹
                         function bindDrop($el) {
@@ -1290,17 +1438,22 @@
                          * 各自独立校验，不依赖前端结论。
                          */
                         function addFiles(files) {
+                            var compressOn = isCompressEnabled() && !!window.CmsProImage;
                             for (var i = 0; i < files.length; i++) {
                                 var file = files[i];
                                 var ext = (file.name.split('.').pop() || '').toLowerCase();
                                 var maxSizeMB = getMaxSizeForExt(ext, cfg) / 1024; // 该函数返回 KB，统一换算为 MB
-                                if (maxSizeMB && file.size > maxSizeMB * 1024 * 1024) {
+                                // 勾选压缩且该文件可压缩时，体积校验推迟到压缩之后：
+                                // 否则 8MB 的手机原图会在选文件阶段就被拒，压缩根本没有机会执行
+                                var deferSizeCheck = compressOn && CmsProImage.isCompressible(file);
+                                if (!deferSizeCheck && maxSizeMB && file.size > maxSizeMB * 1024 * 1024) {
                                     layer.msg('文件 ' + file.name + ' 超过大小限制（最大 ' + maxSizeMB + 'MB）', { icon: 2 });
                                     continue;
                                 }
                                 uploadItems.push({
                                     key: 'f' + Date.now() + '_' + i + '_' + uploadItems.length,
                                     file: file,
+                                    originalSize: file.size,   // 压缩前的体积，用于展示「原大小 → 压缩后」
                                     status: '等待中',
                                     identifier: '', uploadId: '', chunkSize: 0, totalChunks: 0,
                                     loadedMap: {}, speed: 0, error: '',
@@ -1310,13 +1463,6 @@
                                 });
                             }
                             renderFileList();
-                        }
-
-                        function getMaxSizeForExt(ext, c) {
-                            if ((c.image_extensions || []).indexOf(ext) !== -1) return c.image_max_size || 0;
-                            if ((c.video_extensions || []).indexOf(ext) !== -1) return c.video_max_size || 0;
-                            if ((c.file_extensions || []).indexOf(ext) !== -1) return c.file_max_size || 0;
-                            return 0;
                         }
 
                         // 取消：上传进行中需二次确认，避免误点丢失已传数据
