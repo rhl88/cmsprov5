@@ -33,9 +33,37 @@
 })(typeof self !== 'undefined' ? self : this, function () {
     'use strict';
 
-    var VERSION = '1.0.0';
+    var VERSION = '1.1.0';
 
     var MIME_WEBP = 'image/webp';
+
+    /**
+     * format: 'auto' 时的输出格式表（输出格式跟随原扩展名）
+     *
+     * auto 用于「必须保持原扩展名」的场景，典型是附件替换：框架的替换语义是
+     * 覆盖写原物理文件、保持附件路径与 URL 不变，改成别的格式会让 URL 后缀
+     * 与实际内容不一致。bmp 没有浏览器编码器，不在表内，命中即回退原文件。
+     */
+    var AUTO_FORMATS = {
+        jpg: { mime: 'image/jpeg', ext: 'jpg' },
+        jpeg: { mime: 'image/jpeg', ext: 'jpeg' },
+        jfif: { mime: 'image/jpeg', ext: 'jfif' },
+        png: { mime: 'image/png', ext: 'png' },
+        webp: { mime: 'image/webp', ext: 'webp' }
+    };
+
+    /**
+     * 显式指定输出格式（format: 'jpeg' | 'png' | 'webp'）
+     *
+     * 供「输出格式必须由调用方决定」的场景使用，例如附件替换：输出格式要跟随
+     * 被替换的那个附件的扩展名（webp 附件就得输出 webp），而不是跟随新上传的文件。
+     */
+    var EXPLICIT_FORMATS = {
+        jpeg: { mime: 'image/jpeg', ext: 'jpg' },
+        jpg: { mime: 'image/jpeg', ext: 'jpg' },
+        png: { mime: 'image/png', ext: 'png' },
+        webp: { mime: 'image/webp', ext: 'webp' }
+    };
 
     /**
      * 允许压缩的输入格式
@@ -112,6 +140,24 @@
     function isCompressible(file) {
         if (!file || typeof file.name !== 'string') return false;
         return COMPRESSIBLE_EXTENSIONS.indexOf(getExtension(file.name)) !== -1;
+    }
+
+    /**
+     * 解析本次输出的目标格式，返回 { mime, ext }；返回 null 表示无法编码、直接回退
+     *
+     * - format: 'webp'（默认）：所有可压输入统一转 WebP；
+     * - format: 'jpeg' / 'png' / 'webp'：显式指定输出，由调用方决定（如替换时跟随原附件扩展名）；
+     * - format: 'auto'：输出格式跟随原扩展名，扩展名不在表内（bmp/gif/svg）则不压，
+     *   绝不把不认识的扩展名配成别的 MIME。
+     */
+    function resolveTargetFormat(file, format) {
+        if (!file || typeof file.name !== 'string') return null;
+
+        if (format === 'auto') {
+            return AUTO_FORMATS[getExtension(file.name)] || null;
+        }
+
+        return EXPLICIT_FORMATS[format] || null;
     }
 
     function readArrayBuffer(blob) {
@@ -271,14 +317,14 @@
     }
 
     /**
-     * 编码 WebP 并给错误打标
+     * 按目标 MIME 编码并给错误打标
      *
      * 打标的目的是让最终 reason 能区分「解码失败」和「编码失败」：
      * 前者多见于格式不受支持，后者多见于画布过大或内存不足，
      * 两者在排查时是完全不同的问题。
      */
-    function encodeWebp(canvas, quality) {
-        return encodeCanvas(canvas, MIME_WEBP, quality).catch(function (err) {
+    function encodeTo(canvas, mime, quality) {
+        return encodeCanvas(canvas, mime, quality).catch(function (err) {
             var wrapped = new Error('encode_error');
             wrapped.encodeError = true;
             wrapped.cause = err;
@@ -349,7 +395,7 @@
      * 只重试一次：按面积比开方缩放并留 5% 余量。二次仍超限则如实返回 too-large，
      * 由调用方决定「拒绝上传」还是「接受并提示」，组件不替业务做决定。
      */
-    function encodeWithinLimit(canvas, blob, maxBytes, quality) {
+    function encodeWithinLimit(canvas, blob, maxBytes, quality, mime) {
         if (!maxBytes || blob.size <= maxBytes) {
             return Promise.resolve({ blob: blob, withinLimit: true });
         }
@@ -364,7 +410,7 @@
 
         var resized = drawToCanvas(canvas, width, height);
 
-        return encodeWebp(resized, quality).then(function (nextBlob) {
+        return encodeTo(resized, mime, quality).then(function (nextBlob) {
             return { blob: nextBlob, withinLimit: nextBlob.size <= maxBytes };
         });
     }
@@ -380,9 +426,21 @@
         var opts = normalizeOptions(options);
 
         if (!file) return Promise.resolve(fallbackResult(file, 'invalid-file', startedAt));
-        if (!isSupported()) return Promise.resolve(fallbackResult(file, 'unsupported', startedAt));
-        if (opts.format !== 'webp') return Promise.resolve(fallbackResult(file, 'unsupported-format', startedAt));
-        if (!isCompressible(file)) return Promise.resolve(fallbackResult(file, 'unsupported-format', startedAt));
+
+        var target = resolveTargetFormat(file, opts.format);
+        if (!target) return Promise.resolve(fallbackResult(file, 'unsupported-format', startedAt));
+
+        // 只有 WebP 输出需要探测编码能力；JPEG/PNG 属于 Canvas 基础能力，由编码阶段兜底
+        if (target.mime === MIME_WEBP && !isSupported()) {
+            return Promise.resolve(fallbackResult(file, 'unsupported', startedAt));
+        }
+
+        // 输入白名单：原表之外，auto 模式允许 webp 再压一次（重压仍有收益的场景）
+        var autoWebp = opts.format === 'auto' && getExtension(file.name) === 'webp';
+        if (!isCompressible(file) && !autoWebp) {
+            return Promise.resolve(fallbackResult(file, 'unsupported-format', startedAt));
+        }
+
         if (opts.minBytes > 0 && file.size < opts.minBytes) {
             return Promise.resolve(fallbackResult(file, 'too-small', startedAt));
         }
@@ -408,18 +466,18 @@
                     decoded.release();
                 }
 
-                return encodeWebp(canvas, opts.quality).then(function (blob) {
-                    return encodeWithinLimit(canvas, blob, opts.maxBytes, opts.quality).then(function (outcome) {
+                return encodeTo(canvas, target.mime, opts.quality).then(function (blob) {
+                    return encodeWithinLimit(canvas, blob, opts.maxBytes, opts.quality, target.mime).then(function (outcome) {
                         var finalBlob = outcome.blob;
 
-                        // 压完反而更大：保留原图。这是 WebP 对已压缩图片的常见结果，
+                        // 压完反而更大：保留原图。这是 WebP/PNG 对已压缩图片的常见结果，
                         // 不是失败，但绝不能拿更大的文件去替换。
                         if (finalBlob.size >= file.size) {
                             return fallbackResult(file, 'no-gain', startedAt);
                         }
 
                         var finalFile = opts.rename
-                            ? toFile(finalBlob, buildFileName(file.name, 'webp'))
+                            ? toFile(finalBlob, buildFileName(file.name, target.ext))
                             : toFile(finalBlob, file.name);
 
                         return buildResult(

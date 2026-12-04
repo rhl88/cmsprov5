@@ -61,6 +61,7 @@
 
     <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
     <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
+    <script src="{{ asset('CmsProUi/component/cmspro-image/cmspro-image.js') }}?v=1.1.0"></script>
     <script>
         layui.use(['form', 'jquery', 'laydate', 'tinymce'], function() {
             var form = layui.form;
@@ -685,24 +686,42 @@
                     elementpath: false,
                     branding: false,
                     images_upload_handler: function(blobInfo, success, failure) {
-                        var formData = new FormData();
-                        formData.append('files[]', blobInfo.blob(), blobInfo.filename());
-                        $.ajax({
-                            url: '/api/admin/attachments/upload',
-                            type: 'POST',
-                            data: formData,
-                            processData: false,
-                            contentType: false,
-                            success: function(res) {
-                                if (res.code === 0 && res.data && res.data.success && res.data.success.length > 0) {
-                                    success(res.data.success[0].url);
-                                } else {
-                                    failure(res.message || '上传失败');
+                        var rawBlob = blobInfo.blob();
+                        var rawName = blobInfo.filename() || 'image.png';
+                        var uploadFile = new File([rawBlob], rawName, { type: rawBlob.type || 'image/png' });
+
+                        var upload = function(file) {
+                            var formData = new FormData();
+                            formData.append('files[]', file, file.name || rawName);
+                            $.ajax({
+                                url: '/api/admin/attachments/upload',
+                                type: 'POST',
+                                data: formData,
+                                processData: false,
+                                contentType: false,
+                                success: function(res) {
+                                    if (res.code === 0 && res.data && res.data.success && res.data.success.length > 0) {
+                                        success(res.data.success[0].url);
+                                    } else {
+                                        failure(res.message || '上传失败');
+                                    }
+                                },
+                                error: function() {
+                                    failure('上传请求失败');
                                 }
-                            },
-                            error: function() {
-                                failure('上传请求失败');
-                            }
+                            });
+                        };
+
+                        // 浏览器端压成 WebP；组件缺失或异常时直接传原图
+                        if (typeof CmsProImage === 'undefined') {
+                            upload(uploadFile);
+                            return;
+                        }
+
+                        CmsProImage.compress(uploadFile, { quality: 0.75 }).then(function(result) {
+                            upload(result.file || uploadFile);
+                        }).catch(function() {
+                            upload(uploadFile);
                         });
                     },
                     file_picker_callback: function(callback, value, meta) {

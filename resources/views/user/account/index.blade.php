@@ -148,6 +148,7 @@
 </div>
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/cmspro-image/cmspro-image.js') }}?v=1.1.0"></script>
 <script>
     layui.use(['form', 'jquery', 'element'], function() {
         var form = layui.form;
@@ -216,29 +217,42 @@
                 layer.msg('请选择图片文件', { icon: 2, time: 1500 });
                 return;
             }
-            var formData = new FormData();
-            formData.append('file', file);
+
             var loadIndex = layer.load(2);
-            $.ajax({
-                url: '/api/user/avatar',
-                type: 'POST',
-                data: formData,
-                processData: false,
-                contentType: false,
-                success: function(res) {
-                    layer.close(loadIndex);
-                    if (res.code === 0 && res.data && res.data.url) {
-                        // 展示加时间戳防缓存，入库为相对路径
-                        $('#avatarImg').attr('src', res.data.url + '?t=' + Date.now());
-                        layer.msg(res.message || '头像已更新', { icon: 1, time: 1000 });
-                    } else {
-                        layer.msg(res.message || '上传失败', { icon: 2, time: 1500 });
+
+            // 超过 500KB 才压缩（转 WebP）；组件缺失、不支持或无收益时上传原文件
+            var ready = (typeof CmsProImage !== 'undefined' && file.size > 500 * 1024)
+                ? CmsProImage.compress(file, { quality: 0.75, minBytes: 500 * 1024 }).then(function(result) {
+                    return (result && result.file) || file;
+                }).catch(function() {
+                    return file;
+                })
+                : Promise.resolve(file);
+
+            ready.then(function(target) {
+                var formData = new FormData();
+                formData.append('file', target);
+                $.ajax({
+                    url: '/api/user/avatar',
+                    type: 'POST',
+                    data: formData,
+                    processData: false,
+                    contentType: false,
+                    success: function(res) {
+                        layer.close(loadIndex);
+                        if (res.code === 0 && res.data && res.data.url) {
+                            // 展示加时间戳防缓存，入库为相对路径
+                            $('#avatarImg').attr('src', res.data.url + '?t=' + Date.now());
+                            layer.msg(res.message || '头像已更新', { icon: 1, time: 1000 });
+                        } else {
+                            layer.msg(res.message || '上传失败', { icon: 2, time: 1500 });
+                        }
+                    },
+                    error: function(xhr) {
+                        layer.close(loadIndex);
+                        layer.msg(resolveError(xhr, '上传失败'), { icon: 2, time: 1500 });
                     }
-                },
-                error: function(xhr) {
-                    layer.close(loadIndex);
-                    layer.msg(resolveError(xhr, '上传失败'), { icon: 2, time: 1500 });
-                }
+                });
             });
         });
     });

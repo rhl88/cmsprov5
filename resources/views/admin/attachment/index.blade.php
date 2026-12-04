@@ -256,7 +256,7 @@
 </div>
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
-<script src="{{ asset('CmsProUi/component/cmspro-image/cmspro-image.js') }}"></script>
+<script src="{{ asset('CmsProUi/component/cmspro-image/cmspro-image.js') }}?v=1.1.0"></script>
 <script>
     layui.use(['table', 'form', 'jquery', 'laydate', 'layer'], function() {
         var table = layui.table;
@@ -1685,11 +1685,30 @@
                 var maxMB = maxSizeMB > 0 ? maxSizeMB : '不限';
                 var typeLabel = category === 'image' ? '图片' : category === 'video' ? '视频' : '文件';
                 var replaceTarget = null;
+                var originalTarget = null;
+                var compressInfo = null;
+                var compressSeq = 0;
+
+                // 输出格式跟随原附件扩展名：webp 附件输出 webp、jpg 输出 jpeg、png 输出 png。
+                // 框架的替换语义是「覆盖写原物理文件、URL 保持不变」，所以绝不能换成别的扩展名。
+                var extFormats = { jpg: 'jpeg', jpeg: 'jpeg', jfif: 'jpeg', png: 'png', webp: 'webp' };
+                var targetExt = String(d.extension || (String(d.name || '').indexOf('.') > 0 ? d.name.split('.').pop() : '') || '').toLowerCase();
+                var compressFormat = extFormats[targetExt] || null;
+
+                // 图片压缩控件：仅图片类别且输出格式可编码时显示，默认开启
+                var compressHtml = (category === 'image' && compressFormat)
+                    ? '<div style="display:flex;align-items:center;gap:10px;font-size:13px;color:#666;margin-bottom:10px;">'
+                        + '<label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0;">'
+                        + '<input type="checkbox" id="replaceCompressToggle" checked style="margin:0;"> 图片压缩</label>'
+                        + '<span style="color:#999;">输出保持 .' + targetExt + '，质量 75%</span>'
+                        + '</div>'
+                    : '';
 
                 var content = '<div style="padding:20px;">'
                     + '<div style="background:#f8f9fa;border:1px solid #eef0f2;border-radius:4px;padding:10px 12px;font-size:13px;color:#666;margin-bottom:12px;">'
                     + '<div style="margin-bottom:4px;word-break:break-all;"><span style="color:#999;">原文件：</span>' + escapeHtml(d.name) + '</div>'
                     + '<div style="word-break:break-all;"><span style="color:#999;">链接：</span>' + escapeHtml(d.url) + '（替换后保持不变）</div></div>'
+                    + compressHtml
                     + '<div class="upload-zone" id="replaceZone" style="position:relative;">'
                     + '<input type="file" id="replaceInput" style="position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;cursor:pointer;z-index:1;">'
                     + '<div style="pointer-events:none;position:relative;z-index:0;">'
@@ -1711,9 +1730,20 @@
                         var $list = layero.find('#replaceFileList');
                         var $submit = layero.find('#replaceSubmitBtn');
                         var $more = layero.find('#replaceMoreBtn');
+                        var $toggle = layero.find('#replaceCompressToggle');
 
                         // 选择文件后隐藏替换选择区，通过「继续添加」再次调起文件选择
                         $more.on('click', function() { $input[0].click(); });
+
+                        $toggle.on('change', function() {
+                            if (!$toggle.prop('checked')) {
+                                compressInfo = null;
+                                replaceTarget = originalTarget;
+                                renderTarget();
+                                return;
+                            }
+                            if (originalTarget) { maybeCompress(); }
+                        });
 
                         $input.on('change', function() { chooseFile(this.files); this.value = ''; });
                         $zone.on('dragover', function(e) { e.preventDefault(); $zone.addClass('dragover'); });
@@ -1722,6 +1752,10 @@
                             e.preventDefault();
                             chooseFile(e.originalEvent.dataTransfer.files);
                         });
+
+                        function formatSize(size) {
+                            return size < 1024 ? size + 'B' : size < 1048576 ? (size / 1024).toFixed(1) + 'KB' : (size / 1048576).toFixed(1) + 'MB';
+                        }
 
                         function chooseFile(files) {
                             if (!files || files.length === 0) { return; }
@@ -1735,8 +1769,52 @@
                                 layer.msg('文件大小超过限制（最大' + maxMB + 'MB）', { icon: 5 });
                                 return;
                             }
+                            originalTarget = f;
                             replaceTarget = f;
+                            compressInfo = null;
                             renderTarget();
+                            maybeCompress();
+                        }
+
+                        // 把压缩结果的扩展名改回原附件扩展名，保证服务端记录的 extension 与路径后缀一致
+                        function forceExtension(file, ext) {
+                            if (!file || !ext) { return file; }
+                            var name = String(file.name || 'image');
+                            var index = name.lastIndexOf('.');
+                            var next = (index > 0 ? name.slice(0, index) : name) + '.' + ext;
+                            if (next === name) { return file; }
+                            try {
+                                return new File([file], next, { type: file.type || '' });
+                            } catch (err) {
+                                return file;
+                            }
+                        }
+
+                        // 浏览器端压缩：输出格式跟随原附件；不支持、无收益、异常一律回退原文件
+                        function maybeCompress() {
+                            if (!$toggle.length || !$toggle.prop('checked') || !originalTarget) { return; }
+                            if (typeof CmsProImage === 'undefined' || !compressFormat) { return; }
+
+                            var seq = ++compressSeq;
+                            $submit.prop('disabled', true);
+                            $list.html('<div style="font-size:12px;color:#999;padding:6px 0;">正在压缩…</div>');
+
+                            CmsProImage.compress(originalTarget, { format: compressFormat, quality: 0.75 }).then(function(result) {
+                                if (seq !== compressSeq || !originalTarget) { return; }
+                                if (result.compressed) {
+                                    replaceTarget = forceExtension(result.file, targetExt);
+                                    compressInfo = { from: result.originalSize, to: result.outputSize };
+                                } else {
+                                    replaceTarget = originalTarget;
+                                    compressInfo = null;
+                                }
+                                renderTarget();
+                            }).catch(function() {
+                                if (seq !== compressSeq) { return; }
+                                replaceTarget = originalTarget;
+                                compressInfo = null;
+                                renderTarget();
+                            });
                         }
 
                         function renderTarget() {
@@ -1749,13 +1827,17 @@
                                 $submit.prop('disabled', true);
                                 return;
                             }
-                            var size = replaceTarget.size;
-                            var sizeStr = size < 1024 ? size + 'B' : size < 1048576 ? (size / 1024).toFixed(1) + 'KB' : (size / 1048576).toFixed(1) + 'MB';
+                            var gain = compressInfo && compressInfo.to > 0 && compressInfo.from > 0
+                                ? ' <span style="color:#16b777;">← ' + formatSize(compressInfo.from) + '，省 ' + Math.round((1 - compressInfo.to / compressInfo.from) * 100) + '%</span>'
+                                : '';
                             $list.html('<div class="upload-file-item"><span class="file-name">' + escapeHtml(replaceTarget.name) + '</span>'
-                                + '<span class="file-size">' + sizeStr + '</span>'
+                                + '<span class="file-size">' + formatSize(replaceTarget.size) + gain + '</span>'
                                 + '<i class="fa fa-times file-remove" id="replaceFileRemove"></i></div>');
                             $list.find('#replaceFileRemove').on('click', function() {
+                                originalTarget = null;
                                 replaceTarget = null;
+                                compressInfo = null;
+                                compressSeq++;
                                 renderTarget();
                             });
                             $submit.prop('disabled', false);
