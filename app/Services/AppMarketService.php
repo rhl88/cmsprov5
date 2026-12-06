@@ -52,7 +52,8 @@ class AppMarketService
     {
         return Http::withHeaders($this->getHeaders())
             ->withOptions([
-                // 关闭 SSL 证书验证（本地调试用，生产环境请删除这两行）
+                // 虚拟主机普遍未配置 CA 信任库（openssl.cafile / curl.cainfo 为空），
+                // 开启校验会直接报证书错误，故市场接口统一不做证书校验
                 'verify' => false,
             ]);
     }

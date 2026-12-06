@@ -12,6 +12,7 @@ use App\Services\HookManager;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use ReflectionProperty;
@@ -35,9 +36,31 @@ class AppServiceProvider extends ServiceProvider
         $this->applySystemTimezone();
         $this->applySessionLifetime();
         $this->applyMailConfig();
+        $this->applyHttpClientCompatibility();
         $this->registerEnabledApps();
         $this->registerDomainRoutesEarly();
         $this->registerNotificationCleanup();
+    }
+
+    /**
+     * 兼容老版本 libcurl：CentOS 7 等虚拟主机的 libcurl < 7.34 未定义
+     * CURL_SSLVERSION_TLSv1_2 常量，而 Laravel HTTP 客户端默认携带
+     * crypto_method 选项，Guzzle 会读取该常量并抛出「Undefined constant」，
+     * 导致所有外部 HTTPS 请求失败。此时移除该默认选项，TLS 版本交回 cURL 自行协商。
+     */
+    protected function applyHttpClientCompatibility(): void
+    {
+        if (defined('CURL_SSLVERSION_TLSv1_2')) {
+            return;
+        }
+
+        Http::globalMiddleware(function (callable $handler) {
+            return function ($request, array $options) use ($handler) {
+                unset($options['crypto_method']);
+
+                return $handler($request, $options);
+            };
+        });
     }
 
     protected function registerEnabledApps(): void
