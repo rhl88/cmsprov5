@@ -341,8 +341,8 @@ function ensurePublicEntry(array $web): array
 }
 
 /**
- * 运行目录为项目根（或项目位于 DOCUMENT_ROOT 子目录）时的处理：生成根 index.php 转发器，
- * 并在根目录生成 Apache、IIS、Nginx 三种服务器的通用伪静态规则。
+ * 运行目录为项目根（或项目位于 DOCUMENT_ROOT 子目录）时的处理：生成根 index.php 转发器；
+ * .htaccess 仅在 Apache / LiteSpeed 下生成，nginx / IIS 的规则通过「查看伪静态」从 Rewrite/ 模板获取。
  *
  * 背景：部分免费/共享主机不允许把运行目录指向 public/，且会检测根目录是否存在
  * index.php / index.html，缺失即报错；同时 asset() 生成的资源 URL 不带 public/
@@ -381,7 +381,7 @@ function ensureRootEntry(array $web): array
  *   root    运行目录为项目根或其上层 → 写根 index.php 与 Apache / IIS / Nginx 规则
  *   unknown 无法识别（CLI、DOCUMENT_ROOT 与项目路径无关）→ 不生成任何文件
  *
- * public 模式的 .htaccess 仅在 Apache / LiteSpeed 下生成；根模式始终生成三套规则供迁移使用。
+ * .htaccess 仅在 Apache / LiteSpeed 下生成；根模式生成根入口转发器，nginx / IIS 规则从 Rewrite/ 模板获取。
  * 幂等策略：内容一致时不重复写入；已存在非模板内容时不覆盖，避免破坏主机默认页或自定义规则。
  *
  * @return array{scene: string, needed: bool, failed: bool, detail: string, web: array}
@@ -1611,9 +1611,9 @@ function precheckEnvironment(): array
     }
     if (!$web['htaccess']) {
         if ($entry['scene'] === 'root' && $web['family'] === 'nginx') {
-            $warnings[] = '已生成根目录 nginx.txt；Nginx 不会自动读取该文件，请将其内容应用到当前站点的伪静态配置';
+            $warnings[] = 'Nginx 不读取 .htaccess，已跳过生成；请在主机面板配置伪静态，规则可从「查看伪静态」复制';
         } elseif ($entry['scene'] === 'root' && $web['family'] === 'iis') {
-            $warnings[] = '已生成根目录 web.config；请确认当前 IIS 已安装并启用 URL Rewrite 模块';
+            $warnings[] = 'IIS 未生成 web.config；请安装并启用 URL Rewrite 模块，再按「查看伪静态」的规则配置站点';
         } else {
             $warnings[] = 'Web 服务 ' . $web['software'] . ' 不解析 .htaccess，伪静态需在主机面板或服务端配置';
         }

@@ -7,6 +7,16 @@ use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 
+/**
+ * 根目录入口模式的伪静态产物测试。
+ *
+ * 自 070466e 起，根目录模式的行为已调整为：
+ *   - 始终生成根入口转发器 index.php；
+ *   - .htaccess 仅在 Apache / LiteSpeed 下生成；
+ *   - nginx.txt / web.config 不再生成（规则统一从程序包 Rewrite/ 目录读取）。
+ *
+ * 本测试按「Web 服务类型」分别断言产物，不再假设三套规则同时生成。
+ */
 class SetupRootRewriteGenerationTest extends TestCase
 {
     private string $tempRoot;
@@ -33,22 +43,28 @@ class SetupRootRewriteGenerationTest extends TestCase
             );
 
             foreach ($files as $file) {
-                $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+                // Windows 下杀毒/索引服务可能短暂占用刚写入的文件，删除失败不应影响测试结论
+                $file->isDir() ? @rmdir($file->getPathname()) : @unlink($file->getPathname());
             }
 
-            rmdir($this->tempRoot);
+            @rmdir($this->tempRoot);
         }
 
         parent::tearDown();
     }
 
-    public function test_根目录入口模式同时生成三种服务器的通用伪静态规则(): void
+    /**
+     * 在独立 PHP 进程中加载 setup.php，模拟指定 Web 服务下的根目录部署。
+     *
+     * @param string $serverSoftware 写入 $_SERVER['SERVER_SOFTWARE'] 的值
+     */
+    private function runSetup(string $serverSoftware): void
     {
         $runner = $this->tempRoot . DIRECTORY_SEPARATOR . 'run-setup.php';
         $setup = $this->tempRoot . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR . 'setup.php';
         $script = '<?php'
             . PHP_EOL . '$_SERVER[\'DOCUMENT_ROOT\'] = ' . var_export($this->tempRoot, true) . ';'
-            . PHP_EOL . '$_SERVER[\'SERVER_SOFTWARE\'] = \'nginx/1.26\';'
+            . PHP_EOL . '$_SERVER[\'SERVER_SOFTWARE\'] = ' . var_export($serverSoftware, true) . ';'
             . PHP_EOL . '$_SERVER[\'REQUEST_METHOD\'] = \'GET\';'
             . PHP_EOL . '$_SERVER[\'SCRIPT_NAME\'] = \'/public/setup.php\';'
             . PHP_EOL . 'ob_start();'
@@ -68,26 +84,41 @@ class SetupRootRewriteGenerationTest extends TestCase
         fclose($pipes[2]);
 
         $this->assertSame(0, proc_close($process), $stdout . PHP_EOL . $stderr);
+    }
+
+    public function test_nginx_根目录模式只生成根入口转发器(): void
+    {
+        $this->runSetup('nginx/1.26');
+
+        $this->assertFileExists($this->tempRoot . DIRECTORY_SEPARATOR . 'index.php');
+
+        // Nginx 不解析 .htaccess；nginx.txt / web.config 自 070466e 起不再生成
+        $this->assertFileDoesNotExist($this->tempRoot . DIRECTORY_SEPARATOR . '.htaccess');
+        $this->assertFileDoesNotExist($this->tempRoot . DIRECTORY_SEPARATOR . 'nginx.txt');
+        $this->assertFileDoesNotExist($this->tempRoot . DIRECTORY_SEPARATOR . 'web.config');
+    }
+
+    public function test_apache_根目录模式生成根入口与htaccess(): void
+    {
+        $this->runSetup('Apache/2.4.57');
 
         $this->assertFileExists($this->tempRoot . DIRECTORY_SEPARATOR . 'index.php');
         $this->assertFileExists($this->tempRoot . DIRECTORY_SEPARATOR . '.htaccess');
-        $this->assertFileExists($this->tempRoot . DIRECTORY_SEPARATOR . 'web.config');
-        $this->assertFileExists($this->tempRoot . DIRECTORY_SEPARATOR . 'nginx.txt');
 
-        $nginx = file_get_contents($this->tempRoot . DIRECTORY_SEPARATOR . 'nginx.txt');
-        $this->assertStringContainsString(
-            'try_files /public$uri /index.php?$query_string;',
-            $nginx
-        );
-        $this->assertStringNotContainsString($this->tempRoot, $nginx);
-
-        $apache = file_get_contents($this->tempRoot . DIRECTORY_SEPARATOR . '.htaccess');
+        $apache = (string) file_get_contents($this->tempRoot . DIRECTORY_SEPARATOR . '.htaccess');
         $this->assertStringContainsString('RewriteRule ^(.+)$ public/$1', $apache);
+        $this->assertStringNotContainsString($this->tempRoot, $apache);
 
-        $iis = file_get_contents($this->tempRoot . DIRECTORY_SEPARATOR . 'web.config');
-        $this->assertNotFalse(simplexml_load_string($iis));
-        $this->assertStringContainsString('url="public/{R:1}"', $iis);
-        $this->assertStringContainsString('url="index.php"', $iis);
-        $this->assertStringNotContainsString($this->tempRoot, $iis);
+        // 非 Apache 专属产物仍不应出现
+        $this->assertFileDoesNotExist($this->tempRoot . DIRECTORY_SEPARATOR . 'nginx.txt');
+        $this->assertFileDoesNotExist($this->tempRoot . DIRECTORY_SEPARATOR . 'web.config');
+    }
+
+    public function test_litespeed_根目录模式同样生成htaccess(): void
+    {
+        $this->runSetup('LiteSpeed');
+
+        $this->assertFileExists($this->tempRoot . DIRECTORY_SEPARATOR . 'index.php');
+        $this->assertFileExists($this->tempRoot . DIRECTORY_SEPARATOR . '.htaccess');
     }
 }
