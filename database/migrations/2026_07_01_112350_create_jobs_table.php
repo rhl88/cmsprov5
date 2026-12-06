@@ -13,7 +13,8 @@ return new class extends Migration
     {
         Schema::create('jobs', function (Blueprint $table) {
             $table->bigIncrements('id');
-            $table->string('queue')->index();
+            // 191 字符 × utf8mb4 4 字节 = 764 字节，兼容旧版 MySQL 的索引长度限制
+            $table->string('queue', 191)->index();
             $table->longText('payload');
             $table->unsignedSmallInteger('attempts');
             $table->unsignedInteger('reserved_at')->nullable();

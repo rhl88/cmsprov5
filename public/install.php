@@ -1516,6 +1516,37 @@ function checkEnvironment()
     ];
 }
 
+/**
+ * 解析数据库服务端版本，判断是否达到建议的最低版本。
+ *
+ * 安装器只做提示，不强制阻断。MySQL 5.7.8 起才支持 JSON 列，
+ * 低于该版本时数据库结构初始化仍可能失败，仅建议用于体验测试。
+ *
+ * @param string $serverVersion PDO::ATTR_SERVER_VERSION 返回值
+ * @return array{label: string, version: string, minimum: string, supported: bool}
+ */
+function databaseVersionInfo(string $serverVersion): array
+{
+    $isMariaDB = stripos($serverVersion, 'mariadb') !== false;
+    // MariaDB 兼容握手可能带 5.5.5- 前缀，需要先去掉再取版本号
+    $normalized = preg_replace('/^5\.5\.5-/', '', $serverVersion);
+    if (preg_match('/\d+\.\d+\.\d+/', $normalized, $matches)) {
+        $normalized = $matches[0];
+    }
+
+    return [
+        'label' => $isMariaDB ? 'MariaDB' : 'MySQL',
+        'version' => $normalized,
+        'minimum' => $isMariaDB ? '10.3' : '5.7.8',
+        'supported' => version_compare($normalized, $isMariaDB ? '10.3.0' : '5.7.8', '>='),
+    ];
+}
+
+/**
+ * 测试数据库连接，成功时一并返回服务端版本。
+ *
+ * @return array{ok: bool, version?: string, message?: string}
+ */
 function testDatabaseConnection(string $host, string $port, string $database, string $username, string $password)
 {
     try {
@@ -1524,10 +1555,11 @@ function testDatabaseConnection(string $host, string $port, string $database, st
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_TIMEOUT => 5,
         ]);
+        $version = (string) $pdo->getAttribute(PDO::ATTR_SERVER_VERSION);
         $pdo = null;
-        return true;
+        return ['ok' => true, 'version' => $version];
     } catch (PDOException $e) {
-        return $e->getMessage();
+        return ['ok' => false, 'message' => $e->getMessage()];
     }
 }
 
@@ -2095,13 +2127,22 @@ function stepTestDatabase(array $config): array
         $config['db_password']
     );
 
-    if ($result === true) {
-        log_message('数据库连接测试成功');
+    if (!empty($result['ok'])) {
+        $info = databaseVersionInfo($result['version']);
+        if (!$info['supported']) {
+            $message = '当前 ' . $info['label'] . ' ' . $info['version']
+                . ' 低于建议版本 ' . $info['minimum']
+                . '，安装可能出现兼容性问题，仅建议用于体验测试；正式环境请升级数据库。';
+            log_message('数据库版本提示：' . $message, 'warning');
+            return ['status' => 'warning', 'message' => $message];
+        }
+
+        log_message('数据库连接测试成功（' . $info['label'] . ' ' . $info['version'] . '）');
         return ['status' => 'success', 'message' => ''];
     }
 
-    log_message('数据库连接测试失败：' . $result, 'error');
-    return ['status' => 'error', 'message' => $result];
+    log_message('数据库连接测试失败：' . $result['message'], 'error');
+    return ['status' => 'error', 'message' => $result['message']];
 }
 
 /**
@@ -2885,10 +2926,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_POST['db_username'] ?? '',
             $_POST['db_password'] ?? ''
         );
-        if ($dbResult === true) {
-            echo json_encode(['success' => true, 'message' => '数据库连接成功']);
+        if (!empty($dbResult['ok'])) {
+            $info = databaseVersionInfo($dbResult['version']);
+            $message = '数据库连接成功（' . $info['label'] . ' ' . $info['version'] . '）';
+            if (!$info['supported']) {
+                $message .= '；当前版本低于建议版本 ' . $info['minimum']
+                    . '，安装可能出现兼容性问题，仅建议用于体验测试，正式环境请升级数据库';
+                log_message('数据库版本提示：' . $message, 'warning');
+            }
+            echo json_encode(['success' => true, 'warning' => !$info['supported'], 'message' => $message]);
         } else {
-            log_message('数据库连接测试失败：' . $dbResult, 'error');
+            log_message('数据库连接测试失败：' . $dbResult['message'], 'error');
             echo json_encode(['success' => false, 'message' => '数据库连接失败，请检查配置是否正确']);
         }
         exit;
@@ -3401,6 +3449,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica N
 .db-test-result{margin-top:8px;font-size:13px;padding:6px 10px;border-radius:4px;display:none}
 .db-test-result.show{display:block}
 .db-test-result.success{background:rgba(0,180,42,.06);color:#00B42A}
+.db-test-result.warning{background:rgba(255,125,0,.08);color:#D25F00}
 .db-test-result.fail{background:rgba(245,63,63,.06);color:#F53F3F}
 .db-data-warning{margin-top:10px;padding:12px 14px;border-radius:6px;background:rgba(255,125,0,.04);border:1px solid rgba(255,125,0,.2)}
 .db-data-warning-title{font-size:14px;font-weight:600;color:#ff7d00;margin-bottom:8px}
@@ -3796,7 +3845,7 @@ function testDb() {
     .then(function(r){return r.json()})
     .then(function(d){
         if(d.success){
-            result.className='db-test-result show success';
+            result.className='db-test-result show ' + (d.warning ? 'warning' : 'success');
             result.textContent=d.message;
             checkDbData();
         }else{

@@ -32,7 +32,7 @@ CmsPro v5 是一套基于 Laravel 框架构建的**模块化企业级 CMS 系统
 |------|------|------|
 | 后端框架 | [Laravel](https://laravel.com) | ^13.+ |
 | 运行语言 | PHP | ^8.3 |
-| 数据库 | MySQL | 8.0+ |
+| 数据库 | MySQL | 5.7+（建议 8.0+） |
 | 应用容器 | Laravel Octane + Workerman | ^2.17 / ^5.2 |
 | 实时通信 | Laravel Reverb（WebSocket） | ^1.11 |
 | API 认证 | Laravel Sanctum | ^4.3 |
@@ -100,7 +100,7 @@ CmsPro v5 是一套基于 Laravel 框架构建的**模块化企业级 CMS 系统
 ### 环境要求
 
 - PHP >= 8.3
-- MySQL >= 8.0（或 MariaDB >= 10.3）
+- MySQL >= 5.7.8（或 MariaDB >= 10.3；低于此版本仅建议体验测试，正式环境请使用受支持版本）
 - Composer >= 2.x
 - Redis >= 5.0（可选，用于缓存与队列）
 - 扩展：BCMath、Ctype、Fileinfo、JSON、Mbstring、OpenSSL、PDO、Tokenizer、XML
