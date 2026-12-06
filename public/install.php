@@ -154,6 +154,7 @@ function installPlan(): array
         ['开启 WebOS 后台首页直达', 'stepEnableWebosAdminHome'],
         ['创建桌面快捷方式', 'stepCreateDesktopShortcuts'],
         ['上报站点到应用市场', 'stepReportSite'],
+        ['生成根目录入口', 'stepGenerateRootEntry'],
         ['生成安装锁', 'stepWriteInstallLock'],
     ]);
 }
@@ -1263,6 +1264,99 @@ define('HTACCESS_TEMPLATE', <<<'HTACCESS'
 
 HTACCESS);
 
+/**
+ * 根目录 index.php 转发器模板（仅当运行目录为项目根时写入）。
+ *
+ * 背景：部分主机不允许把运行目录指向 public/，安装器需通过 /public/install.php 访问。
+ * 安装完成后站点根目录缺少入口文件，访问根路径会 403 或目录列表；
+ * 本转发器把根路径请求交给 public/index.php，未安装时引导回安装器。
+ */
+define('ROOT_INDEX_TEMPLATE', <<<'ROOT_INDEX'
+<?php
+/**
+ * 站点根目录入口转发器（由安装程序自动生成，请勿手动修改）
+ *
+ * 适用场景：主机不允许把运行目录指向 public/，且要求根目录存在 index 文件。
+ * 真实入口与全部业务逻辑位于 public/index.php，程序升级时本文件无需同步。
+ */
+
+if (!file_exists(__DIR__ . '/storage/installed.lock')) {
+    $https = strtolower((string) ($_SERVER['HTTPS'] ?? ''));
+    $isHttps = ($https !== '' && $https !== 'off') || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
+    $host = $_SERVER['HTTP_HOST'] ?? ($_SERVER['SERVER_NAME'] ?? 'localhost');
+    $dir = rtrim(str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/'))), '/');
+    header('Location: ' . ($isHttps ? 'https://' : 'http://') . $host . $dir . '/public/install.php', true, 302);
+    exit;
+}
+
+require __DIR__ . '/public/index.php';
+
+ROOT_INDEX);
+
+/**
+ * 根目录 .htaccess 伪静态模板（Apache / LiteSpeed 生效，与 setup.php 同款）。
+ *
+ * 运行目录为项目根时，静态资源先映射到 public/ 下，映射不到的请求交 index.php，
+ * 由 Laravel 路由判定。不下发 Options 指令：部分主机 AllowOverride 不含 Options，
+ * 一旦下发会导致整站 500。
+ */
+define('ROOT_HTACCESS_TEMPLATE', <<<'HTACCESS'
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # 保留 Authorization 头（部分 Apache + CGI 组合会丢弃）
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # --------------------------
+    # 禁止访问隐藏文件（允许 .well-known）
+    # --------------------------
+    RewriteRule (^|/)\.well-known - [L]
+    RewriteRule (^|/)\. - [F,L]
+
+    # --------------------------
+    # 上传目录禁止执行 PHP（FilesMatch 只匹配文件名不含路径，故必须用 RewriteRule）
+    # --------------------------
+    RewriteRule ^(public/)?[Uu]ploads/.*\.php$ - [F,L]
+
+    # --------------------------
+    # 静态资源映射到 public/（运行目录为项目根，资源实际存放于 public/ 下）
+    # --------------------------
+    # 真实文件直接输出：运行目录已是 public/（其下无 public 子目录），
+    # 或显式请求 /public/ 下的文件。项目根的 .env、vendor/、composer.json 不在放行范围。
+    RewriteCond %{DOCUMENT_ROOT}/public !-d [OR]
+    RewriteCond %{REQUEST_URI} /public/.+
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteRule ^ - [L]
+
+    # 资源请求映射到 public/。必须带 -f 条件：文件不存在时不打标记，
+    # 落到下面的前端控制器由 PHP 兜底 404；排除 .php 以防执行非预期脚本。
+    RewriteCond %{DOCUMENT_ROOT}/public/$1 -f
+    RewriteCond $1 !\.php$
+    RewriteRule ^(.+)$ public/$1 [E=CMSPRO_ASSET:1,L]
+
+    # --------------------------
+    # Laravel URL 重写（所有其余请求转发到 index.php）
+    # --------------------------
+    # 用标记而非 !-f 限定：项目根下 composer.json、config/ 都是真实文件，
+    # 用 !-f 会被 Apache 直接输出造成信息泄露。
+    RewriteCond %{ENV:CMSPRO_ASSET} !=1
+    RewriteRule ^ index.php [L,QSA]
+</IfModule>
+
+# --------------------------
+# 静态资源长期缓存（30 天）。ExpiresDefault 已输出等效 Cache-Control，无需 mod_headers；
+# 必须用 IfModule 包裹：模块未加载时裸写指令会导致整站 500
+# --------------------------
+<IfModule mod_expires.c>
+    <FilesMatch "\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$">
+        ExpiresActive On
+        ExpiresDefault "access plus 30 days"
+    </FilesMatch>
+</IfModule>
+
+HTACCESS);
+
 // Web 服务类型识别(伪静态检测门槛与探测引导共用)
 function webserverType(): string
 {
@@ -1281,6 +1375,81 @@ function webserverType(): string
         return 'iis';
     }
     return 'unknown';
+}
+
+/**
+ * 路径相等比较：Windows 文件系统大小写不敏感，Linux 下严格比较。
+ */
+function isSamePath(string $a, string $b): bool
+{
+    return DIRECTORY_SEPARATOR === '\\' ? strcasecmp($a, $b) === 0 : $a === $b;
+}
+
+/**
+ * 判断 $child 是否等于 $parent 或位于 $parent 之下。
+ *
+ * 末尾补目录分隔符再比较，避免 /www/html2 被误判为 /www/html 的子路径。
+ */
+function isPathUnder(string $child, string $parent): bool
+{
+    $length = strlen($parent);
+    if ($length === 0 || !isSamePath(substr($child, 0, $length), $parent)) {
+        return false;
+    }
+    $rest = substr($child, $length);
+
+    return $rest === '' || $rest[0] === DIRECTORY_SEPARATOR || $rest[0] === '/';
+}
+
+/**
+ * 判断运行目录相对项目的位置，决定是否需要生成根目录入口。
+ *
+ * @return string 'public'  运行目录已指向 public/，无需根入口；
+ *                'root'    运行目录为项目根或其上层（安装器通过 /public/install.php 访问）；
+ *                'unknown' DOCUMENT_ROOT 缺失或与项目路径无关（CLI 等）
+ */
+function detectRootScene(): string
+{
+    $docRoot = isset($_SERVER['DOCUMENT_ROOT']) ? realpath((string) $_SERVER['DOCUMENT_ROOT']) : false;
+    $publicPath = realpath(PUBLIC_PATH);
+    $rootPath = realpath(ROOT_PATH);
+    if ($docRoot === false || $publicPath === false || $rootPath === false) {
+        return 'unknown';
+    }
+
+    if (isSamePath($docRoot, $publicPath)) {
+        return 'public';
+    }
+
+    return isPathUnder($rootPath, $docRoot) ? 'root' : 'unknown';
+}
+
+/**
+ * 写入自动生成的文件（幂等）：内容一致跳过；已存在他人内容不覆盖；目录不可写返回失败。
+ *
+ * @return array{ok: bool, message: string} ok 为 false 仅表示写入失败
+ */
+function writeGeneratedFile(string $path, string $content, string $label): array
+{
+    if (is_file($path)) {
+        if ((string) @file_get_contents($path) === $content) {
+            return ['ok' => true, 'message' => '已存在且为最新'];
+        }
+
+        log_message("{$label} 已存在且非本模板内容，未覆盖：{$path}", 'warning');
+
+        return ['ok' => true, 'message' => '已存在其他内容，未覆盖（需手动核对）'];
+    }
+
+    if (@file_put_contents($path, $content) === false) {
+        log_message("{$label} 生成失败（目录不可写）：{$path}", 'error');
+
+        return ['ok' => false, 'message' => '生成失败：目录不可写'];
+    }
+
+    log_message("{$label} 已生成：{$path}");
+
+    return ['ok' => true, 'message' => '已生成'];
 }
 
 // 伪静态与 404 响应实测是否已通过(浏览器实测通过后由前端调用 action 写入标记)。
@@ -2596,6 +2765,46 @@ function webosDesktopItemForApp(string $appId): ?array
         'path' => (string) $menu->path,
         'icon' => (string) ($menu->icon ?: 'fa fa-cube'),
         'group_title' => $title !== '' ? $title : '应用',
+    ];
+}
+
+/**
+ * 步骤：生成站点根目录入口 index.php 与 Apache 伪静态 .htaccess。
+ *
+ * 适用场景：安装器运行在 /public/install.php，即站点运行目录为项目根（或其上层），
+ * 且 Web 服务为 Apache / LiteSpeed。此时根路径缺少入口文件、伪静态也未配置，
+ * 安装完成后访问站点根会 403 或静态资源 404。
+ *
+ * 其他环境（运行目录已指向 public/、nginx/IIS、无法识别运行目录）跳过，不影响安装结果；
+ * 写入失败降级为 warning，仍可通过 /public/ 访问站点。
+ *
+ * @return array 步骤结果
+ */
+function stepGenerateRootEntry(): array
+{
+    if (! in_array(webserverType(), ['apache', 'litespeed'], true)) {
+        return ['status' => 'success', 'message' => '非 Apache 环境，跳过根目录入口生成'];
+    }
+
+    $scene = detectRootScene();
+    if ($scene !== 'root') {
+        $reason = $scene === 'public' ? '运行目录已指向 public，无需根目录入口' : '无法识别运行目录，已跳过';
+        return ['status' => 'success', 'message' => $reason];
+    }
+
+    $index = writeGeneratedFile(ROOT_PATH . '/index.php', ROOT_INDEX_TEMPLATE, '根目录 index.php');
+    $htaccess = writeGeneratedFile(ROOT_PATH . '/.htaccess', ROOT_HTACCESS_TEMPLATE, '根目录 .htaccess');
+
+    if (! $index['ok'] || ! $htaccess['ok']) {
+        return [
+            'status' => 'warning',
+            'message' => '根目录入口生成失败：index.php ' . $index['message'] . '；.htaccess ' . $htaccess['message'],
+        ];
+    }
+
+    return [
+        'status' => 'success',
+        'message' => 'index.php ' . $index['message'] . '；.htaccess ' . $htaccess['message'],
     ];
 }
 

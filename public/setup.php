@@ -87,7 +87,7 @@ if (file_exists(STORAGE_PATH . '/installed.lock')) {
 define('ROOT_INDEX_TEMPLATE', <<<'ROOT_INDEX'
 <?php
 /**
- * 站点根目录入口转发器（由 setup.php 自动生成，请勿手动修改）
+ * 站点根目录入口转发器（由安装程序自动生成，请勿手动修改）
  *
  * 适用场景：主机不允许把运行目录指向 public/，且要求根目录存在 index 文件。
  * 真实入口与全部业务逻辑位于 public/index.php，程序升级时本文件无需同步。
