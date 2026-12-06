@@ -2206,6 +2206,19 @@ function stepSeedDatabase(array $config, string $seeder): array
  */
 function stepRunMigrations(): array
 {
+    // 部分主机将 default_storage_engine 配为 MyISAM/Aria（索引上限 1000 字节），
+    // 迁移中未显式指定引擎的建表会触发 1071（如 jobs.queue 等长索引）。
+    // 在会话级覆盖为 InnoDB，不依赖服务器默认配置与 config/database.php 的 engine 选项。
+    try {
+        bootstrapLaravel();
+        $connection = \Illuminate\Support\Facades\DB::connection();
+        if ($connection->getDriverName() === 'mysql') {
+            $connection->statement('SET SESSION default_storage_engine = InnoDB');
+        }
+    } catch (\Throwable $e) {
+        log_message('设置会话默认存储引擎失败（忽略）：' . $e->getMessage(), 'warning');
+    }
+
     $result = executeArtisanCommand('migrate', ['--force' => true]);
     log_message('migrate --force 返回码：' . $result['return_code'] . ' 输出：' . substr($result['output'], 0, 500));
 
