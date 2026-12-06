@@ -35,6 +35,7 @@ Thumbs.db
 /storage/upgrades/*
 /public/Uploads/*
 /public/apps/
+/public/app-icons/
 
 # 运行时数据库文件与锁
 /storage/*.db

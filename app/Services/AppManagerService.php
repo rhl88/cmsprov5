@@ -30,10 +30,11 @@ class AppManagerService
 
     public function getInstalledApps(): array
     {
+        $iconService = app(AppIconService::class);
         $apps = AppModel::installed()
             ->orderBy('id', 'asc')
             ->get()
-            ->map(function ($app) {
+            ->map(function ($app) use ($iconService) {
                 $appArray = $app->toArray();
                 if (empty($appArray['author'])) {
                     $manifest = $app->manifest ?? [];
@@ -51,7 +52,7 @@ class AppManagerService
                         $app->update(['icon' => $remoteIcon]);
                     }
                 }
-                $appArray['icon_url'] = url('/api/app/' . $app->app_id . '/icon');
+                $appArray['icon_url'] = $iconService->urlFor($app);
 
                 // 读取更新检查缓存（不发起 HTTP，仅判断是否有缓存的更新信息）
                 $updateCacheKey = "market_app_update_{$app->app_id}_{$app->version}";
@@ -71,6 +72,7 @@ class AppManagerService
         $appsPath = app_path('Apps');
         $availableApps = [];
         $uninstalledApps = [];
+        $iconService = app(AppIconService::class);
 
         if (is_dir($appsPath)) {
             $dirs = scandir($appsPath);
@@ -79,7 +81,8 @@ class AppManagerService
                     continue;
                 }
 
-                $manifestPath = $appsPath . DIRECTORY_SEPARATOR . $dir . DIRECTORY_SEPARATOR . 'manifest.json';
+                $appDirectory = $appsPath . DIRECTORY_SEPARATOR . $dir;
+                $manifestPath = $appDirectory . DIRECTORY_SEPARATOR . 'manifest.json';
                 if (! file_exists($manifestPath)) {
                     continue;
                 }
@@ -101,7 +104,11 @@ class AppManagerService
                     'version' => $manifest['version'] ?? '0.0.1',
                     'author' => $manifest['author'] ?? '',
                     'icon' => $manifest['icon'] ?? null,
-                    'icon_url' => url('/api/app/' . $appId . '/icon'),
+                    'icon_url' => $iconService->urlForDirectory(
+                        $appId,
+                        $appDirectory,
+                        (string) ($manifest['version'] ?? '')
+                    ),
                     'is_installed' => $isInstalled,
                 ];
 

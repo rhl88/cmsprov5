@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Enums\AppStatus;
 use App\Http\Controllers\Controller;
 use App\Models\AppModel;
+use App\Services\AppIconService;
 use App\Services\HookManager;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -60,7 +61,7 @@ class DashboardController extends Controller
             // 排序口径与应用列表页「默认」模式一致：取最后安装、最近更新中较新的时间，最新在前
             $apps = AppModel::query()
                 ->where('status', AppStatus::ENABLED)
-                ->get(['app_id', 'name', 'icon', 'description', 'install_time', 'update_time'])
+                ->get(['app_id', 'name', 'icon', 'description', 'install_time', 'update_time', 'path', 'version'])
                 ->sortByDesc(function ($app) {
                     $installTime = $app->install_time?->format('Y-m-d H:i:s') ?? '';
                     $updateTime = $app->update_time?->format('Y-m-d H:i:s') ?? '';
@@ -77,12 +78,13 @@ class DashboardController extends Controller
             }
 
             $data = [];
+            $iconService = app(AppIconService::class);
             foreach ($apps as $app) {
                 $data[] = [
                     'app_id' => $app->app_id,
                     'name' => $app->name,
                     'icon' => $app->icon,
-                    'icon_url' => url('/api/app/' . $app->app_id . '/icon'),
+                    'icon_url' => $iconService->urlFor($app),
                     'description' => $app->description,
                     'menus' => array_map(static fn ($m) => [
                         'id' => $m->id,

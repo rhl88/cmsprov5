@@ -1118,6 +1118,9 @@ class AppInstallerService
 
         $this->createAssetSymlink($appId, $appPath);
 
+        // 图标静态化：安装完成后立即复制到 public/app-icons，桌面/应用列表改用静态 URL
+        $this->syncAppIcon($appId);
+
         $this->hookManager->doAction('app.installed', $appId);
 
         return ApiResponse::success(null, '应用安装成功');
@@ -1262,6 +1265,9 @@ class AppInstallerService
 
         $this->createAssetSymlink($appId, $appPath);
 
+        // 图标静态化：安装完成后立即复制到 public/app-icons，桌面/应用列表改用静态 URL
+        $this->syncAppIcon($appId);
+
         $this->hookManager->doAction('app.installed', $appId);
 
         return ApiResponse::success(null, '应用安装成功');
@@ -1334,6 +1340,9 @@ class AppInstallerService
 
         $this->removeAssetSymlink($appId);
 
+        // 图标静态化：卸载后清理 public/app-icons 中的对应文件
+        $this->removeAppIcon($appId);
+
         $this->hookManager->doAction('app.uninstalled', $appId);
 
         // 清除缓存：services.php 中可能仍引用已卸载应用的 ServiceProvider，
@@ -1380,6 +1389,9 @@ class AppInstallerService
         }
 
         $this->removeAssetSymlink($appId);
+
+        // 图标静态化：删除未安装应用的文件时一并清理遗留静态图标
+        $this->removeAppIcon($appId);
 
         File::deleteDirectory($appDir);
 
@@ -1536,6 +1548,9 @@ class AppInstallerService
 
             return ApiResponse::error(50010, '升级失败：'.$e->getMessage());
         }
+
+        // 图标静态化：升级包可能替换图标（含 svg/png 扩展名切换），提交后同步一次
+        $this->syncAppIcon($appId);
 
         $this->hookManager->doAction('app.upgraded', $appId, $oldVersion, $newVersion);
 
@@ -2428,6 +2443,39 @@ class AppInstallerService
             'symlink_disabled' => ! function_exists('symlink'),
             'hint' => '检查 public/apps 目录属主与写权限，或核对 PHP 的 open_basedir / disable_functions 配置',
         ]);
+    }
+
+    /**
+     * 安装/升级完成后同步静态图标；失败只记录日志，不影响安装或升级结果。
+     */
+    protected function syncAppIcon(string $appId): void
+    {
+        try {
+            $app = AppModel::where('app_id', $appId)->first();
+            if ($app !== null) {
+                app(AppIconService::class)->sync($app);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('应用图标静态化失败（不影响安装/升级结果）', [
+                'app' => $appId,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * 卸载/删除应用文件后清理静态图标；失败只记录日志，不影响卸载结果。
+     */
+    protected function removeAppIcon(string $appId): void
+    {
+        try {
+            app(AppIconService::class)->remove($appId);
+        } catch (\Throwable $e) {
+            Log::warning('应用图标清理失败（不影响卸载结果）', [
+                'app' => $appId,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
