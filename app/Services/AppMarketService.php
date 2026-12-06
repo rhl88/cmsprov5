@@ -97,35 +97,9 @@ class AppMarketService
 
             // 对 items 按请求排序参数重排，忽略 is_featured 优先级（推荐不再混排在前面）
             if (!empty($data['items']) && is_array($data['items'])) {
-                $items = $data['items'];
                 $sort = $params['sort'] ?? 'updated';
                 $asc = ($params['order'] ?? 'desc') === 'asc';
-
-                $sortFieldMap = [
-                    'updated'   => 'updated_at',
-                    'created'   => 'created_at',
-                    'downloads' => 'downloads',
-                    'views'     => 'view_count',
-                    'rating'    => 'rating',
-                ];
-                $field = $sortFieldMap[$sort] ?? 'updated_at';
-
-                usort($items, function ($a, $b) use ($field, $asc) {
-                    if (in_array($field, ['downloads', 'view_count'])) {
-                        $va = (int)($a[$field] ?? 0);
-                        $vb = (int)($b[$field] ?? 0);
-                        return $asc ? $va - $vb : $vb - $va;
-                    } elseif ($field === 'rating') {
-                        $va = (float)($a[$field] ?? 0);
-                        $vb = (float)($b[$field] ?? 0);
-                        return $asc ? $va <=> $vb : $vb <=> $va;
-                    } else {
-                        return $asc
-                            ? ($a[$field] ?? '') <=> ($b[$field] ?? '')
-                            : ($b[$field] ?? '') <=> ($a[$field] ?? '');
-                    }
-                });
-                $data['items'] = $items;
+                $data['items'] = self::sortMarketItems($data['items'], $sort, $asc);
             }
 
             return ApiResponse::success($data);
@@ -134,6 +108,49 @@ class AppMarketService
 
             return ApiResponse::error(50012, '应用市场服务不可用2');
         }
+    }
+
+    /**
+     * 市场应用列表排序：按 sort 字段重排，忽略服务端 is_featured 优先级。
+     * 远程接口的列表结构不返回 updated_at/created_at（2026-12 实测），时间类排序若直接比较
+     * 会恒等于 0、等于未排（推荐混排问题依旧）。故以首条探测字段是否存在：缺失时退化为
+     * latest_version 版本号比较近似“最近更新”（版本号越大更新越近），保持不按推荐优先的口径。
+     */
+    public static function sortMarketItems(array $items, string $sort, bool $asc): array
+    {
+        $sortFieldMap = [
+            'updated'   => 'updated_at',
+            'created'   => 'created_at',
+            'downloads' => 'downloads',
+            'views'     => 'view_count',
+            'rating'    => 'rating',
+        ];
+        $field = $sortFieldMap[$sort] ?? 'updated_at';
+        // 远程列表结构统一，以首条探测字段是否存在
+        $hasField = isset($items[0][$field]) && $items[0][$field] !== '' && $items[0][$field] !== null;
+
+        usort($items, function ($a, $b) use ($field, $asc, $hasField) {
+            if (!$hasField) {
+                return $asc
+                    ? version_compare((string) ($a['latest_version'] ?? ''), (string) ($b['latest_version'] ?? ''))
+                    : version_compare((string) ($b['latest_version'] ?? ''), (string) ($a['latest_version'] ?? ''));
+            }
+            if (in_array($field, ['downloads', 'view_count'])) {
+                $va = (int) ($a[$field] ?? 0);
+                $vb = (int) ($b[$field] ?? 0);
+                return $asc ? $va - $vb : $vb - $va;
+            } elseif ($field === 'rating') {
+                $va = (float) ($a[$field] ?? 0);
+                $vb = (float) ($b[$field] ?? 0);
+                return $asc ? $va <=> $vb : $vb <=> $va;
+            } else {
+                return $asc
+                    ? ($a[$field] ?? '') <=> ($b[$field] ?? '')
+                    : ($b[$field] ?? '') <=> ($a[$field] ?? '');
+            }
+        });
+
+        return $items;
     }
 
     public function getAppDetail(string $appId): array
