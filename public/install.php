@@ -1300,11 +1300,45 @@ function checkEnvironment()
     $warnings = [];
     $items = [];
 
+    // Web 服务与 SQL 版本要求置于检测项最前，便于快速判断环境是否可用
+    $serverSoftware = trim((string) ($_SERVER['SERVER_SOFTWARE'] ?? ''));
+    $webserver = webserverType();
+
+    $items[] = ['name' => 'Web 服务', 'require' => '—', 'current' => $serverSoftware !== '' ? $serverSoftware : '未识别', 'status' => $serverSoftware !== '' ? 'success' : 'warning'];
+
+    // SQL 服务端版本需数据库账号才能连接获取，环境检测阶段仅展示要求，真实版本在安装配置的连接测试中检测
+    $items[] = ['name' => 'SQL 版本', 'require' => 'MySQL ≥ 5.7.8 / MariaDB ≥ 10.3', 'current' => '配置数据库后自动检测', 'status' => 'success'];
+
     if (version_compare(PHP_VERSION, '8.3.0', '<')) {
         $errors[] = 'PHP 版本过低，需要 PHP 8.3.0 或更高版本（当前：' . PHP_VERSION . '）';
         $items[] = ['name' => 'PHP 版本', 'require' => '≥ 8.3.0', 'current' => PHP_VERSION, 'status' => 'error'];
     } else {
         $items[] = ['name' => 'PHP 版本', 'require' => '≥ 8.3.0', 'current' => PHP_VERSION, 'status' => 'success'];
+    }
+
+    $vendorAutoload = ROOT_PATH . '/vendor/autoload.php';
+    if (!file_exists($vendorAutoload)) {
+        $errors[] = 'Composer 依赖未安装，请在服务器上执行 composer install 后重新检测或点击右侧在线安装';
+        $items[] = ['name' => 'Composer 依赖', 'require' => '已安装', 'current' => '未安装（请在服务器执行 composer install）', 'status' => 'error'];
+    } else {
+        $pailProvider = ROOT_PATH . '/vendor/laravel/pail/src/PailServiceProvider.php';
+        if (!file_exists($pailProvider)) {
+            $errors[] = '开发依赖不完整（Pail 缺失），请在服务器上执行 composer install 后重新检测';
+            $items[] = ['name' => '开发依赖(Pail)', 'require' => '已安装', 'current' => '未安装（请在服务器执行 composer install）', 'status' => 'error'];
+        } else {
+            $items[] = ['name' => 'Composer 依赖', 'require' => '已安装', 'current' => '已安装', 'status' => 'success'];
+        }
+    }
+
+    // 伪静态：Apache/LiteSpeed 自动读取程序包内置 public/.htaccess，开箱即用；
+    // nginx/IIS/未知环境依赖站点级配置（面板伪静态），交由下一步浏览器在线实测。
+    if ($webserver === 'apache' || $webserver === 'litespeed') {
+        $items[] = ['name' => '伪静态', 'require' => '自动生效', 'current' => 'Apache/LiteSpeed 自动读取程序包内置 public/.htaccess，无需手动配置', 'status' => 'success'];
+    } else {
+        $items[] = ['name' => '伪静态', 'require' => '已生效', 'current' => '将在下一步「伪静态检测」中由浏览器在线实测', 'status' => 'warning'];
+        if ($serverSoftware !== '') {
+            $warnings[] = '伪静态与 404 响应展示将在下一步「伪静态检测」中由浏览器在线实测，实测通过后方可进入安装配置';
+        }
     }
 
     $requiredExtensions = [
@@ -1459,20 +1493,6 @@ function checkEnvironment()
         $items[] = ['name' => '.env 文件', 'require' => '不存在', 'current' => '不存在', 'status' => 'success'];
     }
 
-    $vendorAutoload = ROOT_PATH . '/vendor/autoload.php';
-    if (!file_exists($vendorAutoload)) {
-        $errors[] = 'Composer 依赖未安装，请在服务器上执行 composer install 后重新检测或点击右侧在线安装';
-        $items[] = ['name' => 'Composer 依赖', 'require' => '已安装', 'current' => '未安装（请在服务器执行 composer install）', 'status' => 'error'];
-    } else {
-        $pailProvider = ROOT_PATH . '/vendor/laravel/pail/src/PailServiceProvider.php';
-        if (!file_exists($pailProvider)) {
-            $errors[] = '开发依赖不完整（Pail 缺失），请在服务器上执行 composer install 后重新检测';
-            $items[] = ['name' => '开发依赖(Pail)', 'require' => '已安装', 'current' => '未安装（请在服务器执行 composer install）', 'status' => 'error'];
-        } else {
-            $items[] = ['name' => 'Composer 依赖', 'require' => '已安装', 'current' => '已安装', 'status' => 'success'];
-        }
-    } // 关闭 vendorAutoload else 分支
-
     // 检测包自动发现缓存（composer install 后应自动生成）
         $packagesCache = ROOT_PATH . '/bootstrap/cache/packages.php';
         if (!file_exists($packagesCache)) {
@@ -1481,27 +1501,6 @@ function checkEnvironment()
         } else {
             $items[] = ['name' => '包自动发现缓存', 'require' => '存在', 'current' => '存在', 'status' => 'success'];
         }
-
-    // Web 服务识别与伪静态检测引导
-    //
-    // Apache/LiteSpeed 自动读取程序包内置的 public/.htaccess，伪静态开箱即用，跳过检测；
-    // nginx/IIS/未知环境依赖站点级配置（面板伪静态），无法在服务端直接读取 Web 服务器的
-    // 私有配置，因此把探测交给浏览器：对随机路径发起与访客完全一致的真实请求，判定
-    // ①未知请求是否被转交 PHP（伪静态生效）②PHP 的 404 响应是否被 error_page /
-    // fastcgi_intercept_errors 拦截（应用的自定义 404 页会被服务器原始 404 页替换）。
-    // 实测未通过时步骤 3（安装配置）被服务端强制锁定，修正配置后方可继续。
-    $serverSoftware = trim((string) ($_SERVER['SERVER_SOFTWARE'] ?? ''));
-    $webserver = webserverType();
-
-    if ($webserver === 'apache' || $webserver === 'litespeed') {
-        $items[] = ['name' => 'Web 服务', 'require' => '—', 'current' => $serverSoftware !== '' ? $serverSoftware : '未识别', 'status' => 'success'];
-        $items[] = ['name' => '伪静态', 'require' => '自动生效', 'current' => 'Apache/LiteSpeed 自动读取程序包内置 public/.htaccess，无需手动配置', 'status' => 'success'];
-    } else {
-        $items[] = ['name' => 'Web 服务', 'require' => '—', 'current' => $serverSoftware !== '' ? $serverSoftware : '未识别', 'status' => $serverSoftware !== '' ? 'success' : 'warning'];
-        if ($serverSoftware !== '') {
-            $warnings[] = '伪静态与 404 响应展示将在下一步「伪静态检测」中由浏览器在线实测，实测通过后方可进入安装配置';
-        }
-    }
 
     return ['errors' => $errors, 'warnings' => $warnings, 'items' => $items, 'ca_state' => $ca['state'],
         'rewrite_probe' => [
