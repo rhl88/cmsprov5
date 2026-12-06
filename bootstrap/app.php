@@ -52,6 +52,11 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->prepend(AllowSubdomainCors::class);
 
+        // 链接基座剥离 index.php：开启 APP_STRIP_INDEX_PHP 后，经 /index.php
+        // 进入的请求所生成的绝对地址不再带 index.php，避免被导航缓存等机制固化。
+        // 置于全局栈最前，确保后续所有 url()/route() 调用拿到干净基座。
+        $middleware->prepend(\App\Http\Middleware\StripIndexPhp::class);
+
         // 开发模式视图路径提示条：APP_DEV_MODE 为 true 时，在 HTML 页面顶部显示当前视图
         // 文件相对项目根目录的路径（含 app/Apps 应用视图）；关闭时中间件内部直接透传。
         // 置于全局栈末尾（最贴近路由），以确保拿到的是路由渲染完成的完整页面响应。
