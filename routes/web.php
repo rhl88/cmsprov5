@@ -49,7 +49,9 @@ try {
 } catch (\Throwable) {
 }
 
-// 官网前端兜底路由（应用禁用时显示）
+// 官网前端兜底路由（应用禁用时显示）。
+// 返回 200 而非 503：页面本身是应用层正常兜底（服务健康、仅未配置前端主题），
+// 503 会让监控/健康检查（如 CmsPro PC 控制面板）误判站点异常。
 Route::get('/', function () {
     $homeMenus = \App\Models\AdminMenu::where('status', 1)
         ->where('visible', 1)
@@ -57,7 +59,7 @@ Route::get('/', function () {
         ->orderBy('sort', 'asc')
         ->get(['id', 'parent_id', 'name', 'path', 'icon', 'sort', 'app_id', 'terminal_type']);
 
-    return response()->view('home-disabled', compact('homeMenus'), 503);
+    return response()->view('home-disabled', compact('homeMenus'), 200);
 })->name('home.disabled');
 
 // 应用图标（公开，无需认证）

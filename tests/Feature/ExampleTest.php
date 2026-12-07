@@ -22,14 +22,14 @@ class ExampleTest extends TestCase
      * 冒烟测试：框架可正常启动并处理 HTTP 请求。
      *
      * 测试库为空库，无启用的前端应用注册首页路由，
-     * 根路径命中 routes/web.php 的官网兜底路由（home.disabled），设计行为返回 503。
+     * 根路径命中 routes/web.php 的官网兜底路由（home.disabled），设计行为返回 200（正常兜底页，非故障态）。
      * 本用例验证的是完整请求链路（路由 → 视图渲染）不抛异常。
      */
     public function test_the_application_returns_a_successful_response(): void
     {
         $response = $this->get('/');
 
-        $response->assertStatus(503);
+        $response->assertStatus(200);
         $response->assertSee('暂无前端服务', false);
     }
 }
