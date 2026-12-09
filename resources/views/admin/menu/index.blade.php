@@ -154,6 +154,39 @@
             }
         });
 
+        /**
+         * 判断当前页面是否在 WebOS 桌面内打开
+         *
+         * WebOS 桌面页（/admin/cmspro/webos）在自身 window 上注入 CMSPRO_WEBOS 运行时：
+         * - 应用页以桌面页的子 iframe 加载（open_type=_iframe）→ top.CMSPRO_WEBOS 可达；
+         * - 路由模式片段（open_type=_component）直接注入桌面文档 → 自身 window 上即有该运行时。
+         * 传统后台（PearAdmin）没有该运行时，且不存在时也无副作用。
+         * 跨域访问 top/parent 的属性会抛异常，统一 try 兜底。
+         */
+        function isInWebosDesktop() {
+            try {
+                if (window.CMSPRO_WEBOS) return true;
+                if (window.top !== window && window.top.CMSPRO_WEBOS) return true;
+                if (window.parent && window.parent !== window && window.parent.CMSPRO_WEBOS) return true;
+            } catch (e) {
+                // 跨域访问抛异常：视为不在 WebOS 内
+            }
+            return false;
+        }
+
+        /**
+         * WebOS 桌面内隐藏“刷新菜单”
+         *
+         * 该按钮调用的是 top.PearAdmin.refreshMenu() 刷新传统后台侧边栏，
+         * WebOS 没有 PearAdmin 侧栏，点击只会弹出“未找到 PearAdmin 实例”，因此在桌面内隐藏。
+         */
+        function applyWebosToolbarState() {
+            if (!isInWebosDesktop()) return;
+            $('#menu-table').next('.layui-table-view')
+                .find('.layui-table-tool [lay-event="refreshMenu"]')
+                .hide();
+        }
+
         var currentTerminal = '';
         var inst;
 
@@ -253,6 +286,8 @@
                 };
             },
             done: function(res, curr, count) {
+                // 工具栏每次重载后重新应用 WebOS 内的按钮可见性
+                applyWebosToolbarState();
                 $('.menu-sort-input').on('focus', function() { $(this).select(); });
                 syncHalfCheckVisual();
             }
