@@ -33,6 +33,31 @@
         border-left: 1px dashed #e6e6e6;
         margin-left: 8px;
         padding-left: 12px;
+        /* 树形结构默认收起，点击 +/- 图标展开 */
+        display: none;
+    }
+    .menu-item.expanded > .menu-children {
+        display: block;
+    }
+    /* 子级展开/收起切换图标（与 admin/menu/form 的上级菜单树保持同一套交互） */
+    .menu-toggle {
+        display: inline-block;
+        width: 16px;
+        height: 28px;
+        line-height: 28px;
+        text-align: center;
+        vertical-align: middle;
+        color: #999;
+        font-size: 12px;
+        margin-right: 2px;
+        cursor: pointer;
+    }
+    .menu-toggle.layui-icon:hover {
+        color: #16b777;
+    }
+    /* 无子级节点：占位保持复选框与图标列对齐，但完全不可见 */
+    .menu-toggle-blank {
+        visibility: hidden;
     }
     /* 半选状态样式 */
     .layui-form-checkbox.layui-form-indeterminate[lay-skin="primary"] i {
@@ -180,6 +205,12 @@
                     var isChecked = selectedIds.indexOf(item.id) > -1 ? ' checked' : '';
                     var children = getChildren(item.id);
                     var html = '<div class="menu-item">';
+                    // 有子级的节点显示 +/- 切换图标；叶子节点用占位图标保持复选框对齐
+                    if (children.length > 0) {
+                        html += '<i class="layui-icon layui-icon-addition menu-toggle" title="展开/收起"></i>';
+                    } else {
+                        html += '<i class="menu-toggle menu-toggle-blank"></i>';
+                    }
                     html += '<input type="checkbox" name="menu_ids[]" value="' + item.id + '" title="' + item.name + '"' + isChecked + ' lay-skin="primary" lay-filter="menuCascade">';
                     if (children.length > 0) {
                         html += '<div class="menu-children">';
@@ -201,6 +232,15 @@
                 form.render('checkbox');
                 updateIndeterminateStates();
             }
+
+            // +/- 切换子级展开收起（树形结构默认收起，仅展开当前节点的一级子级）
+            $('#menuList').on('click', '.menu-toggle.layui-icon', function(e) {
+                e.stopPropagation();
+                var $item = $(this).closest('.menu-item');
+                var expanded = $item.toggleClass('expanded').hasClass('expanded');
+                $(this).toggleClass('layui-icon-addition', !expanded)
+                    .toggleClass('layui-icon-subtraction', expanded);
+            });
 
             // 根据所有子孙节点的选中状态，更新父节点的全选/半选/未选
             function updateIndeterminateStates() {
