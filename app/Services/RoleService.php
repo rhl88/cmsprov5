@@ -156,8 +156,11 @@ class RoleService
      * 获取权限分组的显示名称（中文）
      *
      * 系统模块使用固定映射表，应用模块从 apps 表查询应用名称。
+     *
+     * $module 允许为 NULL：admin_permissions.module 列本身可空，历史上存在应用升级脚本漏写 module
+     * 的记录，此处按 app_id 查应用名兜底，再兜底为“其他”，避免强类型报错导致整页 500。
      */
-    private function getModuleDisplayName(string $module, ?string $appId = null): string
+    private function getModuleDisplayName(?string $module, ?string $appId = null): string
     {
         // 系统模块映射
         $systemModuleMap = [
@@ -175,7 +178,7 @@ class RoleService
             'user-group'    => '用户组',
         ];
 
-        if (isset($systemModuleMap[$module])) {
+        if ($module !== null && isset($systemModuleMap[$module])) {
             return $systemModuleMap[$module];
         }
 
@@ -187,8 +190,8 @@ class RoleService
             }
         }
 
-        // 兜底返回 module 值
-        return $module;
+        // 兜底：module 为空（历史数据 module 为 NULL，如应用升级脚本漏写 module）时归入“其他”分组
+        return ($module !== null && $module !== '') ? $module : '其他';
     }
 
     /**
