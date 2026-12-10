@@ -1126,6 +1126,46 @@ class AppInstallerService
         return ApiResponse::success(null, '应用安装成功');
     }
 
+    /**
+     * 逐条目解压，跳过 Bin/ 与 storage/ 运行时条目。
+     *
+     * 面板侧（Go，root）部署应用时本就跳过 Bin、保留目标机运行时文件（deployAppPackage）；
+     * Web 侧此前用 extractTo 全量解压，老包/第三方包若带了 Bin/local-service.version、
+     * storage/local_service_config.json 这类运行时文件，目标是 root 属主，www 解压直接
+     * Permission denied，且一旦成功还会用构建机的端口/auth_token 覆盖目标机配置。
+     * 这里与面板行为对齐：这两类条目一律跳过，其余照常落盘。
+     */
+    protected function extractZipSkippingRuntime(ZipArchive $zip, string $appPath, string $wrapperPrefix = ''): bool
+    {
+        $wrapper = trim(str_replace('\\', '/', $wrapperPrefix), '/');
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = $zip->getNameIndex($i);
+            if ($name === false || $name === '') {
+                continue;
+            }
+            $normalized = ltrim(str_replace('\\', '/', $name), './');
+            // 带包装目录的包：条目在 {wrapper}/ 下，剥掉后按应用根相对路径判断
+            if ($wrapper !== '' && str_starts_with($normalized, $wrapper.'/')) {
+                $normalized = substr($normalized, strlen($wrapper) + 1);
+            }
+            $skip = false;
+            foreach (['Bin/', 'storage/'] as $prefix) {
+                if (str_starts_with($normalized, $prefix)) {
+                    $skip = true;
+                    break;
+                }
+            }
+            if ($skip) {
+                continue;
+            }
+            if (!$zip->extractTo($appPath, [$name])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     protected function executeInstall(string $zipPath, array $manifest, string $wrapperPrefix = '', array $parentMenuIds = []): array
     {
         $appId = $manifest['id'];
@@ -1135,7 +1175,7 @@ class AppInstallerService
         try {
             $zip = new ZipArchive;
             $zip->open($zipPath);
-            if (!$zip->extractTo($appPath)) {
+            if (!$this->extractZipSkippingRuntime($zip, $appPath, $wrapperPrefix)) {
                 $zip->close();
                 throw new \RuntimeException('ZIP 解压失败，请检查目录权限');
             }
@@ -1448,7 +1488,7 @@ class AppInstallerService
         try {
             $zip = new ZipArchive;
             $zip->open($zipPath);
-            if (!$zip->extractTo($appPath)) {
+            if (!$this->extractZipSkippingRuntime($zip, $appPath, $wrapperPrefix)) {
                 $zip->close();
                 throw new \RuntimeException('ZIP 解压失败，请检查目录权限');
             }
