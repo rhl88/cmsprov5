@@ -62,6 +62,11 @@ return Application::configure(basePath: dirname(__DIR__))
         // 置于全局栈末尾（最贴近路由），以确保拿到的是路由渲染完成的完整页面响应。
         $middleware->append(\App\Http\Middleware\DevViewPathBanner::class);
 
+        // 正式库同步维护拦截：同步锁存在时前台 503、后台仅 super_admin 放行。
+        // 追加在 web/api 组末尾，确保 session 已启动、能解析后台登录用户。
+        $middleware->appendToGroup('web', \App\Http\Middleware\DbsyncMaintenance::class);
+        $middleware->appendToGroup('api', \App\Http\Middleware\DbsyncMaintenance::class);
+
         $middleware->validateCsrfTokens(except: [
             'api/user/*',
             'api/comment/*',
