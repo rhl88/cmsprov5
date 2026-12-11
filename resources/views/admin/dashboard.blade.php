@@ -267,10 +267,12 @@
         }
 
         // 相对路径图标补全市场域名（与应用列表页 resolveIconUrl 一致）
+        // 基址读 apps.market.api_url，内测时随「维护工具-开发设置-官方服务」切换
+        var serviceBaseUrl = @json(rtrim((string) config('apps.market.api_url', 'https://v5.cmspro.cn'), '/'));
         function resolveIconUrl(url) {
             if (!url) return '';
             if (/^https?:\/\//i.test(url)) return url;
-            return '//v5.cmspro.cn' + (url.charAt(0) === '/' ? url : '/' + url);
+            return serviceBaseUrl + (url.charAt(0) === '/' ? url : '/' + url);
         }
 
         // 将动态内容中的 http(s) 链接转换为新窗口 <a> 标签（输入需为 escapeHtml 转义后的文本）

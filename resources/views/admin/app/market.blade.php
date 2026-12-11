@@ -94,7 +94,7 @@
                     <div class="market-tab" data-tab="purchased" style="padding:12px 20px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;color:#666;transition:all 0.2s;"><i class="fa fa-download" style="margin-right:5px;"></i> 已购应用</div>
                 </div>
                 <div>
-                    <a href="//v5.cmspro.cn/market/developer/apps" target="_blank" class="layui-btn layui-btn-sm layui-btn-normal"><i class="fa fa-user"></i> 开发者中心</a>
+                    <a href="{{ rtrim((string) config('apps.market.api_url', 'https://v5.cmspro.cn'), '/') }}/market/developer/apps" target="_blank" class="layui-btn layui-btn-sm layui-btn-normal"><i class="fa fa-user"></i> 开发者中心</a>
                 </div>
             </div>
             <div class="market-wrap">
@@ -109,7 +109,7 @@
                             <i class="fa fa-exclamation-triangle" style="font-size:24px;color:#faad14;"></i>
                             <div style="flex:1;">
                                 <div style="font-size:14px;font-weight:600;color:#d46b08;">站点未注册</div>
-                                <div style="font-size:12px;color:#ad6800;margin-top:4px;">购买付费应用前需先注册站点身份到 v5.cmspro.cn</div>
+                                <div style="font-size:12px;color:#ad6800;margin-top:4px;">购买付费应用前需先注册站点身份到 {{ parse_url(rtrim((string) config('apps.market.api_url', 'https://v5.cmspro.cn'), '/'), PHP_URL_HOST) ?: '官方服务端' }}</div>
                             </div>
                             <button class="layui-btn layui-btn-sm layui-btn-warm" id="btnRegisterSite"><i class="fa fa-link"></i> 立即注册</button>
                         </div>
@@ -300,10 +300,12 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
 
     var iconColors = ['#4caf50','#2196f3','#ff9800','#9c27b0','#e91e63','#00bcd4','#795548','#607d8b'];
 
+    // 图标基址读 apps.market.api_url，内测时随「维护工具-开发设置-官方服务」切换
+    var serviceBaseUrl = @json(rtrim((string) config('apps.market.api_url', 'https://v5.cmspro.cn'), '/'));
     function resolveIconUrl(url) {
         if (!url) return '';
         if (/^https?:\/\//i.test(url)) return url;
-        return '//v5.cmspro.cn' + (url.charAt(0) === '/' ? url : '/' + url);
+        return serviceBaseUrl + (url.charAt(0) === '/' ? url : '/' + url);
     }
 
     var installedApps = {};

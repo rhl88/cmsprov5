@@ -245,10 +245,12 @@ layui.use(['jquery', 'layer', 'form'], function(){
         return (bytes / 1048576).toFixed(1) + ' MB';
     }
 
+    // 图标基址读 apps.market.api_url，内测时随「维护工具-开发设置-官方服务」切换
+    var serviceBaseUrl = @json(rtrim((string) config('apps.market.api_url', 'https://v5.cmspro.cn'), '/'));
     function resolveIconUrl(url) {
         if (!url) return '';
         if (/^https?:\/\//i.test(url)) return url;
-        return '//v5.cmspro.cn' + (url.charAt(0) === '/' ? url : '/' + url);
+        return serviceBaseUrl + (url.charAt(0) === '/' ? url : '/' + url);
     }
 
     function renderAppIcon(icon, iconUrl) {

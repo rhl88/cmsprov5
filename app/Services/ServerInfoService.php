@@ -137,7 +137,10 @@ class ServerInfoService
         }
 
         try {
-            $response = Http::timeout(8)->get('https://v5.cmspro.cn/api/market/site/check', [
+            // 服务基址统一读 apps.market.api_url（.env 的 APP_MARKET_URL），
+            // 内测时由「维护工具-开发设置-官方服务」切换为自定义地址
+            $serviceUrl = rtrim((string) config('apps.market.api_url', 'https://v5.cmspro.cn'), '/');
+            $response = Http::timeout(8)->get($serviceUrl . '/api/market/site/check', [
                 'site_key' => $siteKey,
                 'domain' => $domain,
             ]);
