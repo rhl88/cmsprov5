@@ -365,6 +365,48 @@ GET /admin/versionmgr/api/upgrade/status
 
 ---
 
+## 八、移动端适配（v1.1.8）
+
+应用已在 `manifest.json` 声明 `mobile`，在 CmsPro WebOS 移动桌面中作为普通应用图标出现，点击后在应用壳 iframe 内打开：
+
+```json
+"mobile": {
+  "support": true,
+  "entry": "/admin/versionmgr/mobile",
+  "phone": true,
+  "pad": true,
+  "ui": "webos-wm"
+}
+```
+
+> 安装/升级时框架才会把 manifest 写入 `apps.manifest`。只改代码不升级应用，移动桌面仍按旧清单判断，不会出现图标。
+
+### 8.1 移动端页面
+
+| 路由 | 页面 | 能力 |
+|------|------|------|
+| `/admin/versionmgr/mobile` | 版本总览 | 当前版本 / Build / 安装时间；检查更新；新版本信息与更新日志；立即升级、跳过版本；升级包与历史统计；最近 3 条升级记录 |
+| `/admin/versionmgr/mobile/packages` | 升级包 | 全部 / 本地上传 / 远程下载筛选；包卡片（版本、Build、大小、来源、状态）；详情（Markdown 更新日志）；单包升级 / 重新执行 / 删除；上传 zip |
+| `/admin/versionmgr/mobile/history` | 升级历史 | 全部 / 成功 / 失败筛选；版本、Build、升级类型、操作人、时间、错误信息；分页加载 |
+| `/admin/versionmgr/mobile/repair` | 版本修复 | 当前版本信息；远程最新版本检查与更新日志；桌面端修复流程说明与入口 |
+
+### 8.2 实现约定
+
+- 页面只使用 WebOS 移动组件库 `wm-*`（`/apps/cmspro.webos/css/webos-mobile.css`、`webos-mobile.js`），不引入 Layui / Pear，不修改框架代码。
+- 所有数据与操作复用应用现有 `/admin/versionmgr/api/*` 接口，移动端未新增后端接口。
+- 升级使用 `POST /api/upgrade` 或 `POST /api/packages/{id}/upgrade`，前端同步等待并每 2.5s 轮询 `/api/upgrade/status`；网络中断时继续轮询，服务恢复后按最终状态刷新，不因请求中断直接判失败。
+- 升级进度使用页面内全屏遮罩，禁止误触关闭；失败展示 `error_message` 并提供关闭。
+- 版本修复涉及逐项勾选差异文件，移动端只提供远程检查与桌面端入口，实际差异勾选、执行、清理仍在桌面端完成，避免手机误操作覆盖系统文件。
+- 在 WebOS 壳内通过 `postMessage({ type: 'webos:title', payload: { title } })` 同步应用标题。
+
+### 8.3 验收要点
+
+- 手机 430px / 平板 768–1199px 无横向滚动、按钮不溢出、底部不被安全区遮挡。
+- `manifest.mobile.support` 为 `false` 或缺失时，移动桌面完全不显示该应用。
+- 升级中刷新/断网后重新进入，能通过升级历史确认最终结果。
+
+---
+
 ## 更新日志
 
 | 版本 | 日期 | 更新人 | 变更内容 |
@@ -375,3 +417,4 @@ GET /admin/versionmgr/api/upgrade/status
 | v1.1.3 | 2026-11-16 | 开发团队 | 修复升级异常中断后任务状态卡死导致无法再次升级：新增「强制升级」能力（`POST /api/upgrade` 支持 `force=1`，跳过活跃任务检查并强制清除残留锁与任务文件），前端遇 60013 弹出「继续等待 / 强制升级」选择框；版本总览更新日志改为 Markdown 渲染并按行截断（当前版本 2 行、新版本提示 1 行），超出显示「查看详情」弹层；新增应用级测试 `UpgradeServiceForceTest` |
 | v1.1.3 | 2026-11-16 | 开发团队 | 升级包列表更新日志改为单行截断显示，操作列新增「详情」按钮，弹层中以 Markdown 渲染展示完整更新信息（含源版本/目标版本/构建号） |
 | v1.1.3 | 2026-11-16 | 开发团队 | 版本修复页更新日志改为 Markdown 渲染并单行截断显示，超出时显示「查看详情」弹层；顺带修正更新日志区块初始即显示的重复 style 属性问题 |
+| v1.1.8 | 2026-12-12 | 开发团队 | 新增移动端适配：`manifest.mobile` 声明、版本总览 / 升级包 / 升级历史 / 版本修复四个移动页；复用现有 API 与 WebOS `wm-*` 组件库；升级进度遮罩与断网续查；版本修复移动端仅做检查与桌面端引导 |

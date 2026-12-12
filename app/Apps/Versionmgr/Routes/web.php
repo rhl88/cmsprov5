@@ -2,12 +2,21 @@
 
 use App\Apps\Versionmgr\Controllers\DashboardController;
 use App\Apps\Versionmgr\Controllers\HistoryController;
+use App\Apps\Versionmgr\Controllers\MobileController;
 use App\Apps\Versionmgr\Controllers\PackageController;
 use App\Apps\Versionmgr\Controllers\RepairController;
 use App\Apps\Versionmgr\Controllers\VersionController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [DashboardController::class, 'index']);
+
+// 移动端页面（WebOS 移动壳内打开，复用下方 api/* 接口）
+Route::prefix('mobile')->group(function () {
+    Route::get('/', [MobileController::class, 'index']);
+    Route::get('/packages', [MobileController::class, 'packages']);
+    Route::get('/history', [MobileController::class, 'history']);
+    Route::get('/repair', [MobileController::class, 'repair']);
+});
 
 Route::prefix('api')->group(function () {
     Route::get('current', [VersionController::class, 'current']);

@@ -2,7 +2,7 @@
     "id": "versionmgr",
     "name": "版本管理",
     "description": "CmsPro系统版本管理应用，支持版本检查、升级、回滚全流程管理",
-    "version": "1.1.4",
+    "version": "1.1.8",
     "icon": "layui-icon layui-icon-refresh",
     "author": "CmsPro",
     "require": {
@@ -14,6 +14,14 @@
     ],
     "hooks": "Hooks",
     "install": "Install",
+    "mobile": {
+        "support": true,
+        "entry": "/admin/versionmgr/mobile",
+        "phone": true,
+        "pad": true,
+        "ui": "webos-wm",
+        "note": "版本总览、升级包管理、升级历史已适配移动端；版本修复的差异勾选与执行建议在桌面端完成"
+    },
     "menus": [
         {
             "title": "版本管理",
