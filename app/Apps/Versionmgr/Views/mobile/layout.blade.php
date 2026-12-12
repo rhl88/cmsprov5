@@ -1,6 +1,6 @@
 @php
     $icons = asset('apps/cmspro.webos/images/webos-mobile-icons.svg');
-    $wmAsset = '1.1.0';
+    $wmAsset = '1.2.0';
 @endphp
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -450,18 +450,29 @@
         clampLog: clampLog,
         confirm: confirmSheet,
         runUpgrade: runUpgrade,
-        toast: WM.toast
+        toast: WM.toast,
+        // 根页退出：外壳内关闭应用，独立访问回移动桌面
+        exit: function (url) {
+            url = url || '/admin/cmspro/webos/mobile';
+            if (WM.shell) { WM.shell.exit(url); return; }
+            window.location.href = url;
+        }
     };
 
-    // 在 WebOS 应用壳内同步标题
-    try {
-        if (window.parent && window.parent !== window) {
-            window.parent.postMessage({
-                type: 'webos:title',
-                payload: { title: document.body.getAttribute('data-app-title') || document.title }
-            }, '*');
+    // 在 WebOS 应用壳内声明本页自带导航：外壳隐藏重复标题栏，标题以页面 wm-navbar 为准
+    (function () {
+        if (!WM.shell || !WM.shell.active()) { return; }
+        var navTitle = document.querySelector('.wm-navbar__title');
+        var title = ((navTitle && navTitle.textContent) || document.body.getAttribute('data-app-title') || document.title)
+            .replace(/\s+/g, ' ').trim();
+        WM.shell.navbar(true, title);
+        if (navTitle && window.MutationObserver) {
+            new MutationObserver(function () {
+                var next = navTitle.textContent.replace(/\s+/g, ' ').trim();
+                if (next) { WM.shell.title(next); }
+            }).observe(navTitle, { childList: true, characterData: true, subtree: true });
         }
-    } catch (e) { /* 跨域预览忽略 */ }
+    })();
 })();
 </script>
 @yield('scripts')

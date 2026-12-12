@@ -106,22 +106,23 @@ Versionmgr/
 - `skipVersion()` 写入跳过记录（`app_versionmgr_skip_record`），`is_skipped` 用于前端提示
 
 #### UpgradeService（升级）
-- `ensureAppSelfUpToDate()`：升级前校验应用自身版本——`versionmgr` 在应用市场存在新版本时，`startUpgrade()` 与 `upgradeByPackage()` 均返回 `60020` 拦截系统升级，引导先在「应用管理」升级本应用（市场未启用/不可达时放行，不因外部依赖故障阻塞升级）；仪表盘收到 `60020` 后弹窗提供「前往应用管理」快捷跳转
+- `ensureAppSelfUpToDate()`：升级前校验应用自身版本——`versionmgr` 在应用市场存在新版本时，`startUpgrade()` 与 `upgradeByPackage()` 均返回 `60020` 拦截系统升级（市场未启用/不可达时放行，不因外部依赖故障阻塞升级）；仪表盘收到 `60020` 后**不跳转应用管理**，改为提示后调用 `POST /api/self-upgrade` 在后台直接升级本应用，成功后自动继续本次系统升级（重试时带 `selfRetry` 标记，避免反复提示形成循环）
+- **版本口径**：判断是否有更新时取「安装记录 `apps.version`」与「磁盘 `manifest.json` 版本」中的较高值（`SelfUpgradeService::codeVersion()`）。本地开发/手工替换代码时安装记录常落后于磁盘，若只比安装记录会误判为需要升级；自升级接口另有防回退保护——本地代码版本不低于市场包时直接跳过升级（`60021`），避免用市场旧包覆盖本地已更新的代码
 - `startUpgrade()`：自动升级，未指定目标版本时取最新版本，同步分步执行整个升级路径
 - `upgradeByPackage()`：按升级包 ID 手动升级，服务端强制校验禁止降级；同版本（含同构建号）允许「重新执行」，用于修复已升级系统或应用重建后的同版本升级包，前端二次确认后覆盖执行（任务中记录 `reupgrade`/`reupgrade_record_id`，失败回滚时保留原当前版本记录，不回退系统版本号）
 - 单步升级流程（`executeUpgradeStep()`）：
   1. 定位升级包（`findByVersions`）
   2. 解压升级包，校验 `upgrade.json` 版本号与升级路径一致
   3. 执行升级前脚本（`scripts/before_upgrade.php`，可调用闭包）
-  4. `BackupService::createBackup()` 备份代码文件与数据库（mysqldump，降级用 Laravel 流式备份）
+  4. `BackupService::createBackup()` 备份代码文件与**系统数据表**（mysqldump 指定表清单，降级用 Laravel 流式备份）——升级包携带的迁移只改动系统表，应用表（`app_{应用id}_` 前缀）的业务数据不纳入备份
   5. 应用代码文件（`files/add`、`files/modify`），含目录/文件可写性诊断
   6. 执行数据库迁移（`migrations/` 目录，跳过已执行迁移，检测 SQLSTATE 错误；以绝对路径 + `--realpath` 调用 `migrate`——Windows 下路径为反斜杠形式，按相对路径剥离前缀会因分隔符不匹配失效，导致迁移被静默跳过；并检测 `Nothing to migrate` 输出，存在待执行迁移却被跳过时显式抛异常触发回滚）
   7. 删除文件（`files/delete`）
   8. 执行升级后脚本（`scripts/after_upgrade.php`）
   9. 更新系统版本记录（`updateOrCreate`，version+build 唯一），清理缓存
   10. 同步 `.env` 的 `APP_VERSION` 为目标版本（`syncEnvAppVersion()`，失败抛异常触发回滚），并 `config:clear` 清除配置缓存——安装时版本号固化在 `.env`，`config('app.version')` 优先读取该值，升级包不携带 `.env`，不同步会导致应用安装的版本依赖检测读到旧版本
-- 任一步骤失败自动触发 `executeRollback()`：从备份恢复代码、标记失败记录、恢复上一版本状态，并同步 `.env` 的 `APP_VERSION` 为回滚目标版本；备份路径在创建后即写入任务（`backup_path`），回滚优先使用本次备份，同版本重跑失败时保留重跑前的当前版本记录（`restoreReupgradeRecord()`）
-- `rollback()`：手动回滚，基于当前版本 `backup_path` 恢复代码与数据库（数据库恢复用 mysql 命令导入），完成后同步 `.env` 的 `APP_VERSION` 为回滚目标版本
+- 任一步骤失败自动触发 `executeRollback()`：从备份恢复代码与**系统表数据**（应用表数据保持原样）、标记失败记录、恢复上一版本状态，并同步 `.env` 的 `APP_VERSION` 为回滚目标版本；备份路径在创建后即写入任务（`backup_path`），回滚优先使用本次备份，同版本重跑失败时保留重跑前的当前版本记录（`restoreReupgradeRecord()`）
+- `rollback()`：手动回滚，基于当前版本 `backup_path` 恢复代码与系统表数据（数据库恢复用 mysql 命令导入，非 MySQL 驱动走 `DB::unprepared`），完成后同步 `.env` 的 `APP_VERSION` 为回滚目标版本
 - 任务状态写入 `storage/app_versionmgr/upgrade_task.json`，`getUpgradeStatus()` 供前端轮询（含进度百分比）
 - 升级锁：`Cache::lock('system_upgrade', 3600)`，异常残留通过 `forceClearUpgradeLock()` 兜底清理（`database` 驱动下同时清理 `cache_locks`/`cache` 表记录；`redis` 驱动下通过 `lock()->forceRelease()` 走 lockConnection 释放，避免普通缓存连接与锁连接库不一致导致清不掉）
 
@@ -138,8 +139,11 @@ Versionmgr/
 
 #### BackupService（备份/恢复）
 - 备份目录：`storage/app_versionmgr/backups/backup_{version}_{timestamp}/`，最终打包为 zip 并保留最近 5 份
-- 代码备份：备份 `modify`/`delete` 列表文件；数据库备份：优先 `mysqldump --single-transaction`，`exec` 不可用或失败时降级为 Laravel 流式导出（每批 500 行）
-- 恢复：`restoreFromBackup()` 恢复代码（含删除新增文件）、`restoreDatabase()` 用 mysql 命令导入 SQL
+- 备份范围＝**系统表**（`getSystemTables()`）：库内全部表排除应用数据表（统一前缀 `app_{应用id}_`）；框架自身的 `app_backups`、`app_dependencies`、`app_operation_logs` 虽以 `app_` 开头但属系统表，保留在范围内。按前缀整体排除（而非按 `apps` 表登记的应用清单反推），已卸载/手工残留的应用表（如 `app_niuren_miniapp_*`）同样会被排除。线上样本：全库 625 张表 → 系统表 37 张
+- 代码备份：备份 `modify`/`delete` 列表文件
+- 数据库备份：`mysqldump` 显式指定系统表清单（`--single-transaction --quick --no-tablespaces`），进度按系统表合计大小换算；`exec` 不可用、非 MySQL 驱动或导出失败时降级为 Laravel 流式导出（只遍历系统表，每批 500 行）
+- 备份包内 `backup_manifest.json` 记录 `db_scope: system` 与 `db_tables`（表清单），作为恢复范围的可信来源
+- 恢复：`restoreFromBackup()` 恢复代码（含删除新增文件）、`restoreDatabase()` 恢复系统表数据。恢复前校验 manifest 范围标记，**未声明系统表范围的旧版全量库备份会被跳过**（避免用全量备份覆盖应用业务数据），日志记录 `未声明系统表备份范围，跳过数据库恢复`
 
 #### RepairService（版本修复）
 - 修复工作目录：`storage/app_versionmgr/repair/`，任务状态记录于 `state.json`
@@ -192,6 +196,7 @@ Versionmgr/
 | POST | `/admin/versionmgr/api/skip` | `skip` | `version`（必填）、`build`（必填） | 跳过指定版本提醒 |
 | POST | `/admin/versionmgr/api/upgrade` | `upgrade` | `target_version`（可选，为空自动升级到最新）、`force`（可选，`1` 时强制清除残留升级锁与卡死任务后重新升级） | 启动升级：返回 `task_id`、`from_version`、`target_version`、`upgrade_path`、`status`（success/failed）；存在活跃任务且未强制时返回 60013 |
 | GET | `/admin/versionmgr/api/upgrade/status` | `upgradeStatus` | 无 | 升级任务进度：`task_id`、`status`（idle/running/success/failed/rolled_back/rollback_failed）、`completed_steps`、`remaining_steps`、`progress`（0-100）、`error_message` |
+| POST | `/admin/versionmgr/api/self-upgrade` | `selfUpgrade` | 无 | 升级版本管理应用自身到市场最新版（不跳转应用管理）：返回 `app_id`、`from_version`、`to_version`；失败返回 60021 |
 | POST | `/admin/versionmgr/api/rollback` | `rollback` | 无 | 回滚到上一版本：`current_version`、`rollback_to`、`status` |
 | GET | `/admin/versionmgr/api/upgrade-path` | `upgradePath` | `target`（目标版本） | 升级路径详情：`from_version`、`target_version`、`path`、`all_available`、`missing_packages` |
 
@@ -233,7 +238,8 @@ Versionmgr/
 | 60011 | 远程版本服务不可用/未启用 |
 | 60012 | 升级包下载失败 |
 | 60013 | 当前有升级/修复任务正在执行 |
-| 60020 | 版本管理应用自身有新版本，需先升级该应用再执行系统升级 |
+| 60020 | 版本管理应用自身有新版本，需先升级该应用再执行系统升级（前端会就地调用 `self-upgrade` 自动升级） |
+| 60021 | 版本管理应用自升级失败/无需升级（禁用失败、升级失败、恢复启用失败等，message 中含具体原因） |
 
 ### 4.6 调用示例
 
@@ -385,7 +391,7 @@ GET /admin/versionmgr/api/upgrade/status
 
 | 路由 | 页面 | 能力 |
 |------|------|------|
-| `/admin/versionmgr/mobile` | 版本总览 | 当前版本 / Build / 安装时间；检查更新；新版本信息与更新日志；立即升级、跳过版本；升级包与历史统计；最近 3 条升级记录 |
+| `/admin/versionmgr/mobile` | 版本总览 | 当前版本 / Build / 安装时间；检查更新；新版本信息与更新日志；立即升级、跳过版本；升级包与历史统计；最近 3 条升级记录；根页导航（回桌面 / 桌面版入口） |
 | `/admin/versionmgr/mobile/packages` | 升级包 | 全部 / 本地上传 / 远程下载筛选；包卡片（版本、Build、大小、来源、状态）；详情（Markdown 更新日志）；单包升级 / 重新执行 / 删除；上传 zip |
 | `/admin/versionmgr/mobile/history` | 升级历史 | 全部 / 成功 / 失败筛选；版本、Build、升级类型、操作人、时间、错误信息；分页加载 |
 | `/admin/versionmgr/mobile/repair` | 版本修复 | 当前版本信息；远程最新版本检查与更新日志；桌面端修复流程说明与入口 |
@@ -397,7 +403,9 @@ GET /admin/versionmgr/api/upgrade/status
 - 升级使用 `POST /api/upgrade` 或 `POST /api/packages/{id}/upgrade`，前端同步等待并每 2.5s 轮询 `/api/upgrade/status`；网络中断时继续轮询，服务恢复后按最终状态刷新，不因请求中断直接判失败。
 - 升级进度使用页面内全屏遮罩，禁止误触关闭；失败展示 `error_message` 并提供关闭。
 - 版本修复涉及逐项勾选差异文件，移动端只提供远程检查与桌面端入口，实际差异勾选、执行、清理仍在桌面端完成，避免手机误操作覆盖系统文件。
-- 在 WebOS 壳内通过 `postMessage({ type: 'webos:title', payload: { title } })` 同步应用标题。
+- 在 WebOS 壳内通过 `WM.shell.navbar(true, 标题)` 声明本页自带 `wm-navbar`，外壳据此隐藏自己的标题栏，避免出现两个页面标题；标题变化用 `WM.shell.title()` 同步。
+- 根页（版本总览）左侧关闭按钮走 `VMG.exit()`：外壳内 `webos:close` 关闭应用，独立访问跳 `/admin/cmspro/webos/mobile`；子页左侧返回用真实 `href` 指向版本总览。
+- 升级包、升级历史、版本修复三页的右侧导航按钮分别为上传、刷新、桌面版入口，均为页面级操作，不下沉到外壳。
 
 ### 8.3 验收要点
 
@@ -417,4 +425,6 @@ GET /admin/versionmgr/api/upgrade/status
 | v1.1.3 | 2026-11-16 | 开发团队 | 修复升级异常中断后任务状态卡死导致无法再次升级：新增「强制升级」能力（`POST /api/upgrade` 支持 `force=1`，跳过活跃任务检查并强制清除残留锁与任务文件），前端遇 60013 弹出「继续等待 / 强制升级」选择框；版本总览更新日志改为 Markdown 渲染并按行截断（当前版本 2 行、新版本提示 1 行），超出显示「查看详情」弹层；新增应用级测试 `UpgradeServiceForceTest` |
 | v1.1.3 | 2026-11-16 | 开发团队 | 升级包列表更新日志改为单行截断显示，操作列新增「详情」按钮，弹层中以 Markdown 渲染展示完整更新信息（含源版本/目标版本/构建号） |
 | v1.1.3 | 2026-11-16 | 开发团队 | 版本修复页更新日志改为 Markdown 渲染并单行截断显示，超出时显示「查看详情」弹层；顺带修正更新日志区块初始即显示的重复 style 属性问题 |
+| v1.1.7 | 2026-12-10 | 开发团队 | 升级前备份与回滚范围收窄为**系统表**（排除 `app_{app_id}_` 应用数据表，框架自身 `app_backups`/`app_dependencies`/`app_operation_logs` 白名单保留），修复自动回滚从未恢复数据库的问题并接入自动/手动回滚；修复 mysqldump 表名反引号、GTID、stderr 混入 SQL 导致备份不可恢复的问题；新增 `POST /api/self-upgrade` 在后台直接升级本应用（禁用→市场升级→启用，防回退保护），仪表盘遇到 `60020` 不再跳转应用管理而是自动升级并继续系统升级（新增错误码 `60021`）；版本判断口径改为取安装记录与磁盘 manifest 较高值；新增应用级测试 `BackupServiceScopeTest`、`SelfUpgradeServiceTest` |
 | v1.1.8 | 2026-12-12 | 开发团队 | 新增移动端适配：`manifest.mobile` 声明、版本总览 / 升级包 / 升级历史 / 版本修复四个移动页；复用现有 API 与 WebOS `wm-*` 组件库；升级进度遮罩与断网续查；版本修复移动端仅做检查与桌面端引导 |
+| v1.1.9 | 2026-12-12 | 开发团队 | 移动端导航按 WebOS 规范分层：总览页补根页 `wm-navbar`（回桌面 / 标题 / 桌面版），子页保持独立导航；接入 `WM.shell.navbar()` 声明自带导航，外壳不再叠加标题栏，消除「升级包」双标题 |

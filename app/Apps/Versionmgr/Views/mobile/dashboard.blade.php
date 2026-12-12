@@ -6,6 +6,16 @@
 @section('pageTitle', '版本管理 · CmsPro')
 @section('appTitle', '版本管理')
 
+@section('navbar')
+    <button type="button" class="wm-navbar__btn" data-vmg-exit aria-label="返回桌面">
+        <svg class="wm-ico" aria-hidden="true"><use href="{{ $icons }}#wm-i-back"/></svg>
+    </button>
+    <div class="wm-navbar__title">版本管理</div>
+    <a class="wm-navbar__btn" href="{{ url('/admin/versionmgr') }}" target="_blank" rel="noopener" aria-label="桌面版">
+        <svg class="wm-ico" aria-hidden="true"><use href="{{ $icons }}#wm-i-monitor"/></svg>
+    </a>
+@endsection
+
 @section('content')
     <section class="vmg-hero" aria-label="当前版本">
         <div class="vmg-hero__glow"></div>
@@ -126,6 +136,11 @@
     <script src="{{ asset('CmsProUi/component/marked/marked.min.js') }}"></script>
     <script>
     (function () {
+        var exitBtn = document.querySelector('[data-vmg-exit]');
+        if (exitBtn) {
+            exitBtn.addEventListener('click', function () { VMG.exit(); });
+        }
+
         var statusPill = document.getElementById('statusPill');
         var updateCard = document.getElementById('updateCard');
         var btnCheck = document.getElementById('btnCheck');
