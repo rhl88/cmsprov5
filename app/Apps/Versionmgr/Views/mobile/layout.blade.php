@@ -11,6 +11,8 @@
     <meta name="format-detection" content="telephone=no">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>@yield('pageTitle', '版本管理')</title>
+    {{-- 外壳主题参数优先：CSS 前应用主题色与浅/深色，避免 iframe 首屏闪烁 --}}
+    <script src="{{ asset('apps/cmspro.webos/js/webos-theme-init.js') }}?v={{ $wmAsset }}"></script>
     <link rel="stylesheet" href="{{ asset('apps/cmspro.webos/css/webos-mobile.css') }}?v={{ $wmAsset }}">
     <style>
         html,body{margin:0;padding:0;min-height:100%;background:#f4f7fa}
@@ -26,20 +28,20 @@
         .vmg-hero{
             position:relative;overflow:hidden;border-radius:20px;padding:17px 18px 16px;
             background:
-                radial-gradient(120% 120% at 100% 0%,rgba(22,186,170,.30),transparent 55%),
+                radial-gradient(120% 120% at 100% 0%,rgba(var(--wm-primary-rgb),.30),transparent 55%),
                 linear-gradient(155deg,#102a43 0%,#0b1c2e 58%,#081624 100%);
             color:#e8f1fb;box-shadow:0 18px 36px -24px rgba(8,22,36,.85),inset 0 1px 0 rgba(255,255,255,.08);
         }
         .vmg-hero__glow{position:absolute;right:-54px;top:-64px;width:190px;height:190px;border-radius:50%;
-            background:radial-gradient(circle,rgba(45,212,191,.34),rgba(45,212,191,0) 68%);pointer-events:none}
+            background:radial-gradient(circle,rgba(var(--wm-primary-rgb),.34),rgba(var(--wm-primary-rgb),0) 68%);pointer-events:none}
         .vmg-hero__grid{position:absolute;inset:0;opacity:.16;pointer-events:none;
             background-image:linear-gradient(rgba(255,255,255,.10) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.10) 1px,transparent 1px);
             background-size:26px 26px;mask-image:linear-gradient(180deg,rgba(0,0,0,.7),transparent 78%)}
         .vmg-hero__top{position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px}
         .vmg-hero__brand{display:flex;align-items:center;gap:7px;font-size:10.5px;letter-spacing:.12em;color:rgba(226,240,255,.55)}
-        .vmg-hero__brand svg{width:15px;height:15px;color:#5eead4}
+        .vmg-hero__brand svg{width:15px;height:15px;color:var(--wm-primary-soft)}
         .vmg-hero__ver{position:relative;display:flex;align-items:baseline;gap:2px;margin-top:15px;line-height:1;letter-spacing:-.035em}
-        .vmg-hero__ver em{font-style:normal;font-size:15px;font-weight:500;color:#5eead4;margin-right:2px;transform:translateY(-8px)}
+        .vmg-hero__ver em{font-style:normal;font-size:15px;font-weight:500;color:var(--wm-primary-soft);margin-right:2px;transform:translateY(-8px)}
         .vmg-hero__ver b{font-size:46px;font-weight:650;font-variant-numeric:tabular-nums}
         .vmg-hero__meta{position:relative;margin-top:9px;font-size:11px;color:rgba(214,232,248,.58);font-variant-numeric:tabular-nums}
         .vmg-hero__meta span+span::before{content:"·";margin:0 6px;opacity:.55}
@@ -199,6 +201,26 @@
         .vmg-foot a{color:#94a3b8;text-decoration:none}
         .vmg-skeleton{height:64px;margin-top:10px;border-radius:14px;
             background:linear-gradient(90deg,#eef2f7 25%,#f8fbfd 37%,#eef2f7 63%);background-size:400% 100%;animation:wm-shimmer 1.4s ease infinite}
+
+        /* 深色：跟随 WebOS 外壳（webos-theme-init.js 写入 data-wm-scheme） */
+        html[data-wm-scheme="dark"],html[data-wm-scheme="dark"] body{background:var(--wm-canvas);color:var(--wm-ink)}
+        html[data-wm-scheme="dark"] .vmg-update{background:linear-gradient(180deg,#1d2432,#101a2a);border-color:#3b2c1d}
+        html[data-wm-scheme="dark"] .vmg-pkg,
+        html[data-wm-scheme="dark"] .vmg-hist__card,
+        html[data-wm-scheme="dark"] .vmg-progress__card{background:var(--wm-paper);border-color:var(--wm-line);color:var(--wm-ink)}
+        html[data-wm-scheme="dark"] .vmg-update__path,
+        html[data-wm-scheme="dark"] .vmg-file,
+        html[data-wm-scheme="dark"] .vmg-progress__step,
+        html[data-wm-scheme="dark"] .vmg-md code{background:var(--wm-line-2);border-color:var(--wm-line);color:var(--wm-ink-2)}
+        html[data-wm-scheme="dark"] .vmg-drop{background:var(--wm-line-2);border-color:var(--wm-line);color:var(--wm-ink-2)}
+        html[data-wm-scheme="dark"] .vmg-note{background:#2a2116;border-color:#4a351d;color:#fcd34d}
+        html[data-wm-scheme="dark"] .vmg-update__warn{color:#fbbf24}
+        html[data-wm-scheme="dark"] .vmg-md::after{background:linear-gradient(180deg,rgba(16,26,42,0),var(--wm-paper))}
+        html[data-wm-scheme="dark"] .vmg-pkg__foot{border-top-color:var(--wm-line-2)}
+        html[data-wm-scheme="dark"] .vmg-bar{background:var(--wm-line-2)}
+        html[data-wm-scheme="dark"] .vmg-skeleton{background:linear-gradient(90deg,#182235 25%,#223049 37%,#182235 63%);background-size:400% 100%}
+        html[data-wm-scheme="dark"] .vmg-foot{color:var(--wm-muted)}
+        html[data-wm-scheme="dark"] .vmg-foot a{color:var(--wm-ink-3)}
     </style>
     @yield('head')
 </head>
