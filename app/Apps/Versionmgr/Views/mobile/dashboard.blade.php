@@ -172,6 +172,14 @@
             lastCheck = null;
         }
 
+        // 主屏「新」角标同步（2.3.81）：外壳以版本检查结果为准，页内检查/跳过/升级后即时同步，
+        // 避免主屏仍挂着过期的「新」提示
+        function syncShellBadge(hasUpdate) {
+            if (window.WM && WM.shell && typeof WM.shell.post === 'function') {
+                WM.shell.post('webos:version-badge', { hasUpdate: !!hasUpdate });
+            }
+        }
+
         function check(silent) {
             if (!silent) {
                 btnCheck.disabled = true;
@@ -181,13 +189,16 @@
                 var data = res.data || {};
                 if (data.has_update && !data.is_skipped) {
                     renderUpdate(data);
+                    syncShellBadge(true);
                     if (!silent) { VMG.toast('发现新版本 v' + data.latest_version); }
                 } else if (data.has_update && data.is_skipped) {
                     clearUpdate();
+                    syncShellBadge(false);
                     setStatus('已跳过 v' + data.latest_version);
                     if (!silent) { VMG.toast('该版本已跳过，可到升级管理手动升级'); }
                 } else {
                     clearUpdate();
+                    syncShellBadge(false);
                     setStatus('已是最新版本');
                     if (!silent) { VMG.toast('当前已是最新版本'); }
                 }
@@ -272,6 +283,7 @@
                 if (!ok) { return; }
                 VMG.api('/skip', { method: 'POST', json: { version: version, build: build } }).then(function () {
                     clearUpdate();
+                    syncShellBadge(false);
                     setStatus('已跳过 v' + version);
                     VMG.toast('已跳过 v' + version);
                 }).catch(function (error) { VMG.toast(error.message); });
