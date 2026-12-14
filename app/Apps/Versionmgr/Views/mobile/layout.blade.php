@@ -1,6 +1,7 @@
 @php
     $icons = asset('apps/cmspro.webos/images/webos-mobile-icons.svg');
-    $wmAsset = '1.2.0';
+    /* 外壳运行时版本取文件 mtime：外壳修复后所有已适配应用立即拿到新脚本，不被浏览器缓存挡住 */
+    $wmAsset = (string) (@filemtime(base_path('public/apps/cmspro.webos/js/webos-mobile.js')) ?: '2.3.85');
 @endphp
 <!DOCTYPE html>
 <html lang="zh-CN">
