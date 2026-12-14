@@ -47,7 +47,7 @@ class ConfigItemSeeder extends Seeder
             ['group_code' => 'security', 'name' => '登录验证码', 'code' => 'login_captcha', 'value' => '1', 'type' => 'switch', 'options' => null, 'tips' => '开启后登录时需要输入验证码', 'sort' => 0],
             ['group_code' => 'security', 'name' => '登录失败锁定次数', 'code' => 'login_lock_attempts', 'value' => '5', 'type' => 'number', 'options' => null, 'tips' => '连续登录失败达到该次数后锁定账号', 'sort' => 1],
             ['group_code' => 'security', 'name' => '锁定时长(分钟)', 'code' => 'login_lock_duration', 'value' => '30', 'type' => 'number', 'options' => null, 'tips' => '账号锁定后的持续时间', 'sort' => 2],
-            ['group_code' => 'security', 'name' => '会话超时(分钟)', 'code' => 'session_lifetime', 'value' => '0', 'type' => 'select', 'options' => [
+            ['group_code' => 'security', 'name' => '会话超时(分钟)', 'code' => 'session_lifetime', 'value' => '480', 'type' => 'select', 'options' => [
                 ['label' => '30分钟', 'value' => '30'],
                 ['label' => '60分钟', 'value' => '60'],
                 ['label' => '2小时', 'value' => '120'],
