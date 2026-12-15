@@ -8,7 +8,6 @@ use App\Http\Middleware\SubdomainSession;
 use App\Http\Responses\ApiResponse;
 use App\Models\AppModel;
 use App\Services\AppCircuitBreaker;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
@@ -135,16 +134,9 @@ return Application::configure(basePath: dirname(__DIR__))
             );
         });
 
-        $exceptions->render(function (AuthorizationException $e, $request) {
-            if ($request->expectsJson()) {
-                return response()->json(
-                    ApiResponse::error(40101, '无访问权限'),
-                    403
-                );
-            }
-
-            return response()->view('errors.403', [], 403);
-        });
+        // 说明：不在此处注册 AuthorizationException 的渲染回调。prepareException() 会先把它
+        // 转成 AccessDeniedHttpException，类型匹配的回调收不到原异常；403 统一由下面的
+        // HttpException 回调（$e->getStatusCode() === 403）处理。
 
         $exceptions->render(function (ModelNotFoundException $e, $request) {
             if ($request->expectsJson()) {
@@ -227,8 +219,25 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->view('errors.404', [], 404);
         });
 
-        // CSRF Token 过期或失效（Laravel prepareException 会将 TokenMismatchException 转为 HttpException(419)）
+        // 403 权限不足 / 419 CSRF 过期。
+        // 403 必须在本回调处理：Laravel 的 prepareException() 会在进入 render 回调之前，
+        // 把 AuthorizationException 转换为 Symfony 的 AccessDeniedHttpException（HttpException 子类），
+        // 因此「类型为 AuthorizationException」的回调永远匹配不到；而下方 Throwable 兜底又会把
+        // 未匹配的 HttpException 统一渲染成 500 —— abort(403)、$this->authorize()、Gate::authorize()、
+        // can: 中间件与 FormRequest 鉴权失败都会因此退化成 500。
         $exceptions->render(function (HttpException $e, $request) {
+            if ($e->getStatusCode() === 403) {
+                if ($request->expectsJson()) {
+                    return response()->json(
+                        ApiResponse::error(40101, '无访问权限'),
+                        403
+                    );
+                }
+
+                return response()->view('errors.403', [], 403);
+            }
+
+            // CSRF Token 过期或失效（prepareException 会将 TokenMismatchException 转为 HttpException(419)）
             if ($e->getStatusCode() !== 419) {
                 return;
             }
