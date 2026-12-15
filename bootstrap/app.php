@@ -219,43 +219,80 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->view('errors.404', [], 404);
         });
 
-        // 403 权限不足 / 419 CSRF 过期。
+        // 403 权限不足 / 419 CSRF 过期 / 其余 4xx。
         // 403 必须在本回调处理：Laravel 的 prepareException() 会在进入 render 回调之前，
         // 把 AuthorizationException 转换为 Symfony 的 AccessDeniedHttpException（HttpException 子类），
         // 因此「类型为 AuthorizationException」的回调永远匹配不到；而下方 Throwable 兜底又会把
         // 未匹配的 HttpException 统一渲染成 500 —— abort(403)、$this->authorize()、Gate::authorize()、
         // can: 中间件与 FormRequest 鉴权失败都会因此退化成 500。
+        // 同理 abort(400/404/405/429) 也会被吞成 500，故在本回调按状态码给出响应；
+        // 5xx 与未列出的状态码仍交给 Throwable 兜底，保持 500 语义不变。
         $exceptions->render(function (HttpException $e, $request) {
-            if ($e->getStatusCode() === 403) {
+            $status = $e->getStatusCode();
+
+            if ($status === 403) {
                 if ($request->expectsJson()) {
                     return response()->json(
                         ApiResponse::error(40101, '无访问权限'),
-                        403
+                        403,
+                        $e->getHeaders()
                     );
                 }
 
-                return response()->view('errors.403', [], 403);
+                return response()->view('errors.403', [], 403)->withHeaders($e->getHeaders());
             }
 
             // CSRF Token 过期或失效（prepareException 会将 TokenMismatchException 转为 HttpException(419)）
-            if ($e->getStatusCode() !== 419) {
+            if ($status === 419) {
+                if ($request->expectsJson()) {
+                    return response()->json(
+                        ApiResponse::error(41901, '页面已过期，请刷新后重试'),
+                        419,
+                        $e->getHeaders()
+                    );
+                }
+
+                // 登录页 CSRF 过期时直接重定向到登录路由，确保获取新 session 和 token
+                if ($request->is('admin/login') || $request->is('user/login')) {
+                    $route = $request->is('user/login') ? '/user/login' : '/admin/login';
+                    return redirect($route)->with('error', '页面已过期，请刷新后重试');
+                }
+
+                return redirect()->back()->with('error', '页面已过期，请刷新后重试');
+            }
+
+            $messages = [
+                400 => '请求不合法',
+                404 => '请求的资源不存在',
+                405 => '请求方法不被允许',
+                429 => '请求过于频繁，请稍后再试',
+            ];
+
+            if (! isset($messages[$status])) {
                 return;
             }
 
+            // 错误码沿用 status * 100 + 1 的既有约定：40401、41901、50001
             if ($request->expectsJson()) {
                 return response()->json(
-                    ApiResponse::error(41901, '页面已过期，请刷新后重试'),
-                    419
+                    ApiResponse::error($status * 100 + 1, $messages[$status]),
+                    $status,
+                    $e->getHeaders()
                 );
             }
 
-            // 登录页 CSRF 过期时直接重定向到登录路由，确保获取新 session 和 token
-            if ($request->is('admin/login') || $request->is('user/login')) {
-                $route = $request->is('user/login') ? '/user/login' : '/admin/login';
-                return redirect($route)->with('error', '页面已过期，请刷新后重试');
+            if ($status === 404) {
+                return response()->view('errors.404', [], 404)->withHeaders($e->getHeaders());
             }
 
-            return redirect()->back()->with('error', '页面已过期，请刷新后重试');
+            // 400 / 405 / 429 项目内没有专属页面，优先用框架自带视图（vendor 内含 429），
+            // 都没有时退化为纯文本，避免再次被兜底成 500
+            $frameworkView = "errors::{$status}";
+            if (view()->exists($frameworkView)) {
+                return response()->view($frameworkView, ['exception' => $e], $status)->withHeaders($e->getHeaders());
+            }
+
+            return response($messages[$status], $status)->withHeaders($e->getHeaders());
         });
 
         $exceptions->render(function (Throwable $e, $request) {
