@@ -197,12 +197,17 @@
             });
 
             function buildTree(menus, selectedIds) {
+                // 分配菜单只针对后台终端菜单（terminal_type=admin），前端兜底过滤一次
+                menus = (menus || []).filter(function(m) {
+                    return !m.terminal_type || m.terminal_type === 'admin';
+                });
+                selectedIds = (selectedIds || []).map(function(id) { return Number(id); });
                 function getChildren(parentId) {
                     return menus.filter(function(m) { return (m.parent_id || 0) == parentId; });
                 }
 
                 function renderNode(item) {
-                    var isChecked = selectedIds.indexOf(item.id) > -1 ? ' checked' : '';
+                    var isChecked = selectedIds.indexOf(Number(item.id)) > -1 ? ' checked' : '';
                     var children = getChildren(item.id);
                     var html = '<div class="menu-item">';
                     // 有子级的节点显示 +/- 切换图标；叶子节点用占位图标保持复选框对齐

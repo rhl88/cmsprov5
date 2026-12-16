@@ -14,6 +14,54 @@ use Illuminate\Support\Facades\DB;
 
 class RoleService
 {
+    /** 新角色默认必须勾选的后台菜单路径：首页、我的账号（对应后台终端 /admin/dashboard、/admin/account）。 */
+    private const DEFAULT_MENU_PATHS = ['/admin/dashboard', '/admin/account'];
+
+    /** 只允许分配后台终端菜单：admin 或历史兼容的 NULL（与后台侧边栏 menus() 口径一致）。 */
+    private function adminMenuQuery()
+    {
+        return AdminMenu::query()->where(function ($query) {
+            $query->where('terminal_type', 'admin')->orWhereNull('terminal_type');
+        });
+    }
+
+    /** 默认必须分配的后台菜单 ID（含父级目录，保证后台首页与我的账号始终可用）。 */
+    protected function defaultMenuIds(): array
+    {
+        $menus = $this->adminMenuQuery()->orderBy('sort', 'asc')->get(['id', 'parent_id', 'path']);
+        $byId = $menus->keyBy('id');
+        $selected = [];
+
+        foreach ($menus as $menu) {
+            if (! in_array((string) $menu->path, self::DEFAULT_MENU_PATHS, true)) {
+                continue;
+            }
+            $selected[(int) $menu->id] = true;
+            $parentId = (int) $menu->parent_id;
+            $guard = 0;
+            while ($parentId > 0 && $guard++ < 100) {
+                $selected[$parentId] = true;
+                $parent = $byId->get($parentId);
+                if (! $parent) {
+                    break;
+                }
+                $parentId = (int) $parent->parent_id;
+            }
+        }
+
+        return array_map('intval', array_keys($selected));
+    }
+
+    /** 过滤出合法的后台菜单 ID，并始终并入必须菜单（首页、我的账号及其父级）。 */
+    protected function normalizeRoleMenuIds(array $menuIds): array
+    {
+        $menuIds = array_map('intval', $menuIds);
+        $validIds = $this->adminMenuQuery()->whereIn('id', $menuIds)->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $requiredIds = $this->defaultMenuIds();
+
+        return array_values(array_unique(array_merge($validIds, $requiredIds)));
+    }
+
     public function index(array $params, ?AdminUser $user = null)
     {
         $query = AdminRole::query();
@@ -264,8 +312,10 @@ class RoleService
             $role->permissions()->sync($data['permission_ids']);
         }
 
-        if (isset($data['menu_ids']) && ! empty($data['menu_ids'])) {
-            $role->menus()->sync($data['menu_ids']);
+        $menuIds = isset($data['menu_ids']) ? (array) $data['menu_ids'] : [];
+        $menuIds = $this->normalizeRoleMenuIds($menuIds);
+        if (! empty($menuIds)) {
+            $role->menus()->sync($menuIds);
         }
 
         $this->clearRoleUsersPermissionCache($role->id);
@@ -313,7 +363,7 @@ class RoleService
         }
 
         if (isset($data['menu_ids'])) {
-            $role->menus()->sync($data['menu_ids']);
+            $role->menus()->sync($this->normalizeRoleMenuIds((array) $data['menu_ids']));
         }
 
         $this->clearRoleUsersPermissionCache($id);
@@ -511,7 +561,13 @@ class RoleService
             return ApiResponse::error(40302, '角色不存在');
         }
 
-        $menuIds = $role->menus()->pluck('admin_menus.id')->toArray();
+        $validAdminMenuIds = $this->adminMenuQuery()->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $requiredMenuIds = $this->defaultMenuIds();
+        // 只保留后台终端菜单，并始终包含「首页 / 我的账号」必须菜单
+        $menuIds = array_values(array_unique(array_merge(
+            array_intersect(array_map('intval', $role->menus()->pluck('admin_menus.id')->all()), $validAdminMenuIds),
+            $requiredMenuIds
+        )));
 
         // 判断是否为编辑自身角色（非超权时禁止编辑自己所属角色的菜单）
         $isOwnRole = $user && ! $this->isSuperPrivileged($user) && $user->roles->contains('id', $role->id);
@@ -519,7 +575,7 @@ class RoleService
         // 如果是自身角色，无论 parent_id 是多少，都返回数据 + is_own_role=true
         // 前端会显示遮罩提示，而不是直接报错
         if ($isOwnRole) {
-            $allMenus = AdminMenu::orderBy('sort', 'asc')->get();
+            $allMenus = $this->adminMenuQuery()->orderBy('sort', 'asc')->get();
 
             return ApiResponse::success([
                 'all_menus' => $allMenus,
@@ -528,9 +584,9 @@ class RoleService
             ]);
         }
 
-        // 超权账号：返回全部菜单
+        // 超权账号：返回全部后台菜单
         if ($user && $this->isSuperPrivileged($user)) {
-            $allMenus = AdminMenu::orderBy('sort', 'asc')->get();
+            $allMenus = $this->adminMenuQuery()->orderBy('sort', 'asc')->get();
 
             return ApiResponse::success([
                 'all_menus' => $allMenus,
@@ -550,9 +606,10 @@ class RoleService
             return ApiResponse::error(40303, '无权查看顶级角色的菜单');
         }
 
-        // 只返回父角色拥有的菜单作为可勾选列表
+        // 只返回父角色拥有的后台菜单作为可勾选列表，并保证必须菜单可见
         $parentMenuIds = $this->getRoleMenuIds($role->parent_id);
-        $allMenus = AdminMenu::whereIn('id', $parentMenuIds)
+        $allMenus = $this->adminMenuQuery()
+            ->whereIn('id', array_values(array_unique(array_merge($parentMenuIds, $requiredMenuIds))))
             ->orderBy('sort', 'asc')
             ->get();
 
@@ -578,6 +635,11 @@ class RoleService
             return ApiResponse::error(40302, '角色不存在');
         }
 
+        $requestedIds = $this->adminMenuQuery()->whereIn('id', array_map('intval', $menuIds))->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $requiredMenuIds = $this->defaultMenuIds();
+        // 必须菜单（首页 / 我的账号）始终保留，其余按提交内容校验父角色与操作者范围
+        $checkIds = array_values(array_diff($requestedIds, $requiredMenuIds));
+
         // 非超权：走完整校验
         if ($user && ! $this->isSuperPrivileged($user)) {
             // ① 禁止编辑自身角色的菜单
@@ -598,7 +660,7 @@ class RoleService
 
             // ④ 分配的菜单不能超过父角色拥有的
             $parentMenuIds = $this->getRoleMenuIds($role->parent_id);
-            $exceeded = array_diff($menuIds, $parentMenuIds);
+            $exceeded = array_diff($checkIds, $parentMenuIds);
             if (! empty($exceeded)) {
                 return ApiResponse::error(40303, '分配的菜单超出了父角色的菜单范围');
             }
@@ -609,13 +671,13 @@ class RoleService
                 $operatorMenuIds = array_merge($operatorMenuIds, $this->getRoleMenuIds($ur->id));
             }
             $operatorMenuIds = array_unique($operatorMenuIds);
-            $exceededOp = array_diff($menuIds, $operatorMenuIds);
+            $exceededOp = array_diff($checkIds, $operatorMenuIds);
             if (! empty($exceededOp)) {
                 return ApiResponse::error(40303, '您自身没有这些菜单，无法分配');
             }
         }
 
-        $role->menus()->sync($menuIds);
+        $role->menus()->sync(array_values(array_unique(array_merge($requestedIds, $requiredMenuIds))));
 
         $this->clearRoleUsersPermissionCache($id);
 
