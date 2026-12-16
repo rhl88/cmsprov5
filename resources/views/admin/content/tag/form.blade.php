@@ -2,6 +2,7 @@
 <html>
 <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>标签表单</title>
     <link rel="stylesheet" href="{{ asset('CmsProUi/component/pear/css/pear.css') }}">
     <link rel="stylesheet" href="{{ asset('CmsProUi/font-awesome/4.7.0/css/font-awesome.min.css') }}">
@@ -10,44 +11,78 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
 </head>
 <style>
+    html, body {
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+    }
+    *, *::before, *::after {
+        box-sizing: border-box;
+    }
+    .layui-form {
+        height: 100%;
+    }
+    /* 内容区：总高度减去底部按钮栏高度，内容超出时自身滚动 */
+    .layui-form > .layui-row {
+        height: calc(100vh - 52px);
+        overflow-y: auto;
+        padding: 15px;
+        margin: 0;
+    }
     .layui-form-label { padding: 9px 4px; width: unset; }
     .layui-input, .layui-textarea { width: 95%; }
+    /* 底部按钮栏：固定 52px 高度，始终贴底不参与滚动，按钮居右 */
+    .bottom {
+        height: 52px;
+        background: #fff;
+        border-top: 1px solid #e6e6e6;
+        text-align: right;
+    }
+    .bottom .button-container {
+        display: inline-block;
+    }
+    .bottom .button-container button {
+        margin-left: 10px;
+    }
 </style>
 
 <body>
-    <form class="layui-form" action="" style="padding: 10px;">
+    <form class="layui-form" action="">
         <input type="hidden" id="id" name="id" value="">
-        <div class="layui-form-item">
-            <label class="layui-form-label">标签类型</label>
-            <div class="layui-input-block">
-                <select id="type" name="type" lay-verify="required" lay-reqText="请选择标签类型">
-                    <option value="channel">渠道</option>
-                    <option value="recommend">推荐位</option>
-                </select>
+        <div class="layui-row">
+            <div class="layui-form-item">
+                <label class="layui-form-label">标签类型</label>
+                <div class="layui-input-block">
+                    <select id="type" name="type" lay-verify="required" lay-reqText="请选择标签类型">
+                        <option value="channel">渠道</option>
+                        <option value="recommend">推荐位</option>
+                    </select>
+                </div>
             </div>
-        </div>
-        <div class="layui-form-item">
-            <label class="layui-form-label">标签名称</label>
-            <div class="layui-input-block">
-                <input type="text" id="name" name="name" lay-verify="required" lay-reqText="标签名称不能为空" placeholder="请输入标签名称" class="layui-input" autocomplete="off">
+            <div class="layui-form-item">
+                <label class="layui-form-label">标签名称</label>
+                <div class="layui-input-block">
+                    <input type="text" id="name" name="name" lay-verify="required" lay-reqText="标签名称不能为空" placeholder="请输入标签名称" class="layui-input" autocomplete="off">
+                </div>
             </div>
-        </div>
-        <div class="layui-form-item">
-            <label class="layui-form-label">说明</label>
-            <div class="layui-input-block">
-                <textarea id="description" name="description" placeholder="标签说明（可选）" class="layui-textarea"></textarea>
+            <div class="layui-form-item">
+                <label class="layui-form-label">说明</label>
+                <div class="layui-input-block">
+                    <textarea id="description" name="description" placeholder="标签说明（可选）" class="layui-textarea"></textarea>
+                </div>
             </div>
-        </div>
-        <div class="layui-form-item">
-            <label class="layui-form-label">状态</label>
-            <div class="layui-input-block">
-                <input type="checkbox" id="status" name="status" lay-skin="switch" lay-text="正常|禁用" checked>
+            <div class="layui-form-item">
+                <label class="layui-form-label">状态</label>
+                <div class="layui-input-block">
+                    <input type="checkbox" id="status" name="status" lay-skin="switch" lay-text="正常|禁用" checked>
+                </div>
             </div>
-        </div>
-        <div class="layui-form-item">
-            <label class="layui-form-label">排序</label>
-            <div class="layui-input-block">
-                <input type="number" id="sort" name="sort" value="0" placeholder="数字越小越靠前" class="layui-input" autocomplete="off">
+            <div class="layui-form-item">
+                <label class="layui-form-label">排序</label>
+                <div class="layui-input-block">
+                    <input type="number" id="sort" name="sort" value="0" placeholder="数字越小越靠前" class="layui-input" autocomplete="off">
+                </div>
             </div>
         </div>
         <div class="bottom">
