@@ -22,6 +22,7 @@ class AdminPermissionSeeder extends Seeder
 
             ['module' => 'role', 'code' => 'admin.role.index', 'name' => '查看角色列表', 'app_id' => null],
             ['module' => 'role', 'code' => 'admin.role.store', 'name' => '新增角色', 'app_id' => null],
+            ['module' => 'role', 'code' => 'admin.role.copy', 'name' => '复制角色', 'app_id' => null],
             ['module' => 'role', 'code' => 'admin.role.show', 'name' => '查看角色详情', 'app_id' => null],
             ['module' => 'role', 'code' => 'admin.role.update', 'name' => '更新角色', 'app_id' => null],
             ['module' => 'role', 'code' => 'admin.role.destroy', 'name' => '删除角色', 'app_id' => null],

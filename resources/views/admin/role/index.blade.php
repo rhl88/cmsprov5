@@ -195,6 +195,7 @@
                     { title: '编辑', id: 'edit', permission: 'admin.role.update' },
                     { title: '分配权限', id: 'permission', permission: 'admin.role.permissions.update' },
                     { title: '分配菜单', id: 'menu', permission: 'admin.role.menus.update' },
+                    { title: '复制', id: 'copy', permission: 'admin.role.copy' },
                     { title: '删除', id: 'del', permission: 'admin.role.destroy' }
                 ];
                 // 根据权限过滤菜单项
@@ -216,6 +217,8 @@
                             window.assignPermission(obj);
                         } else if (menudata.id === 'menu') {
                             window.assignMenu(obj);
+                        } else if (menudata.id === 'copy') {
+                            window.copyRole(obj);
                         } else if (menudata.id === 'del') {
                             window.remove(obj);
                         }
@@ -261,6 +264,64 @@
                 shade: 0.1,
                 area: ['500px', '80%'],
                 content: '/admin/role/menus?id=' + obj.data.id
+            });
+        };
+
+        window.copyRole = function(obj) {
+            var source = obj.data;
+            var html = '<div style="padding:18px 24px 6px;">'
+                + '<div class="layui-form-item"><label class="layui-form-label" style="width:80px;">角色名称</label>'
+                + '<div class="layui-input-block" style="margin-left:110px;"><input type="text" id="copy-role-name" class="layui-input" placeholder="请输入角色名称"></div></div>'
+                + '<div class="layui-form-item"><label class="layui-form-label" style="width:80px;">角色代码</label>'
+                + '<div class="layui-input-block" style="margin-left:110px;"><input type="text" id="copy-role-code" class="layui-input" placeholder="请输入角色代码"></div></div>'
+                + '</div>';
+            layer.open({
+                type: 1,
+                title: '复制角色：' + source.name,
+                shade: 0.1,
+                area: ['520px', '260px'],
+                content: html,
+                btn: ['确定', '取消'],
+                success: function() {
+                    $('#copy-role-name').val(source.name + '-副本');
+                    $('#copy-role-code').val(source.code + '_copy');
+                },
+                yes: function(index) {
+                    var name = $.trim($('#copy-role-name').val());
+                    var code = $.trim($('#copy-role-code').val());
+                    if (!name) {
+                        layer.msg('角色名称不能为空', { icon: 2, time: 1500 });
+                        return;
+                    }
+                    if (!code) {
+                        layer.msg('角色代码不能为空', { icon: 2, time: 1500 });
+                        return;
+                    }
+                    var loading = layer.load();
+                    $.ajax({
+                        url: '/api/admin/roles/' + source.id + '/copy',
+                        type: 'POST',
+                        dataType: 'json',
+                        contentType: 'application/json',
+                        data: JSON.stringify({ name: name, code: code }),
+                        success: function(res) {
+                            layer.close(loading);
+                            if (res.code === 0) {
+                                layer.close(index);
+                                layer.msg('复制成功', { icon: 1, time: 1000 }, function() {
+                                    table.reload('role-table');
+                                });
+                            } else {
+                                layer.msg(res.message || '复制失败', { icon: 2, time: 1800 });
+                            }
+                        },
+                        error: function(xhr) {
+                            layer.close(loading);
+                            var msg = xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : '请求失败';
+                            layer.msg(msg, { icon: 2, time: 1800 });
+                        }
+                    });
+                }
             });
         };
 

@@ -51,6 +51,30 @@ class RoleController extends Controller
         return response()->json($result);
     }
 
+    public function copy(Request $request, $id)
+    {
+        $request->validate([
+            'name' => 'required|string|max:50',
+            'code' => 'required|string|max:50|unique:admin_roles,code',
+        ], [], [
+            'name' => '角色名称',
+            'code' => '角色代码',
+        ]);
+
+        $result = $this->roleService->copy((int) $id, [
+            'name' => $request->input('name'),
+            'code' => $request->input('code'),
+        ], $request->user('admin'));
+
+        if (isset($result['code']) && $result['code'] !== 0) {
+            return response()->json($result);
+        }
+
+        $result['data'] = new RoleResource($result['data']);
+
+        return response()->json($result);
+    }
+
     public function show($id)
     {
         $result = $this->roleService->show($id);

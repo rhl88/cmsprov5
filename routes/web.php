@@ -271,6 +271,7 @@ Route::prefix('api/admin')->middleware(['auth:admin', 'permission', 'operation_l
         Route::get('tree', 'tree');
         Route::get('all', 'all');
         Route::post('/', 'store');
+        Route::post('{id}/copy', 'copy');
         Route::get('{id}', 'show');
         Route::put('{id}', 'update');
         Route::delete('{id}', 'destroy');

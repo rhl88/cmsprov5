@@ -326,6 +326,89 @@ class RoleService
         return ApiResponse::success($role, '创建成功');
     }
 
+    /**
+     * 复制角色：复制角色基础信息、权限与菜单，使用新的角色名称和代码。
+     */
+    public function copy(int $id, array $data, ?AdminUser $user = null)
+    {
+        $source = AdminRole::find($id);
+        if (! $source) {
+            return ApiResponse::error(40302, '角色不存在');
+        }
+
+        if (AdminRole::where('code', $data['code'])->exists()) {
+            return ApiResponse::error(40303, '角色代码已存在');
+        }
+
+        $permissionIds = $source->permissions()->pluck('admin_permissions.id')->map(fn ($pid) => (int) $pid)->all();
+        $menuIds = $this->normalizeRoleMenuIds($source->menus()->pluck('admin_menus.id')->all());
+        $requiredMenuIds = $this->defaultMenuIds();
+        $checkMenuIds = array_values(array_diff($menuIds, $requiredMenuIds));
+
+        if ($user && ! $this->isSuperPrivileged($user)) {
+            $manageableIds = $this->getManageableRoleIds($user);
+            if (! in_array($source->id, $manageableIds)) {
+                return ApiResponse::error(40303, '无权复制该角色');
+            }
+            if ($user->roles->contains('id', $source->id)) {
+                return ApiResponse::error(40303, '不允许复制自己所在角色');
+            }
+            if ((int) $source->parent_id === 0) {
+                return ApiResponse::error(40303, '无权复制顶级角色');
+            }
+            if (! in_array((int) $source->parent_id, $manageableIds)) {
+                return ApiResponse::error(40303, '无权在该角色所属分支下创建角色');
+            }
+
+            $parentPermissionIds = $this->getRolePermissionIds((int) $source->parent_id);
+            if (! empty(array_diff($permissionIds, $parentPermissionIds))) {
+                return ApiResponse::error(40303, '复制的权限超出了父角色的权限范围');
+            }
+            $parentMenuIds = $this->getRoleMenuIds((int) $source->parent_id);
+            if (! empty(array_diff($checkMenuIds, $parentMenuIds))) {
+                return ApiResponse::error(40303, '复制的菜单超出了父角色的菜单范围');
+            }
+
+            $operatorPermissionIds = [];
+            $operatorMenuIds = [];
+            foreach ($user->roles as $ur) {
+                $operatorPermissionIds = array_merge($operatorPermissionIds, $this->getRolePermissionIds($ur->id));
+                $operatorMenuIds = array_merge($operatorMenuIds, $this->getRoleMenuIds($ur->id));
+            }
+            if (! empty(array_diff($permissionIds, array_unique($operatorPermissionIds)))) {
+                return ApiResponse::error(40303, '您自身没有这些权限，无法复制');
+            }
+            if (! empty(array_diff($checkMenuIds, array_unique($operatorMenuIds)))) {
+                return ApiResponse::error(40303, '您自身没有这些菜单，无法复制');
+            }
+        }
+
+        $newRole = DB::transaction(function () use ($source, $data, $permissionIds, $menuIds) {
+            $role = AdminRole::create([
+                'name' => $data['name'],
+                'code' => $data['code'],
+                'description' => $source->description ?? '',
+                'parent_id' => (int) $source->parent_id,
+                'sort' => (int) $source->sort,
+                'status' => (int) $source->status->value,
+            ]);
+
+            if (! empty($permissionIds)) {
+                $role->permissions()->sync($permissionIds);
+            }
+            if (! empty($menuIds)) {
+                $role->menus()->sync($menuIds);
+            }
+
+            return $role;
+        });
+
+        $this->clearRoleUsersPermissionCache($newRole->id);
+        $this->hookManager()->doAction('role.after_create', $newRole);
+
+        return ApiResponse::success($newRole, '复制成功');
+    }
+
     public function show(int $id)
     {
         $role = AdminRole::with(['permissions', 'menus'])->find($id);
