@@ -22,7 +22,7 @@
         .cover-preview-item .cover-item-remove { position: absolute; top: -7px; right: -7px; width: 16px; height: 16px; line-height: 16px; text-align: center; background: #ff5722; color: #fff; border-radius: 50%; font-size: 12px; cursor: pointer; }
         .cover-preview-item .cover-item-remove .layui-icon { font-size: 12px; }
         .cover-upload-column .cover-url-input { width: 100%; }
-        .cover-upload-actions { display: flex; gap: 8px; }
+        .cover-upload-actions { display: flex; flex-wrap: wrap; gap: 8px; }
         .tox .tox-dialog { z-index: 10000 !important; }
         .tox .tox-dialog-wrap { z-index: 20000 !important; }
         .form-actions { margin-top: 20px; padding-top: 15px; border-top: 1px solid #e6e6e6; text-align: center; }
@@ -302,9 +302,11 @@
                             + '<div class="cover-upload-column">'
                             + '<input type="text" id="coverUrlInput" class="layui-input cover-url-input" placeholder="可手动填写图片地址，回车追加" autocomplete="off">'
                             + '<div class="cover-upload-actions">'
-                            + '<button type="button" class="layui-btn layui-btn-sm" id="chooseCoverBtn"><i class="layui-icon layui-icon-upload"></i> 选择图片</button>'
+                            + '<button type="button" class="layui-btn layui-btn-sm" id="uploadCoverBtn"><i class="layui-icon layui-icon-upload"></i> 上传图片</button>'
+                            + '<button type="button" class="layui-btn layui-btn-sm" id="chooseCoverBtn"><i class="layui-icon layui-icon-picture"></i> 选择图片</button>'
                             + '<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" id="removeCoverBtn" style="display:none;"><i class="layui-icon layui-icon-delete"></i> 清空</button>'
                             + '</div></div>'
+                            + '<input type="file" id="coverFileInput" accept="image/*" style="display:none;">'
                             + '</div></div></div>';
                     case 'content':
                         return '<div class="layui-form-item" data-field-key="' + key + '">'
@@ -505,6 +507,63 @@
                 $input.val('');
             }
 
+            // 单独上传封面图片：上传成功后追加到封面列表
+            function uploadCoverFile(file) {
+                if (!/^image\//i.test(file.type || '')) {
+                    layer.msg('请选择图片文件', { icon: 2, time: 1500 });
+                    $('#coverFileInput').val('');
+                    return;
+                }
+
+                var loading = layer.load(2, { shade: 0.1 });
+
+                var send = function(uploadFile) {
+                    var formData = new FormData();
+                    formData.append('files[]', uploadFile, uploadFile.name || file.name || 'cover.png');
+                    $.ajax({
+                        url: '/api/admin/attachments/upload',
+                        type: 'POST',
+                        data: formData,
+                        processData: false,
+                        contentType: false,
+                        success: function(res) {
+                            if (res.code === 0 && res.data && res.data.success && res.data.success.length > 0) {
+                                addCoverUrl(res.data.success[0].url);
+                                layer.msg('封面图片上传成功', { icon: 1, time: 1200 });
+                            } else {
+                                var failed = res.data && res.data.failed && res.data.failed[0];
+                                layer.msg((failed && failed.message) || res.message || '上传失败', { icon: 2, time: 2000 });
+                            }
+                        },
+                        error: function(xhr) {
+                            if (xhr.status === 401) return;
+                            var msg = '上传失败';
+                            try {
+                                var body = JSON.parse(xhr.responseText);
+                                if (body.message) msg = body.message;
+                            } catch (e) {}
+                            layer.msg(msg, { icon: 2, time: 2000 });
+                        },
+                        complete: function() {
+                            layer.close(loading);
+                            $('#coverFileInput').val('');
+                        }
+                    });
+                };
+
+                // 浏览器端压成 WebP 减小体积；组件缺失或压缩失败时直接上传原图
+                if (typeof CmsProImage === 'undefined') {
+                    send(file);
+                    return;
+                }
+
+                CmsProImage.compress(file, { quality: 0.75 }).then(function(result) {
+                    send(result.file || file);
+                }).catch(function() {
+                    send(file);
+                });
+            }
+
             function bindCoverEvents() {
                 $('#coverUrlInput').off('keydown.coverUrl blur.coverUrl').on({
                     'keydown.coverUrl': function(e) {
@@ -514,6 +573,13 @@
                         }
                     },
                     'blur.coverUrl': appendCoverFromInput
+                });
+                $('#uploadCoverBtn').off('click.coverUpload').on('click.coverUpload', function() {
+                    $('#coverFileInput').val('').trigger('click');
+                });
+                $('#coverFileInput').off('change.coverUpload').on('change.coverUpload', function() {
+                    var file = this.files && this.files[0];
+                    if (file) uploadCoverFile(file);
                 });
                 $('#chooseCoverBtn').off('click.cover').on('click.cover', function() {
                     layer.open({
