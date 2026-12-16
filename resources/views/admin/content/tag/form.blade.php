@@ -30,8 +30,6 @@
         padding: 15px;
         margin: 0;
     }
-    .layui-form-label { padding: 9px 4px; width: unset; }
-    .layui-input, .layui-textarea { width: 95%; }
     /* 底部按钮栏：固定 52px 高度，始终贴底不参与滚动，按钮居右 */
     .bottom {
         height: 52px;
