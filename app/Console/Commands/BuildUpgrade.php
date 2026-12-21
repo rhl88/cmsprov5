@@ -38,6 +38,8 @@ class BuildUpgrade extends Command
         '*.log', '.git/',
         '.phpunit.result.cache',
         'composer.lock',
+        // 数据库配置由各站点环境自行维护，不随升级包分发（Versionmgr 客户端会跳过受保护文件）
+        'config/database.php',
         'app/Apps/',
     ];
 

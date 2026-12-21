@@ -129,7 +129,10 @@ class PackageService
         return strcasecmp(str_replace('\\', '/', $realA), str_replace('\\', '/', $realB)) === 0;
     }
 
-    public function downloadRemotePackage(string $downloadUrl, string $fromVersion, string $toVersion): array
+    /**
+     * @param callable|null $onProgress 下载进度回调，参数为百分比（0-100）
+     */
+    public function downloadRemotePackage(string $downloadUrl, string $fromVersion, string $toVersion, ?callable $onProgress = null): array
     {
         if (!File::isDirectory($this->packagePath)) {
             File::makeDirectory($this->packagePath, 0755, true);
@@ -143,58 +146,114 @@ class PackageService
         $fileName = "cmspro-{$fromVersion}-to-{$toVersion}.zip";
         $zipPath = $this->packagePath . '/' . $fileName;
 
-        // 官方下载端点为优先 CDN 通道（302 跳对象存储）；失败时回退本地存储（fallback=1）
-        $fallbackUrl = '';
+        // 下载通道按优先级排列：官方端点为优先 CDN 通道（302 跳对象存储），
+        // 其次官方本地存储（fallback=1），最后静态版本清单下发的 CDN 直链。
+        // 版本记录被停用/下架时，官方端点会返回 HTTP 200 + JSON 错误体，
+        // 必须识别为非升级包并继续尝试其它通道，否则会误报“升级包不存在”。
+        $candidates = [$downloadUrl];
+
         if (str_contains($downloadUrl, '/api/versionsvr/download/')) {
-            $fallbackUrl = $downloadUrl . (str_contains($downloadUrl, '?') ? '&' : '?') . 'fallback=1';
+            $candidates[] = $downloadUrl . (str_contains($downloadUrl, '?') ? '&' : '?') . 'fallback=1';
         } else {
             // 传入的是 CDN 直链时，回退官方升级包端点
-            $fallbackUrl = rtrim(config('apps.market.api_url'), '/')
+            $candidates[] = rtrim(config('apps.market.api_url'), '/')
                 . '/api/versionsvr/download/' . rawurlencode($fromVersion) . '/to/' . rawurlencode($toVersion) . '?fallback=1';
         }
 
+        $staticUrl = app(VersionCheckService::class)->resolveStaticDownloadUrl($fromVersion, $toVersion);
+        if ($staticUrl !== '') {
+            $candidates[] = $staticUrl;
+        }
+
+        $candidates = array_values(array_unique($candidates));
+        $lastError = '';
+
         try {
-            $response = Http::withOptions(['verify' => false, 'timeout' => 0, 'connect_timeout' => 15])->get($downloadUrl);
-
-            if (!$response->successful() && $fallbackUrl !== '') {
-                Log::warning('升级包 CDN 下载失败，回退官方本地存储', [
-                    'url' => $downloadUrl,
-                    'status' => $response->status(),
-                ]);
-                $response = Http::withOptions(['verify' => false, 'timeout' => 0, 'connect_timeout' => 15])->get($fallbackUrl);
-            }
-
-            if (!$response->successful()) {
-                return ApiResponse::error(60012, '升级包下载失败：HTTP ' . $response->status());
-            }
-
-            File::put($zipPath, $response->body());
-
-            $validation = $this->validatePackage($zipPath);
-            if ($validation['code'] !== 0) {
-                if (File::exists($zipPath)) {
-                    File::delete($zipPath);
+            foreach ($candidates as $url) {
+                // cURL 传输进度回调：仅在百分比变化时通知，避免频繁写任务状态文件
+                $lastPercent = -1;
+                $options = ['verify' => false, 'timeout' => 0, 'connect_timeout' => 15];
+                if ($onProgress !== null) {
+                    $options['progress'] = function ($total, $downloaded) use ($onProgress, &$lastPercent) {
+                        if ($total <= 0) {
+                            return;
+                        }
+                        $percent = (int) floor($downloaded * 100 / $total);
+                        if ($percent === $lastPercent) {
+                            return;
+                        }
+                        $lastPercent = $percent;
+                        $onProgress($percent);
+                    };
                 }
-                return $validation;
+
+                try {
+                    $response = Http::withOptions($options)->get($url);
+                } catch (\Throwable $e) {
+                    $lastError = $e->getMessage();
+                    Log::warning('升级包下载通道异常', ['url' => $url, 'error' => $lastError]);
+                    continue;
+                }
+
+                if (!$response->successful()) {
+                    $lastError = 'HTTP ' . $response->status();
+                    Log::warning('升级包下载通道失败', ['url' => $url, 'status' => $response->status()]);
+                    continue;
+                }
+
+                $body = $response->body();
+                if (!str_starts_with($body, 'PK')) {
+                    // 官方接口在版本记录不存在等情况下会返回 200 + JSON/XML 错误体
+                    $lastError = $this->extractRemoteError($body) ?? '返回内容不是有效的升级包';
+                    Log::warning('升级包下载通道返回非压缩包内容', ['url' => $url, 'message' => $lastError]);
+                    continue;
+                }
+
+                File::put($zipPath, $body);
+
+                $validation = $this->validatePackage($zipPath);
+                if ($validation['code'] !== 0) {
+                    if (File::exists($zipPath)) {
+                        File::delete($zipPath);
+                    }
+                    return $validation;
+                }
+
+                $upgradeJson = $validation['data']['upgrade_json'];
+
+                // 下载到的包必须与请求的 from/to 一致：远端同一文件可能被其它版本
+                // 的同名包覆盖（或 CDN 缓存不一致），若直接入库会写入错误版本记录，
+                // 后续按步骤查询升级包时只能报“升级包不存在”，难以定位真实原因
+                if ($upgradeJson['from_version'] !== $fromVersion || $upgradeJson['to_version'] !== $toVersion) {
+                    File::delete($zipPath);
+                    $lastError = "升级包版本不匹配：请求 {$fromVersion} -> {$toVersion}，实际 {$upgradeJson['from_version']} -> {$upgradeJson['to_version']}";
+                    Log::warning('升级包版本不匹配', [
+                        'url' => $url,
+                        'expected' => "{$fromVersion}->{$toVersion}",
+                        'actual' => "{$upgradeJson['from_version']}->{$upgradeJson['to_version']}",
+                    ]);
+                    continue;
+                }
+
+                $checksum = $this->calculateChecksum($zipPath);
+
+                $package = UpgradePackage::create([
+                    'from_version' => $upgradeJson['from_version'],
+                    'to_version' => $upgradeJson['to_version'],
+                    'build' => $upgradeJson['build'],
+                    'changelog' => $upgradeJson['changelog'] ?? null,
+                    'package_path' => AppPathHelper::toStorageRelative($zipPath),
+                    'package_size' => File::size($zipPath),
+                    'checksum' => $checksum,
+                    'source' => 'remote',
+                    'status' => 1,
+                    'operator_id' => Auth::guard('admin')->id(),
+                ]);
+
+                return ApiResponse::success($package, '升级包下载成功');
             }
 
-            $upgradeJson = $validation['data']['upgrade_json'];
-            $checksum = $this->calculateChecksum($zipPath);
-
-            $package = UpgradePackage::create([
-                'from_version' => $upgradeJson['from_version'],
-                'to_version' => $upgradeJson['to_version'],
-                'build' => $upgradeJson['build'],
-                'changelog' => $upgradeJson['changelog'] ?? null,
-                'package_path' => AppPathHelper::toStorageRelative($zipPath),
-                'package_size' => File::size($zipPath),
-                'checksum' => $checksum,
-                'source' => 'remote',
-                'status' => 1,
-                'operator_id' => Auth::guard('admin')->id(),
-            ]);
-
-            return ApiResponse::success($package, '升级包下载成功');
+            return ApiResponse::error(60012, '升级包下载失败：' . ($lastError !== '' ? $lastError : '所有下载通道均不可用'));
         } catch (\Throwable $e) {
             if (File::exists($zipPath)) {
                 File::delete($zipPath);
@@ -202,6 +261,26 @@ class PackageService
             Log::error('远程升级包下载失败', ['error' => $e->getMessage()]);
             return ApiResponse::error(60012, '升级包下载失败：' . $e->getMessage());
         }
+    }
+
+    /**
+     * 从下载响应体中提取远程错误信息（JSON/XML），用于给出可读的失败原因
+     */
+    protected function extractRemoteError(string $body): ?string
+    {
+        $json = json_decode($body, true);
+        if (is_array($json)) {
+            $message = $json['message'] ?? $json['msg'] ?? null;
+            if (is_string($message) && $message !== '') {
+                return $message;
+            }
+        }
+
+        if (preg_match('#<Message>(.*?)</Message>#s', $body, $matches)) {
+            return trim($matches[1]);
+        }
+
+        return null;
     }
 
     public function validatePackage(string $zipPath): array
@@ -275,16 +354,26 @@ class PackageService
                 if (str_contains($path, '..')) {
                     return ApiResponse::error(60002, "文件路径包含非法字符：{$path}");
                 }
-                $forbidden = ['.env', 'config/auth.php', 'config/database.php'];
-                foreach ($forbidden as $protected) {
-                    if (str_starts_with($path, $protected)) {
-                        return ApiResponse::error(60002, "禁止修改受保护文件：{$path}");
-                    }
-                }
+                // 受保护文件（.env、config/database.php 等）由运行环境自行维护，
+                // 升级时跳过即可，不应因此拒绝整个升级包
             }
         }
 
         return null;
+    }
+
+    /**
+     * 是否为不允许升级包覆盖的受保护文件
+     */
+    public static function isProtectedPath(string $path): bool
+    {
+        foreach (['.env', 'config/auth.php', 'config/database.php'] as $protected) {
+            if (str_starts_with($path, $protected)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function extractPackage(string $zipPath): ?array

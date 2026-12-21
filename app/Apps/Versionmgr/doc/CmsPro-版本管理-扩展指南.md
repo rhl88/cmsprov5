@@ -75,9 +75,9 @@
 
 | 方法 | 签名 | 说明 |
 |------|------|------|
-| `createBackup` | `createBackup(string $version, array $upgradeJson): ?string` | 创建备份（代码 + 数据库） |
+| `createBackup` | `createBackup(string $version, array $upgradeJson, ?callable $onProgress = null): ?string` | 创建备份（代码 + 系统表数据，应用表不备份） |
 | `restoreFromBackup` | `restoreFromBackup(string $backupZipPath, array $upgradeJson): bool` | 从备份恢复代码 |
-| `restoreDatabase` | `restoreDatabase(string $backupZipPath): bool` | 从备份恢复数据库 |
+| `restoreDatabase` | `restoreDatabase(string $backupZipPath): bool` | 从备份恢复系统表数据（无系统表范围标记的旧版全量备份会被跳过） |
 
 #### RepairService
 

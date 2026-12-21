@@ -76,13 +76,13 @@ class UpgradeServiceSelfCheckTest extends TestCase
 
         $this->mock(AppMarketService::class)->shouldReceive('checkAppUpdate')
             ->once()
-            ->with('versionmgr', '1.1.0')
+            ->with('versionmgr', \Mockery::any())
             ->andReturn(['version' => '1.1.1', 'changelog' => '']);
 
         $result = app(UpgradeService::class)->startUpgrade('5.1.6');
 
         $this->assertSame(60020, $result['code'] ?? null);
-        $this->assertStringContainsString('应用管理', $result['message'] ?? '');
+        $this->assertStringContainsString('升级本应用', $result['message'] ?? '');
         $this->assertStringContainsString('1.1.1', $result['message'] ?? '');
     }
 

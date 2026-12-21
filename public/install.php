@@ -2082,9 +2082,14 @@ function executeArtisanCommand(string $command, array $parameters = [])
     log_message('Artisan 内部调用：' . $command . ' 参数：' . json_encode($parameters, JSON_UNESCAPED_UNICODE));
 
     try {
-        $exitCode = \Illuminate\Support\Facades\Artisan::call($command, $parameters);
-        $output = \Illuminate\Support\Facades\Artisan::output();
-        log_message('Artisan 返回码：' . $exitCode . ' 输出：' . substr($output, 0, 500));
+        // 必须显式传入输出缓冲区：Artisan::output() 只返回「最后一次」命令的输出，
+        // 而 app:install 内部还会调用 package:discover / migrate 等命令，
+        // 会把 lastOutput 覆盖成内层命令的输出，导致真正的失败原因（如 SQLSTATE）丢失，
+        // 安装页面只能看到 "Discovering packages ..." 这类误导信息。
+        $outputBuffer = new \Symfony\Component\Console\Output\BufferedOutput();
+        $exitCode = \Illuminate\Support\Facades\Artisan::call($command, $parameters, $outputBuffer);
+        $output = $outputBuffer->fetch();
+        log_message('Artisan 返回码：' . $exitCode . ' 输出：' . substr($output, 0, 2000));
         return [
             'output' => $output,
             'return_code' => $exitCode,
@@ -2434,7 +2439,7 @@ function enableInstalledApp(array $config, string $appId): void
 function stepInstallSystemApp(array $config, string $appId): array
 {
     $result = executeArtisanCommand('app:install', ['app_id' => $appId]);
-    log_message("app:install {$appId} 返回码：{$result['return_code']} 输出：" . substr($result['output'], 0, 200));
+    log_message("app:install {$appId} 返回码：{$result['return_code']} 输出：" . substr($result['output'], 0, 2000));
 
     $isAlreadyInstalled = ($result['return_code'] !== 0)
         && strpos($result['output'], '应用已安装') !== false;
@@ -2443,7 +2448,7 @@ function stepInstallSystemApp(array $config, string $appId): array
         log_message("系统应用 {$appId} 安装失败：" . $result['output'], 'warning');
         return [
             'status' => 'warning',
-            'message' => $appId . ' 安装失败：' . mb_substr($result['output'], 0, 200),
+            'message' => $appId . ' 安装失败：' . mb_substr($result['output'], 0, 500),
         ];
     }
 

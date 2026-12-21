@@ -2,6 +2,7 @@
 
 namespace App\Apps\Versionmgr\Controllers;
 
+use App\Apps\Versionmgr\Services\SelfUpgradeService;
 use App\Apps\Versionmgr\Services\UpgradeService;
 use App\Apps\Versionmgr\Services\VersionCheckService;
 use App\Http\Controllers\Controller;
@@ -13,12 +14,16 @@ class VersionController extends Controller
 
     protected UpgradeService $upgradeService;
 
+    protected SelfUpgradeService $selfUpgradeService;
+
     public function __construct(
         VersionCheckService $versionCheckService,
-        UpgradeService $upgradeService
+        UpgradeService $upgradeService,
+        SelfUpgradeService $selfUpgradeService
     ) {
         $this->versionCheckService = $versionCheckService;
         $this->upgradeService = $upgradeService;
+        $this->selfUpgradeService = $selfUpgradeService;
     }
 
     public function current()
@@ -55,6 +60,14 @@ class VersionController extends Controller
     public function upgradeStatus()
     {
         return response()->json($this->upgradeService->getUpgradeStatus());
+    }
+
+    /**
+     * 升级版本管理应用自身（不跳转应用管理，直接调用系统应用升级能力）
+     */
+    public function selfUpgrade()
+    {
+        return response()->json($this->selfUpgradeService->upgradeSelf());
     }
 
     public function rollback()

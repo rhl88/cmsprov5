@@ -24,6 +24,7 @@ Route::prefix('api')->group(function () {
     Route::post('skip', [VersionController::class, 'skip']);
     Route::post('upgrade', [VersionController::class, 'upgrade']);
     Route::get('upgrade/status', [VersionController::class, 'upgradeStatus']);
+    Route::post('self-upgrade', [VersionController::class, 'selfUpgrade']);
     Route::post('rollback', [VersionController::class, 'rollback']);
     Route::get('upgrade-path', [VersionController::class, 'upgradePath']);
 

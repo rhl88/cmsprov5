@@ -93,27 +93,15 @@
             <div style="margin-top:10px;font-size:16px;">当前已是最新版本</div>
         </div>
     </div>
-
-    <div class="layui-card" id="upgradeProgressCard" style="display:none;margin-top:15px;">
-        <div class="layui-card-header">升级进度</div>
-        <div class="layui-card-body">
-            <div id="progressInfo"></div>
-            <div class="layui-progress" lay-filter="upgradeProgress" style="margin-top:15px;">
-                <div class="layui-progress-bar" id="progressBar" lay-percent="0%"></div>
-            </div>
-            <div id="progressDetail" style="margin-top:10px;color:#999;"></div>
-        </div>
-    </div>
 </div>
 
 <script src="{{ asset('CmsProUi/component/layui/layui.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/pear/pear.js') }}"></script>
 <script src="{{ asset('CmsProUi/component/marked/marked.min.js') }}"></script>
 <script>
-layui.use(['jquery', 'layer', 'element'], function(){
+layui.use(['jquery', 'layer'], function(){
     var $ = layui.jquery,
-        layer = layui.layer,
-        element = layui.element;
+        layer = layui.layer;
 
     $.ajaxSetup({ headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' } });
 
@@ -246,12 +234,78 @@ layui.use(['jquery', 'layer', 'element'], function(){
         pollRunning = false;
     }
 
+    // 升级进度弹层：升级接口同步执行，期间通过轮询实时刷新下载/阶段进度
+    var progressLayerIdx = null;
+    var lastProgressPercent = 0;
+
+    function openProgressLayer(title) {
+        if (progressLayerIdx !== null) {
+            layer.title(title, progressLayerIdx);
+            return;
+        }
+        lastProgressPercent = 0;
+        progressLayerIdx = layer.open({
+            type: 1,
+            title: title,
+            area: ['560px', 'auto'],
+            shade: 0.3,
+            shadeClose: false,
+            closeBtn: 1,
+            content: '<div style="padding:20px 24px;">'
+                + '<div id="upgStage" style="font-size:14px;color:#1f2329;margin-bottom:12px;">正在准备升级...</div>'
+                + '<div style="height:14px;background:#eef0f4;border-radius:7px;overflow:hidden;">'
+                + '<div id="upgBar" style="height:100%;width:0;background:linear-gradient(90deg,#1e9fff,#5fb878);transition:width .3s ease;"></div>'
+                + '</div>'
+                + '<div id="upgPercent" style="text-align:right;font-size:12px;color:#86909c;margin-top:6px;">0%</div>'
+                + '<div id="upgDetail" style="margin-top:10px;font-size:13px;color:#86909c;line-height:1.8;"></div>'
+                + '</div>',
+            end: function() { progressLayerIdx = null; }
+        });
+    }
+
+    function closeProgressLayer() {
+        if (progressLayerIdx !== null) {
+            layer.close(progressLayerIdx);
+            progressLayerIdx = null;
+        }
+    }
+
+    function renderProgress(data) {
+        if (progressLayerIdx === null) return;
+        // 进度条只增不减，避免从下载阶段切到解压阶段时回退跳动
+        var percent = Math.max(lastProgressPercent, data.progress || 0);
+        lastProgressPercent = percent;
+
+        $('#upgStage').html(data.message || ('状态：' + translateStatus(data.status)));
+        $('#upgBar').css('width', percent + '%');
+        if (data.stage === 'downloading') {
+            $('#upgPercent').text('下载 ' + (data.download_percent || 0) + '%（整体 ' + percent + '%）');
+        } else if (data.stage === 'backup') {
+            $('#upgPercent').text('备份 ' + (data.backup_percent || 0) + '%（整体 ' + percent + '%）');
+        } else {
+            $('#upgPercent').text(percent + '%');
+        }
+
+        var detail = '';
+        if (data.completed_steps && data.completed_steps.length > 0) {
+            detail += '已完成：v' + data.completed_steps.join(', v') + '<br>';
+        }
+        if (data.remaining_steps && data.remaining_steps.length > 0) {
+            detail += '待完成：v' + data.remaining_steps.join(', v') + '<br>';
+        }
+        if (data.error_message) {
+            detail += '<span style="color:#f56c6c;">错误：' + data.error_message + '</span>';
+        }
+        $('#upgDetail').html(detail);
+    }
+
     function startPolling() {
         if (pollRunning) return;
         pollRunning = true;
 
-        var maxPolls = 200; // 最多轮询200次（约10分钟），防止无限轮询
+        var maxPolls = 600; // 最多轮询600次（约10分钟），防止无限轮询
         var pollCount = 0;
+        var sawRunning = false; // 本次升级是否已观察到运行中状态
         pollTimer = setInterval(function() {
             pollCount++;
             if (pollCount > maxPolls) {
@@ -262,24 +316,22 @@ layui.use(['jquery', 'layer', 'element'], function(){
             $.get('/admin/versionmgr/api/upgrade/status', function(res) {
                 if (res.code !== 0) return;
                 var data = res.data;
-                var percent = data.progress || 0;
-                element.progress('upgradeProgress', percent + '%');
-
-                var detail = '状态：' + translateStatus(data.status);
-                if (data.completed_steps && data.completed_steps.length > 0) {
-                    detail += '<br>已完成：v' + data.completed_steps.join(', v');
-                }
-                if (data.remaining_steps && data.remaining_steps.length > 0) {
-                    detail += '<br>待完成：v' + data.remaining_steps.join(', v');
-                }
-                if (data.error_message) {
-                    detail += '<br><span style="color:red;">错误：' + data.error_message + '</span>';
-                }
-                $('#progressDetail').html(detail);
+                // 升级任务尚未落盘时可能读到上一次的残留任务，此处忽略空闲响应
+                if (data.status === 'idle') return;
 
                 var terminalStates = ['success', 'failed', 'rolled_back', 'rollback_failed'];
+                // 未观察到运行中状态前，读到终态大概率是上一次的残留任务，
+                // 此时交给升级接口的同步响应处理终态，避免误报
+                if (data.status === 'running' || data.status === 'pending') {
+                    sawRunning = true;
+                }
+                if (terminalStates.indexOf(data.status) !== -1 && !sawRunning) return;
+
+                renderProgress(data);
+
                 if (data.status === 'success') {
                     stopPolling();
+                    closeProgressLayer();
                     layer.confirm('升级成功！建议刷新页面以确保所有请求使用最新版本。', {
                         icon: 1,
                         title: '升级成功',
@@ -290,31 +342,97 @@ layui.use(['jquery', 'layer', 'element'], function(){
                     });
                 } else if (terminalStates.indexOf(data.status) !== -1) {
                     stopPolling();
+                    closeProgressLayer();
                     layer.msg('升级失败：' + (data.error_message || '未知错误'), {icon: 2});
                 }
             }).fail(function() {
                 // 单次查询失败不中断轮询，保持进度可见
             });
-        }, 3000);
+        }, 1000);
+    }
+
+    // 打开数据管理页并自动触发全量备份（升级前手动备份入口）
+    function openDatabaseBackupLayer() {
+        layer.open({
+            type: 2,
+            title: '数据管理 - 全量备份',
+            maxmin: true,
+            shade: 0.1,
+            area: ['90%', '90%'],
+            content: '/admin/database?auto_backup=1'
+        });
     }
 
     $('#btnUpgrade').on('click', function() {
         if (!latestVersion) return;
-        layer.confirm('确定升级到 v' + latestVersion + '？升级过程中系统将暂时不可用。', {icon:3}, function(idx) {
-            layer.close(idx);
-            doUpgrade(false);
-        });
+        layer.confirm(
+            '确定升级到 v' + latestVersion + '？升级过程中系统将暂时不可用。'
+            + '<br><br>升级前会自动备份<b>系统数据表</b>与应用代码（不含各应用的业务数据），失败时可回滚系统数据。'
+            + '<br>如需整库快照留档，可先前往「数据管理」执行一次全量备份。',
+            {
+                icon: 3,
+                title: '升级确认',
+                btn: ['是，开始升级', '去备份']
+            },
+            function(idx) {
+                layer.close(idx);
+                doUpgrade(false);
+            },
+            function(idx) {
+                layer.close(idx);
+                openDatabaseBackupLayer();
+            }
+        );
     });
 
+    // 版本管理应用自身有新版本：在后台直接调用系统升级接口升级本应用（不跳转应用管理），
+    // 升级成功后自动继续本次系统升级
+    var selfUpgradeRunning = false;
+    function upgradeSelfApp(message, onDone) {
+        if (selfUpgradeRunning) return;
+        layer.confirm(
+            message
+            + '<br><br>将直接在后台升级版本管理应用（含应用市场下载，耗时取决于网络），升级完成后自动继续系统升级。',
+            {
+                icon: 3,
+                title: '需要先升级版本管理应用',
+                btn: ['立即升级并继续', '取消']
+            },
+            function(idx) {
+                layer.close(idx);
+                selfUpgradeRunning = true;
+                var loadIdx = layer.load(2, {content: '正在升级版本管理应用，请勿关闭页面...', time: 0});
+                $.ajax({
+                    url: '/admin/versionmgr/api/self-upgrade',
+                    type: 'POST',
+                    timeout: 0,
+                    success: function(r) {
+                        layer.close(loadIdx);
+                        selfUpgradeRunning = false;
+                        if (r.code === 0) {
+                            var toVersion = (r.data && r.data.to_version) || '';
+                            layer.msg('版本管理应用已升级到 v' + toVersion + '，继续系统升级', {icon: 1, time: 1500}, function() {
+                                onDone();
+                            });
+                        } else {
+                            layer.alert(r.message || '版本管理应用升级失败', {icon: 2, title: '升级失败'});
+                        }
+                    },
+                    error: function() {
+                        layer.close(loadIdx);
+                        selfUpgradeRunning = false;
+                        layer.msg('升级请求异常，请稍后重试（也可在「应用管理」中手动升级该应用）', {icon: 2});
+                    }
+                });
+            }
+        );
+    }
+
     // 发起升级请求；force=true 表示强制清除残留锁后重新升级（用于升级任务异常中断卡死场景）
-    function doUpgrade(force) {
-        // 立即显示进度卡片并重置进度，启动轮询
-        $('#progressInfo').html('正在升级到 v' + latestVersion + ' ...');
-        $('#progressDetail').html('状态：等待开始');
-        element.progress('upgradeProgress', '0%');
-        $('#upgradeProgressCard').show();
-        // 滚动到进度卡片，让用户看到进度
-        try { $('#upgradeProgressCard')[0].scrollIntoView({behavior:'smooth', block:'center'}); } catch(e) {}
+    // selfRetry=true 表示本应用已自动升级过、本次为继续重试，避免再次提示升级形成循环
+    function doUpgrade(force, selfRetry) {
+        // 立即显示进度弹层并启动轮询
+        openProgressLayer('正在升级到 v' + latestVersion);
         startPolling();
 
         // 升级接口同步执行所有步骤，会阻塞较长时间，最终返回终态
@@ -323,7 +441,7 @@ layui.use(['jquery', 'layer', 'element'], function(){
             // 弹出选择框，由管理员决定继续等待或强制升级
             if (res.code === 60013 && !force) {
                 stopPolling();
-                $('#upgradeProgressCard').hide();
+                closeProgressLayer();
                 layer.confirm(
                     '当前有升级任务正在执行，可能是上次升级异常中断导致任务状态未更新。<br><span style="color:#ff5722;">强制升级将终止该任务并重新发起升级，请确认没有其他管理员正在升级。</span>',
                     {
@@ -338,28 +456,28 @@ layui.use(['jquery', 'layer', 'element'], function(){
                     function(idx) {
                         // 强制升级：强制解锁并重新发起升级
                         layer.close(idx);
-                        doUpgrade(true);
+                        doUpgrade(true, selfRetry);
                     }
                 );
                 return;
             }
-            // 版本管理应用自身有新版本：先引导前往应用管理升级应用
+            // 版本管理应用自身有新版本：后台直接升级本应用，成功后自动继续系统升级
             if (res.code === 60020) {
                 stopPolling();
-                $('#upgradeProgressCard').hide();
-                layer.confirm(res.message, {
-                    icon: 0,
-                    title: '需要先升级版本管理应用',
-                    btn: ['前往应用管理', '取消']
-                }, function(idx) {
-                    layer.close(idx);
-                    window.location.href = '/admin/app';
+                closeProgressLayer();
+                if (selfRetry) {
+                    layer.alert('版本管理应用升级后仍提示需要升级，请到「应用管理」检查该应用版本与启用状态');
+                    return;
+                }
+                upgradeSelfApp(res.message, function() {
+                    doUpgrade(force, true);
                 });
                 return;
             }
             // 同步接口返回时升级已结束，轮询通常已捕获终态；这里兜底处理
             if (res.code === 0 && res.data.status === 'success') {
                 stopPolling();
+                closeProgressLayer();
                 layer.confirm('升级成功！建议刷新页面以确保所有请求使用最新版本。', {
                     icon: 1,
                     title: '升级成功',
@@ -370,12 +488,15 @@ layui.use(['jquery', 'layer', 'element'], function(){
                 });
             } else if (res.code === 0 && res.data.status === 'failed') {
                 stopPolling();
+                closeProgressLayer();
                 layer.alert('升级失败：' + (res.data.error_message || '请查看日志'), {icon: 2, title: '升级失败'});
             } else if (res.code === 0) {
                 // 异步任务场景（当前实现为同步，理论不会进入）
+                closeProgressLayer();
                 layer.msg(res.message || '升级任务已启动', {icon: 1});
             } else {
                 stopPolling();
+                closeProgressLayer();
                 layer.msg(res.message, {icon: 2});
             }
         }).fail(function() {
@@ -385,31 +506,28 @@ layui.use(['jquery', 'layer', 'element'], function(){
     }
 
     // 使用已上传的本地升级包执行升级（流程与 doUpgrade 一致，仅接口不同）
-    function doPackageUpgrade(packageId, toVersion) {
-        $('#progressInfo').html('正在使用本地升级包升级到 v' + toVersion + ' ...');
-        $('#progressDetail').html('状态：等待开始');
-        element.progress('upgradeProgress', '0%');
-        $('#upgradeProgressCard').show();
-        try { $('#upgradeProgressCard')[0].scrollIntoView({behavior:'smooth', block:'center'}); } catch(e) {}
+    // selfRetry=true 表示本应用已自动升级过、本次为继续重试
+    function doPackageUpgrade(packageId, toVersion, selfRetry) {
+        openProgressLayer('正在升级到 v' + toVersion);
         startPolling();
 
         $.post('/admin/versionmgr/api/packages/' + packageId + '/upgrade', function(res) {
-            // 版本管理应用自身有新版本：先引导前往应用管理升级应用
+            // 版本管理应用自身有新版本：后台直接升级本应用，成功后自动继续系统升级
             if (res.code === 60020) {
                 stopPolling();
-                $('#upgradeProgressCard').hide();
-                layer.confirm(res.message, {
-                    icon: 0,
-                    title: '需要先升级版本管理应用',
-                    btn: ['前往应用管理', '取消']
-                }, function(idx) {
-                    layer.close(idx);
-                    window.location.href = '/admin/app';
+                closeProgressLayer();
+                if (selfRetry) {
+                    layer.alert('版本管理应用升级后仍提示需要升级，请到「应用管理」检查该应用版本与启用状态');
+                    return;
+                }
+                upgradeSelfApp(res.message, function() {
+                    doPackageUpgrade(packageId, toVersion, true);
                 });
                 return;
             }
             if (res.code === 0 && res.data.status === 'success') {
                 stopPolling();
+                closeProgressLayer();
                 layer.confirm('升级成功！建议刷新页面以确保所有请求使用最新版本。', {
                     icon: 1,
                     title: '升级成功',
@@ -420,11 +538,14 @@ layui.use(['jquery', 'layer', 'element'], function(){
                 });
             } else if (res.code === 0 && res.data.status === 'failed') {
                 stopPolling();
+                closeProgressLayer();
                 layer.alert('升级失败：' + (res.data.error_message || '请查看日志'), {icon: 2, title: '升级失败'});
             } else if (res.code === 0) {
+                closeProgressLayer();
                 layer.msg(res.message || '升级任务已启动', {icon: 1});
             } else {
                 stopPolling();
+                closeProgressLayer();
                 layer.msg(res.message, {icon: 2});
             }
         }).fail(function() {

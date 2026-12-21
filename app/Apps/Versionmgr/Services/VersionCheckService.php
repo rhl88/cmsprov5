@@ -341,6 +341,31 @@ class VersionCheckService
     }
 
     /**
+     * 从静态版本清单中解析指定升级步骤的 CDN 直链
+     *
+     * 官方版本接口停用或下架某个升级包后，下载端点会返回错误，
+     * 但对象存储上的升级包文件与静态清单仍然可用，可据此作为下载兜底通道。
+     */
+    public function resolveStaticDownloadUrl(string $fromVersion, string $toVersion): string
+    {
+        foreach ($this->fetchStaticSteps($fromVersion, $toVersion) as $step) {
+            if ((string) ($step['from_version'] ?? '') !== $fromVersion
+                || (string) ($step['to_version'] ?? '') !== $toVersion) {
+                continue;
+            }
+
+            $url = (string) ($step['download_url'] ?? '');
+            if ($url !== '' && ! preg_match('#^https?://#i', $url)) {
+                $url = rtrim(config('apps.market.api_url'), '/') . '/' . ltrim($url, '/');
+            }
+
+            return $url;
+        }
+
+        return '';
+    }
+
+    /**
      * 托管服务静态接口基地址（官方接口下发并缓存，故障时沿用缓存值）
      */
     protected function getStaticBaseUrl(): string

@@ -52,14 +52,22 @@ class UpgradeService
             return null;
         }
 
-        $updateInfo = app(AppMarketService::class)->checkAppUpdate('versionmgr', $app->version);
+        // 安装记录可能落后于磁盘代码（本地开发/手工更新未同步记录）：取二者较高值判断，
+        // 避免把「代码已是市场最新版」误判成需要升级，进而让自动升级用市场旧包覆盖本地代码
+        $currentVersion = (string) $app->version;
+        $codeVersion = SelfUpgradeService::codeVersion();
+        if ($codeVersion !== '' && version_compare($codeVersion, $currentVersion, '>')) {
+            $currentVersion = $codeVersion;
+        }
+
+        $updateInfo = app(AppMarketService::class)->checkAppUpdate('versionmgr', $currentVersion);
         if (!$updateInfo) {
             return null;
         }
 
         return ApiResponse::error(
             60020,
-            "检测到版本管理应用有新版本 v{$updateInfo['version']}，请先在「应用管理」中升级该应用后再执行系统升级"
+            "检测到版本管理应用有新版本 v{$updateInfo['version']}，需先升级本应用后再执行系统升级"
         );
     }
 
@@ -128,8 +136,8 @@ class UpgradeService
                 return ApiResponse::error(60004, '无法计算升级路径');
             }
 
-            $this->preparePackages($upgradePath);
-
+            // 先落任务状态再准备升级包：下载可能耗时较久，
+            // 前端轮询 /api/upgrade/status 才能在这期间拿到下载进度
             $taskId = 'upgrade_' . date('Ymd_His');
             $this->saveUpgradeTask([
                 'task_id' => $taskId,
@@ -140,8 +148,14 @@ class UpgradeService
                 'completed_steps' => [],
                 'remaining_steps' => array_column($upgradePath, 'to'),
                 'status' => 'running',
+                'stage' => 'preparing',
+                'message' => '正在准备升级包...',
+                'download_percent' => 0,
                 'error_message' => null,
             ]);
+
+            $this->preparePackages($upgradePath, $taskId);
+            $this->updateUpgradeTask($taskId, ['upgrade_path' => $upgradePath]);
 
             // 直接同步执行所有升级步骤，不走队列
             $totalSteps = count($upgradePath);
@@ -193,6 +207,14 @@ class UpgradeService
                 'error_message' => $errorMsg,
             ], '升级失败');
         } catch (\Throwable $e) {
+            // 任务已提前落盘，失败时同步终态，避免任务卡在 running 阻塞后续升级
+            if (isset($taskId)) {
+                $this->updateUpgradeTask($taskId, [
+                    'status' => 'failed',
+                    'stage' => 'failed',
+                    'error_message' => $e->getMessage(),
+                ]);
+            }
             $this->forceClearUpgradeLock();
             return ApiResponse::error(60001, '启动升级失败：' . $e->getMessage());
         }
@@ -348,6 +370,9 @@ class UpgradeService
         $this->updateUpgradeTask($taskId, [
             'status' => 'running',
             'current_step_index' => $stepIndex,
+            'stage' => 'extracting',
+            'message' => "正在解压升级包（{$step['from']} → {$step['to']}）...",
+            'download_percent' => 0,
         ]);
 
         try {
@@ -380,7 +405,18 @@ class UpgradeService
 
             // 5. 创建备份
             Log::info('创建备份');
-            $backupPath = $this->backupService->createBackup($step['from'], $upgradeJson);
+            $this->updateUpgradeTask($taskId, ['stage' => 'backup', 'backup_percent' => 0, 'message' => '正在创建升级前备份...']);
+            $backupPath = $this->backupService->createBackup(
+                $step['from'],
+                $upgradeJson,
+                function (int $percent, string $message) use ($taskId) {
+                    $this->updateUpgradeTask($taskId, [
+                        'stage' => 'backup',
+                        'backup_percent' => $percent,
+                        'message' => $message,
+                    ]);
+                }
+            );
             if (!$backupPath) {
                 $this->packageService->cleanupExtract($extractDir);
                 throw new \RuntimeException('备份创建失败');
@@ -392,22 +428,27 @@ class UpgradeService
 
             // 6. 应用代码文件
             Log::info('应用代码文件');
+            $this->updateUpgradeTask($taskId, ['stage' => 'applying', 'message' => '正在应用代码文件...']);
             $this->applyCodeFiles($extractDir, $upgradeJson);
 
             // 7. 执行数据库迁移
             Log::info('执行数据库迁移');
+            $this->updateUpgradeTask($taskId, ['stage' => 'migrating', 'message' => '正在执行数据库迁移...']);
             $this->runMigrations($extractDir);
 
             // 8. 删除文件
             Log::info('删除文件');
+            $this->updateUpgradeTask($taskId, ['stage' => 'files', 'message' => '正在清理旧文件...']);
             $this->deleteFiles($upgradeJson);
 
             // 9. 执行升级后脚本
             Log::info('执行升级后脚本');
+            $this->updateUpgradeTask($taskId, ['stage' => 'scripts', 'message' => '正在执行升级后脚本...']);
             $this->executeAfterScript($extractDir, $upgradeJson);
 
             // 10. 更新系统版本
             Log::info('更新系统版本记录');
+            $this->updateUpgradeTask($taskId, ['stage' => 'finishing', 'message' => '正在更新版本信息...']);
             $this->updateSystemVersion($step['to'], $upgradeJson, $backupPath);
 
             // 11. 同步 .env 的 APP_VERSION（安装时固化在 .env，升级包不携带 .env，
@@ -520,6 +561,12 @@ class UpgradeService
         $allCopyFiles = array_merge($addFiles, $modifyFiles);
 
         foreach ($allCopyFiles as $relativePath) {
+            // 受保护文件不允许被升级包覆盖（数据库/认证等配置由运行环境自行维护）
+            if (PackageService::isProtectedPath($relativePath)) {
+                Log::warning('跳过受保护文件', ['file' => $relativePath]);
+                continue;
+            }
+
             $sourcePath = $extractDir . '/files/' . $relativePath;
             $targetPath = base_path($relativePath);
 
@@ -635,6 +682,11 @@ class UpgradeService
         $deleteFiles = $files['delete'] ?? [];
 
         foreach ($deleteFiles as $relativePath) {
+            if (PackageService::isProtectedPath($relativePath)) {
+                Log::warning('跳过受保护文件', ['file' => $relativePath]);
+                continue;
+            }
+
             $targetPath = base_path($relativePath);
             if (File::exists($targetPath)) {
                 File::delete($targetPath);
@@ -756,6 +808,9 @@ class UpgradeService
                     $upgradeJson = $extracted ? $extracted['upgrade_json'] : [];
 
                     $this->backupService->restoreFromBackup($backupPath, $upgradeJson);
+                    // 数据库回滚只针对系统表：备份包内仅含系统表，应用表（app_{app_id}_）
+                    // 的业务数据保持升级时原样，不会被回滚覆盖
+                    $this->backupService->restoreDatabase($backupPath);
                 }
 
                 if ($isReupgrade) {
@@ -853,6 +908,8 @@ class UpgradeService
             }
 
             $this->backupService->restoreFromBackup($backupPath, []);
+            // 数据库回滚只针对系统表，应用业务数据不参与回滚
+            $this->backupService->restoreDatabase($backupPath);
 
             $current->update(['status' => 0, 'upgrade_result' => 0]);
             $previousVersion->update(['status' => 1]);
@@ -880,7 +937,7 @@ class UpgradeService
         }
     }
 
-    protected function preparePackages(array &$upgradePath): void
+    protected function preparePackages(array &$upgradePath, string $taskId): void
     {
         foreach ($upgradePath as &$step) {
             $localPackage = UpgradePackage::findByVersions($step['from'], $step['to']);
@@ -889,16 +946,36 @@ class UpgradeService
                 continue;
             }
 
-            if (!empty($step['download_url'])) {
-                $result = $this->packageService->downloadRemotePackage(
-                    $step['download_url'],
-                    $step['from'],
-                    $step['to']
-                );
-                if ($result['code'] === 0) {
-                    $step['source'] = 'remote';
-                }
+            if (empty($step['download_url'])) {
+                throw new \RuntimeException("升级包准备失败（{$step['from']} -> {$step['to']}）：版本服务未提供下载地址");
             }
+
+            $this->updateUpgradeTask($taskId, [
+                'stage' => 'downloading',
+                'download_percent' => 0,
+                'message' => "正在下载升级包（{$step['from']} → {$step['to']}） 0%",
+            ]);
+
+            $result = $this->packageService->downloadRemotePackage(
+                $step['download_url'],
+                $step['from'],
+                $step['to'],
+                function (int $percent) use ($taskId, $step) {
+                    $this->updateUpgradeTask($taskId, [
+                        'stage' => 'downloading',
+                        'download_percent' => $percent,
+                        'message' => "正在下载升级包（{$step['from']} → {$step['to']}） {$percent}%",
+                    ]);
+                }
+            );
+            if ($result['code'] !== 0) {
+                throw new \RuntimeException(
+                    "升级包准备失败（{$step['from']} -> {$step['to']}）：" . ($result['message'] ?? '未知错误')
+                );
+            }
+
+            $this->updateUpgradeTask($taskId, ['download_percent' => 100]);
+            $step['source'] = 'remote';
         }
     }
 
@@ -910,6 +987,10 @@ class UpgradeService
             return ApiResponse::success([
                 'task_id' => null,
                 'status' => 'idle',
+                'stage' => null,
+                'message' => null,
+                'download_percent' => 0,
+                'backup_percent' => 0,
                 'current_step' => null,
                 'completed_steps' => [],
                 'remaining_steps' => [],
@@ -931,15 +1012,47 @@ class UpgradeService
 
         $totalSteps = count($task['upgrade_path'] ?? []);
         $completedCount = count($task['completed_steps'] ?? []);
-        $progress = $totalSteps > 0 ? round(($completedCount / $totalSteps) * 100) : 0;
+
+        // 运行中按当前阶段折算进度：下载/备份/迁移等耗时环节也能看到进度条前进
+        $stageWeights = [
+            'preparing' => 0.05,
+            'extracting' => 0.4,
+            'backup' => 0.5,
+            'applying' => 0.65,
+            'migrating' => 0.8,
+            'files' => 0.88,
+            'scripts' => 0.93,
+            'finishing' => 0.97,
+        ];
+        $stage = $task['stage'] ?? '';
+        $currentFraction = 0.0;
+        if (($task['status'] ?? '') === 'running') {
+            if ($stage === 'downloading') {
+                // 下载折算为单步的 30%，避免多步升级时进度条来回跳动
+                $currentFraction = 0.3 * ((int) ($task['download_percent'] ?? 0)) / 100;
+            } elseif ($stage === 'backup') {
+                // 备份阶段在 40%~50% 区间内按备份进度推进，避免长时间停在固定百分比
+                $currentFraction = 0.4 + 0.1 * ((int) ($task['backup_percent'] ?? 0)) / 100;
+            } elseif (isset($stageWeights[$stage])) {
+                $currentFraction = $stageWeights[$stage];
+            }
+        }
+
+        $progress = $totalSteps > 0
+            ? (int) round((($completedCount + $currentFraction) / $totalSteps) * 100)
+            : 0;
 
         return ApiResponse::success([
             'task_id' => $task['task_id'],
             'status' => $task['status'],
+            'stage' => $stage,
+            'message' => $task['message'] ?? null,
+            'download_percent' => (int) ($task['download_percent'] ?? 0),
+            'backup_percent' => (int) ($task['backup_percent'] ?? 0),
             'current_step' => $task['current_step_index'] ?? null,
             'completed_steps' => $task['completed_steps'] ?? [],
             'remaining_steps' => $task['remaining_steps'] ?? [],
-            'progress' => (int) $progress,
+            'progress' => $progress,
             'error_message' => $task['error_message'] ?? null,
         ]);
     }

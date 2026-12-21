@@ -254,6 +254,11 @@
                 });
             }
 
+            // 从系统升级的「去备份」入口进入时（?auto_backup=1），自动打开全量备份
+            if (/[?&]auto_backup=1(?:&|$)/.test(window.location.search)) {
+                setTimeout(function() { allBackup(); }, 300);
+            }
+
             function formatSize(bytes) {
                 if (!bytes || bytes === 0) return '0 B';
                 var kb = bytes / 1024;
