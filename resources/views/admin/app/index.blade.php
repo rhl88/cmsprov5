@@ -154,6 +154,11 @@
     .chk-all-ok .fa { font-size: 54px; color: #4caf50; }
     .chk-all-ok .txt { margin-top: 14px; font-size: 15px; font-weight: 600; color: #333; }
     .chk-all-ok .sub { margin-top: 6px; font-size: 12px; color: #999; }
+    /* 2.1.192：升级弹窗「其它版本」折叠条与收起列表（最新版本置顶默认选中，旧版本默认收起） */
+    .upgrade-older-toggle { display: flex; align-items: center; justify-content: space-between; padding: 8px 6px; margin: 2px 0; border-radius: 4px; color: #16baaa; font-size: 13px; cursor: pointer; user-select: none; }
+    .upgrade-older-toggle:hover { background: rgba(22, 186, 170, 0.08); }
+    .upgrade-older-toggle i { transition: transform 0.2s; }
+    .upgrade-older-toggle.is-open i { transform: rotate(180deg); }
     </style>
     @include('admin.partials.permission-script')
 </head>
@@ -1974,6 +1979,20 @@ layui.use(['jquery', 'layer', 'form'], function(){
         });
     };
 
+    // 2.1.192：升级版本号比较（按段数值比较，缺段按 0）
+    function compareUpgradeVersions(v1, v2) {
+        var parts1 = String(v1 || '0').split('.');
+        var parts2 = String(v2 || '0').split('.');
+        var len = Math.max(parts1.length, parts2.length);
+        for (var i = 0; i < len; i++) {
+            var n1 = parseInt(parts1[i], 10) || 0;
+            var n2 = parseInt(parts2[i], 10) || 0;
+            if (n1 < n2) return -1;
+            if (n1 > n2) return 1;
+        }
+        return 0;
+    }
+
     window.upgradeApp = function(appId, appName, availableVersions, skipStatusCheck) {
         // 升级前检查应用状态：启用中的应用需先禁用（与卸载拦截一致），禁用成功后自动继续升级
         if (!skipStatusCheck) {
@@ -2030,6 +2049,23 @@ layui.use(['jquery', 'layer', 'form'], function(){
 
         var currentVersion = (window.currentAppVersions && window.currentAppVersions[appId]) || '?';
 
+        // 2.1.192：升级版本列表按版本号从新到旧排列——最新版本置顶并默认选中，其它旧版本默认收起
+        var sortedUpgradeVersions = availableVersions.map(function(v, idx) {
+            return { item: v, index: idx };
+        }).sort(function(a, b) {
+            return compareUpgradeVersions(b.item.version, a.item.version);
+        });
+        var latestUpgrade = sortedUpgradeVersions.length ? sortedUpgradeVersions[0] : null;
+        var olderUpgradeVersions = sortedUpgradeVersions.slice(1);
+
+        var renderUpgradeOption = function(entry, label, checked) {
+            var v = entry.item;
+            return '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
+                + '<input type="radio" name="upgrade_version" value="' + v.version + '" title="v' + v.version + ' ' + label + '" ' + (checked ? 'checked' : '') + '>'
+                + '<div class="app-upgrade-changelog" data-changelog-idx="' + entry.index + '" style="padding-left:24px;color:#999;font-size:12px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + (v.changelog || '无更新日志') + '</div>'
+                + '</div>';
+        };
+
         // 构建版本选择 HTML
         var radioHtml = '<div style="padding:15px;">'
             + '<div style="margin-bottom:10px;color:#666;">当前版本：<strong style="color:#333;">v' + currentVersion + '</strong></div>'
@@ -2038,21 +2074,22 @@ layui.use(['jquery', 'layer', 'form'], function(){
             + '</div>'
             + '<form class="layui-form" id="upgradeVersionForm">';
 
-        availableVersions.forEach(function(v, idx) {
-            var checked = (idx === 0) ? 'checked' : '';
-            var label;
-            if (idx === 0) {
-                label = '（单步升级，推荐）';
-            } else if (idx === availableVersions.length - 1) {
-                label = '（直接最新）';
-            } else {
-                label = '（跳跃升级）';
-            }
-            radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
-                + '<input type="radio" name="upgrade_version" value="' + v.version + '" title="v' + v.version + ' ' + label + '" ' + checked + '>'
-                + '<div class="app-upgrade-changelog" data-changelog-idx="' + idx + '" style="padding-left:24px;color:#999;font-size:12px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + (v.changelog || '无更新日志') + '</div>'
-                + '</div>';
-        });
+        // 最新版本置顶、默认选中
+        if (latestUpgrade) {
+            radioHtml += renderUpgradeOption(latestUpgrade, '（最新版本）', true);
+        }
+        // 其它版本默认收起，点击折叠条展开/收起（仍从新到旧；最末一条即「下一小步」标单步升级推荐）
+        if (olderUpgradeVersions.length) {
+            radioHtml += '<div class="upgrade-older-toggle" data-upgrade-older-toggle role="button" tabindex="0" aria-expanded="false">'
+                + '<span>其它版本（' + olderUpgradeVersions.length + ' 个）</span><i class="fa fa-angle-down" aria-hidden="true"></i>'
+                + '</div>'
+                + '<div class="upgrade-older-list" data-upgrade-older-list style="display:none;max-height:300px;overflow-y:auto;">';
+            olderUpgradeVersions.forEach(function(entry, i) {
+                var label = i === olderUpgradeVersions.length - 1 ? '（单步升级，推荐）' : '（跳跃升级）';
+                radioHtml += renderUpgradeOption(entry, label, false);
+            });
+            radioHtml += '</div>';
+        }
 
         // 追加「一键升级到最新版」单选选项（逐级自动升级）
         radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
@@ -2075,22 +2112,37 @@ layui.use(['jquery', 'layer', 'form'], function(){
                     layer.tips('按版本自动升级到最新（逐级升级，任一步失败即停止）！', this, {tips: [1, '#666']});
                 });
                 // 更新日志单行截断：仅溢出的版本显示「查看详情」，点击弹层以 Markdown 展示完整更新日志
-                layero.find('.app-upgrade-changelog').each(function() {
-                    var $log = $(this);
-                    if ($log[0].scrollHeight <= $log[0].clientHeight + 1) return;
-                    var item = availableVersions[parseInt($log.attr('data-changelog-idx'), 10)] || {};
-                    var changelog = (item.changelog || '').trim().replace(/^\d+\.\d+\.\d+:\s*/, '');
-                    var version = item.version || '';
-                    $('<a href="javascript:;" style="display:inline-block;margin:4px 0 0 24px;color:#1e9fff;font-size:12px;cursor:pointer;">查看详情</a>')
-                        .on('click', function() {
-                            layer.open({
-                                type: 1,
-                                title: 'v' + version + ' 更新日志详情',
-                                area: ['680px', 'auto'],
-                                content: '<div style="padding:15px 20px;max-height:60vh;overflow-y:auto;font-size:14px;line-height:1.8;color:#333;">' + (changelog ? marked.parse(changelog) : '无更新日志') + '</div>'
-                            });
-                        })
-                        .insertAfter($log);
+                var setupUpgradeChangelogDetails = function() {
+                    layero.find('.app-upgrade-changelog').each(function() {
+                        var $log = $(this);
+                        if ($log.attr('data-detail-bound') || $log[0].clientHeight <= 0) return;
+                        $log.attr('data-detail-bound', '1');
+                        if ($log[0].scrollHeight <= $log[0].clientHeight + 1) return;
+                        var item = availableVersions[parseInt($log.attr('data-changelog-idx'), 10)] || {};
+                        var changelog = (item.changelog || '').trim().replace(/^\d+\.\d+\.\d+:\s*/, '');
+                        var version = item.version || '';
+                        $('<a href="javascript:;" style="display:inline-block;margin:4px 0 0 24px;color:#1e9fff;font-size:12px;cursor:pointer;">查看详情</a>')
+                            .on('click', function() {
+                                layer.open({
+                                    type: 1,
+                                    title: 'v' + version + ' 更新日志详情',
+                                    area: ['680px', 'auto'],
+                                    content: '<div style="padding:15px 20px;max-height:60vh;overflow-y:auto;font-size:14px;line-height:1.8;color:#333;">' + (changelog ? marked.parse(changelog) : '无更新日志') + '</div>'
+                                });
+                            })
+                            .insertAfter($log);
+                    });
+                };
+                setupUpgradeChangelogDetails();
+                // 2.1.192：「其它版本」折叠条——点击展开/收起（展开后对刚显示的更新日志补挂「查看详情」）
+                layero.find('[data-upgrade-older-toggle]').off('click').on('click', function() {
+                    var $toggle = $(this);
+                    var $list = $toggle.next('[data-upgrade-older-list]');
+                    if (!$list.length) return;
+                    var expand = !$list.is(':visible');
+                    $list.toggle(expand);
+                    $toggle.toggleClass('is-open', expand).attr('aria-expanded', expand ? 'true' : 'false');
+                    if (expand) setupUpgradeChangelogDetails();
                 });
             },
             btn2: function() {

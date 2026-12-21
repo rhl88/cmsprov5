@@ -183,6 +183,11 @@
     .install-progress-bar.is-indeterminate .install-progress-fill { width: 40%; animation: install-progress-indeterminate 1.2s ease-in-out infinite; }
     .install-progress-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #4b5563; }
     @keyframes install-progress-indeterminate { 0% { left: -40%; } 100% { left: 100%; } }
+    /* 2.1.192：升级弹窗「其它版本」折叠条与收起列表（最新版本置顶默认选中，旧版本默认收起） */
+    .upgrade-older-toggle { display: flex; align-items: center; justify-content: space-between; padding: 8px 6px; margin: 2px 0; border-radius: 4px; color: #16baaa; font-size: 13px; cursor: pointer; user-select: none; }
+    .upgrade-older-toggle:hover { background: rgba(22, 186, 170, 0.08); }
+    .upgrade-older-toggle i { transition: transform 0.2s; }
+    .upgrade-older-toggle.is-open i { transform: rotate(180deg); }
 </style>
 <script>
 layui.use(['jquery', 'layer', 'laypage'], function(){
@@ -952,7 +957,21 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
     };
 
     // 升级版本选择弹窗（样式与已安装应用页一致）
+    // 2.1.192：版本列表按版本号从新到旧排列——最新版本置顶并默认选中，其它旧版本默认收起
     function showMarketUpgradeDialog(appId, appName, currentVersion, availableVersions) {
+        var sortedVersions = availableVersions.slice().sort(function(a, b) {
+            return compareVersions(b.version, a.version);
+        });
+        var latestVersion = sortedVersions.length ? sortedVersions[0] : null;
+        var olderVersions = sortedVersions.slice(1);
+
+        var renderUpgradeOption = function(v, label, checked) {
+            return '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
+                + '<input type="radio" name="upgrade_version" value="' + v.version + '" title="v' + v.version + ' ' + label + '" ' + (checked ? 'checked' : '') + '>'
+                + '<div style="padding-left:24px;color:#999;font-size:12px;margin-top:4px;">' + (v.changelog || '无更新日志') + '</div>'
+                + '</div>';
+        };
+
         var radioHtml = '<div style="padding:15px;">'
             + '<div style="margin-bottom:10px;color:#666;">当前版本：<strong style="color:#333;">v' + currentVersion + '</strong></div>'
             + '<div style="margin-bottom:12px;padding:8px 12px;background:#fff8e1;border-left:3px solid #ff9800;color:#e65100;font-size:13px;">'
@@ -960,21 +979,22 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
             + '</div>'
             + '<form class="layui-form" id="marketUpgradeVersionForm">';
 
-        availableVersions.forEach(function(v, idx) {
-            var checked = (idx === 0) ? 'checked' : '';
-            var label;
-            if (idx === 0) {
-                label = '（单步升级，推荐）';
-            } else if (idx === availableVersions.length - 1) {
-                label = '（直接最新）';
-            } else {
-                label = '（跳跃升级）';
-            }
-            radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
-                + '<input type="radio" name="upgrade_version" value="' + v.version + '" title="v' + v.version + ' ' + label + '" ' + checked + '>'
-                + '<div style="padding-left:24px;color:#999;font-size:12px;margin-top:4px;">' + (v.changelog || '无更新日志') + '</div>'
-                + '</div>';
-        });
+        // 最新版本置顶、默认选中
+        if (latestVersion) {
+            radioHtml += renderUpgradeOption(latestVersion, '（最新版本）', true);
+        }
+        // 其它版本默认收起，点击折叠条展开/收起（仍从新到旧；最末一条即「下一小步」标单步升级推荐）
+        if (olderVersions.length) {
+            radioHtml += '<div class="upgrade-older-toggle" data-upgrade-older-toggle role="button" tabindex="0" aria-expanded="false">'
+                + '<span>其它版本（' + olderVersions.length + ' 个）</span><i class="fa fa-angle-down" aria-hidden="true"></i>'
+                + '</div>'
+                + '<div class="upgrade-older-list" data-upgrade-older-list style="display:none;max-height:300px;overflow-y:auto;">';
+            olderVersions.forEach(function(v, idx) {
+                var label = idx === olderVersions.length - 1 ? '（单步升级，推荐）' : '（跳跃升级）';
+                radioHtml += renderUpgradeOption(v, label, false);
+            });
+            radioHtml += '</div>';
+        }
 
         // 追加「一键升级到最新版」单选选项（逐级自动升级）
         radioHtml += '<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">'
@@ -994,6 +1014,15 @@ layui.use(['jquery', 'layer', 'laypage'], function(){
                 layui.form.render('radio');
                 layero.find('#marketAutoUpgradeTip').off('mouseenter').on('mouseenter', function() {
                     layer.tips('按版本自动升级到最新（逐级升级，任一步失败即停止）！', this, {tips: [1, '#666']});
+                });
+                // 2.1.192：「其它版本」折叠条——点击展开/收起旧版本列表
+                layero.find('[data-upgrade-older-toggle]').off('click').on('click', function() {
+                    var $toggle = $(this);
+                    var $list = $toggle.next('[data-upgrade-older-list]');
+                    if (!$list.length) return;
+                    var expand = !$list.is(':visible');
+                    $list.toggle(expand);
+                    $toggle.toggleClass('is-open', expand).attr('aria-expanded', expand ? 'true' : 'false');
                 });
             },
             btn1: function(idx) {
