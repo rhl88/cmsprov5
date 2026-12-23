@@ -99,6 +99,19 @@
     transform: scale(1.1) !important;
 }
 
+/* 仅包含关闭按钮的弹层：将 setwin 收缩到弹层右上角，圆形关闭按钮统一悬浮在右上角外沿 */
+.layui-layer-setwin:not(:has(.layui-layer-min, .layui-layer-max)) {
+    top: 0 !important;
+    right: 0 !important;
+    width: 0 !important;
+    height: 0 !important;
+    line-height: 0 !important;
+}
+.layui-layer-setwin:not(:has(.layui-layer-min, .layui-layer-max)) .layui-layer-close1 {
+    right: -10px !important;
+    top: -10px !important;
+}
+
 /* 弹层最大化/全屏时（layui 会给最大化按钮加 layui-layer-maxmin 类）：
    圆形关闭按钮从角外 -24px 收进到 -16px，避免被视口边缘裁剪；
    缩小/还原按钮左移避让圆钮，保持同行可见（layui 最大化时会隐藏缩小按钮，此处恢复显示）；
