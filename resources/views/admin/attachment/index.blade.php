@@ -11,9 +11,9 @@
     <link rel="stylesheet" href="{{ asset('Admin/css/reset.css') }}">
     <style>
     .attachment-wrap { display: flex; gap: 12px; height: calc(100vh - 60px); }
-    .group-panel-toggle { position: sticky; top: 12px; align-self: flex-start; height: calc(100vh - 36px); min-height: 200px; margin-left: -12px;width: 16px; min-width: 16px; background: #fff; border-radius: 4px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #999; transition: background .2s; }
+    .group-panel-toggle { margin-left: -12px;width: 16px; min-width: 16px; background: #fff; border-radius: 4px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #999; transition: background .2s; }
     .group-panel-toggle:hover { color: #16b777; }
-    .group-panel { position: sticky; top: 12px; align-self: flex-start; width: 220px; min-width: 220px; max-height: calc(100vh - 36px); overflow: hidden; background: #fff; border-radius: 6px; display: flex; flex-direction: column; }
+    .group-panel { position: sticky; top: 12px; align-self: flex-start; width: 220px; min-width: 220px; height: calc(100vh - 36px); max-height: calc(100vh - 36px); overflow: hidden; background: #fff; border-radius: 6px; display: flex; flex-direction: column; }
     .group-panel.collapsed { display: none; }
     .group-panel .panel-header { padding: 12px 15px; border-bottom: 1px solid #f0f0f0; font-weight: 600; font-size: 14px; display: flex; justify-content: space-between; align-items: center; white-space: nowrap; }
     .group-panel .panel-header .add-btn { cursor: pointer; color: #16b777; font-size: 18px; }
